@@ -26,26 +26,30 @@ pub enum Tool {
     Eraser,
     Fill,
     Gradient,
+    Shape,
     Picker,
     Move,
     RectSel,
     EllipseSel,
     Lasso,
+    Wand,
     Hand,
     Zoom,
     Rotate,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 11] = [
+pub const TOOLS: [(Tool, &str, &str); 13] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Fill, "Fill", "G"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
+    (Tool::Shape, "Line and shapes", "U  (Shift: 15°, square, circle)"),
     (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
     (Tool::Move, "Move layer", "V"),
     (Tool::RectSel, "Rectangle select", "M"),
     (Tool::EllipseSel, "Ellipse select", "Shift+M"),
     (Tool::Lasso, "Lasso", "L"),
+    (Tool::Wand, "Magic wand", "W  (select by colour)"),
     (Tool::Hand, "Hand", "H  (or hold Space)"),
     (Tool::Zoom, "Zoom", "Z  (drag left/right)"),
 ];
@@ -90,6 +94,15 @@ enum Drag {
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
     Gradient { a: [f32; 2] },
+    /// Line or shape tool: drawn from `a` to `b`.
+    Draw { a: [f32; 2], b: [f32; 2] },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeKind {
+    Line,
+    Rect,
+    Ellipse,
 }
 
 /// What a press on the transform box grabbed.
@@ -192,6 +205,7 @@ pub enum Dialog {
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
+    SelModify { kind: u8, r: f32 },
     /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
@@ -228,6 +242,9 @@ pub enum Action {
     ResizeImage { w: u32, h: u32 },
     ResizeCanvas { w: u32, h: u32, dx: i32, dy: i32 },
     CropToSelection,
+    /// Opens the grow (0), shrink (1) or feather (2) dialog.
+    SelModifyDialog(u8),
+    ModifySel { r: f32, soft: bool },
     Transform,
     TransformApply,
     TransformCancel,
@@ -335,6 +352,13 @@ pub struct App {
     pub grad_radial: bool,
     pub grad_clear: bool,
     pub grad_opacity: f32,
+    /// Shape tool: which shape and whether it is filled instead of outlined.
+    pub shape: ShapeKind,
+    pub shape_fill: bool,
+    /// Magic wand: tolerance, connected area only, sample all layers.
+    pub wand_tolerance: u8,
+    pub wand_contiguous: bool,
+    pub wand_merged: bool,
     /// Where the last copy came from, so pasting the same size lands in the same place.
     last_copy: Option<crate::canvas::IRect>,
     /// The self test copies here instead of the system clipboard.
@@ -505,6 +529,11 @@ impl App {
             grad_opacity: 1.0,
             last_copy: None,
             test_clipboard: None,
+            shape: ShapeKind::Line,
+            shape_fill: false,
+            wand_tolerance: 24,
+            wand_contiguous: true,
+            wand_merged: false,
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
             pen_buf: Vec::with_capacity(256),
@@ -798,6 +827,101 @@ impl App {
         }
     }
 
+    /// Shift keeps lines at 15° steps and makes rectangles and ellipses square and round.
+    fn shape_end(&self, a: [f32; 2], p: [f32; 2]) -> [f32; 2] {
+        if !self.mods.shift_key() {
+            return p;
+        }
+        let (dx, dy) = (p[0] - a[0], p[1] - a[1]);
+        match self.shape {
+            ShapeKind::Line => {
+                let q = 15f32.to_radians();
+                let ang = (dy.atan2(dx) / q).round() * q;
+                let len = dx.hypot(dy);
+                [a[0] + len * ang.cos(), a[1] + len * ang.sin()]
+            }
+            _ => {
+                let s = dx.abs().max(dy.abs());
+                [a[0] + s.copysign(dx), a[1] + s.copysign(dy)]
+            }
+        }
+    }
+
+    /// The shape's outline in document pixels (closed shapes without the repeated start).
+    pub fn shape_path(&self, a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
+        match self.shape {
+            ShapeKind::Line => vec![a, b],
+            ShapeKind::Rect => vec![a, [b[0], a[1]], b, [a[0], b[1]]],
+            ShapeKind::Ellipse => raster::ellipse_poly(a, b),
+        }
+    }
+
+    /// Strokes the shape with the current brush as a live, not yet committed stroke.
+    fn preview_shape(&mut self, a: [f32; 2], b: [f32; 2]) {
+        self.canvas.cancel_stroke();
+        if (b[0] - a[0]).abs() < 0.5 && (b[1] - a[1]).abs() < 0.5 {
+            return;
+        }
+        let brush = Brush { smoothing: 0.0, ..self.brush.clone() };
+        let style = StrokeStyle { color: self.color, opacity: brush.opacity, erase: false, grain: brush.grain, grain_scale: brush.grain_scale };
+        if !self.canvas.begin_stroke(&self.gpu, style) {
+            return;
+        }
+        let doc = self.doc_size();
+        self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5);
+        self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5);
+        let mut pts = self.shape_path(a, b);
+        if self.shape != ShapeKind::Line {
+            pts.push(pts[0]);
+        }
+        let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] };
+        self.stamps.clear();
+        self.engine.begin(s(pts[0]), &brush, &mut self.stamps);
+        for &q in &pts[1..] {
+            self.engine.add(s(q), &brush, &mut self.stamps);
+        }
+        self.engine.end(&brush, &mut self.stamps);
+        self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+    }
+
+    /// Selects by colour around a document point, combined with the current selection.
+    pub(crate) fn magic_wand(&mut self, d: [f32; 2]) {
+        let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
+        let px = if self.wand_merged {
+            self.canvas.read_composite(&mut self.gpu)
+        } else {
+            self.canvas.read_layer(&self.gpu, self.canvas.active)
+        };
+        let new = raster::wand_mask(&px, self.canvas.w, self.canvas.h, x, y, self.wand_tolerance, self.wand_contiguous);
+        drop(px);
+        if let Some(new) = new {
+            let mode = self.sel_mode_now();
+            self.set_selection_mask(new, mode);
+        }
+    }
+
+    /// Replaces or combines the selection with a mask; the ants follow the mask's edge.
+    pub(crate) fn set_selection_mask(&mut self, new: Vec<u8>, mode: SelMode) {
+        let base = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
+        let mask = raster::combine(base, new, mode);
+        let outlines = raster::mask_outline(&mask, self.canvas.w, self.canvas.h).unwrap_or_default();
+        self.canvas.set_selection(&self.gpu, mask, outlines);
+    }
+
+    /// Grow (> 0), shrink (< 0) or feather (`soft`) the selection by `r` pixels.
+    pub(crate) fn modify_selection(&mut self, r: f32, soft: bool) {
+        let Some(s) = &self.canvas.sel else {
+            self.say("Nothing is selected");
+            return;
+        };
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let mask = if soft { raster::feather_mask(&s.mask, w, h, r) } else { raster::grow_mask(&s.mask, w, h, r) };
+        self.set_selection_mask(mask, SelMode::Replace);
+        if self.canvas.sel.is_none() {
+            self.say("The selection shrank to nothing");
+        }
+    }
+
     /// The gradient the tool's options describe, from `a` to `b`.
     pub fn gradient(&self, a: [f32; 2], b: [f32; 2]) -> crate::canvas::Gradient {
         let c = self.color;
@@ -899,6 +1023,23 @@ impl App {
             Tool::Fill => {
                 self.drag_src = None;
                 self.flood_fill(d);
+            }
+            Tool::Wand => {
+                self.drag_src = None;
+                self.magic_wand(d);
+            }
+            Tool::Shape => {
+                if self.canvas.active_layer().is_some_and(|l| !l.visible) {
+                    self.say("The active layer is hidden");
+                    self.drag_src = None;
+                    return;
+                }
+                if !self.shape_fill && self.brush.smudge {
+                    self.say("Pick a painting brush to draw shapes with");
+                    self.drag_src = None;
+                    return;
+                }
+                self.drag = Drag::Draw { a: d, b: d };
             }
             Tool::Gradient => {
                 if self.canvas.active_layer().is_some_and(|l| !l.visible) {
@@ -1061,6 +1202,14 @@ impl App {
                 }
                 *b = d;
             }
+            Drag::Draw { a, .. } => {
+                let a = *a;
+                let nb = self.shape_end(a, self.view.screen_to_doc(p.pos, doc));
+                self.drag = Drag::Draw { a, b: nb };
+                if !self.shape_fill {
+                    self.preview_shape(a, nb);
+                }
+            }
             Drag::Gradient { a } => {
                 let a = *a;
                 let mut b = self.view.screen_to_doc(p.pos, doc);
@@ -1104,6 +1253,34 @@ impl App {
                 }
             }
             Drag::Move { .. } => self.canvas.commit_move(&mut self.gpu),
+            Drag::Draw { a, b } => {
+                let tiny = (b[0] - a[0]).abs() < 1.0 && (b[1] - a[1]).abs() < 1.0;
+                if self.shape_fill {
+                    if !tiny && self.shape != ShapeKind::Line {
+                        let poly = self.shape_path(a, b);
+                        let mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+                        let mut r = crate::canvas::IRect::EMPTY;
+                        for q in &poly {
+                            r.add_circle(q[0], q[1], 1.0);
+                        }
+                        let r = r.intersect(&self.canvas.full());
+                        if !r.is_empty() {
+                            let (w, rw) = (self.canvas.w as usize, r.w() as usize);
+                            let mut cov = Vec::with_capacity(rw * r.h() as usize);
+                            for y in r.y0 as usize..r.y1 as usize {
+                                cov.extend(mask[y * w + r.x0 as usize..y * w + r.x1 as usize].iter().map(|&m| m as f32 / 255.0));
+                            }
+                            let style = StrokeStyle { color: self.color, opacity: self.brush.opacity, erase: false, grain: 0.0, grain_scale: 1.0 };
+                            self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Shape");
+                            self.remember_color();
+                        }
+                    }
+                } else if self.canvas.stroke_active() {
+                    let label = if self.shape == ShapeKind::Line { "Line" } else { "Shape" };
+                    self.canvas.end_stroke(&mut self.gpu, label);
+                    self.remember_color();
+                }
+            }
             Drag::Gradient { .. } => {
                 if self.canvas.grad.is_some() {
                     self.canvas.apply_gradient(&mut self.gpu);
@@ -1454,6 +1631,8 @@ impl App {
                                 "v" => self.tool = Tool::Move,
                                 "m" => self.tool = if shift { Tool::EllipseSel } else { Tool::RectSel },
                                 "l" => self.tool = Tool::Lasso,
+                                "w" => self.tool = Tool::Wand,
+                                "u" => self.tool = Tool::Shape,
                                 "h" => self.tool = Tool::Hand,
                                 "z" => self.tool = Tool::Zoom,
                                 "x" => {
@@ -1580,6 +1759,14 @@ impl App {
                 self.fit_view();
                 self.say(format!("Canvas is now {w} x {h} px"));
             }
+            Action::SelModifyDialog(kind) => {
+                if self.canvas.sel.is_some() {
+                    self.dialog = Dialog::SelModify { kind, r: if kind == 2 { 8.0 } else { 4.0 } };
+                } else {
+                    self.say("Nothing is selected");
+                }
+            }
+            Action::ModifySel { r, soft } => self.modify_selection(r, soft),
             Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
                 Some(r) if !r.is_empty() => {
                     self.canvas.resize(&mut self.gpu, r.w(), r.h(), Some([-r.x0, -r.y0]), "Crop");
@@ -2178,6 +2365,7 @@ impl App {
                 (poly.iter().map(to).collect(), true)
             }
             Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
+            Drag::Draw { a, b } if self.shape_fill => (self.shape_path(*a, *b).iter().map(to).collect(), true),
             _ => (Vec::new(), false),
         };
         (outlines, active, closed)

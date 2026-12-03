@@ -244,6 +244,10 @@ impl App {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
+            ui.separator();
+            self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
+            self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
+            self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
         });
         ui.menu_button("View", |ui| {
             self.item(ui, "Fit to window", "Ctrl+0", Action::Fit);
@@ -336,6 +340,36 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.fill_expand, 0..=8).suffix(" px"));
                 ui.checkbox(&mut self.fill_merged, "Sample all layers");
             }
+            Tool::Wand => {
+                for (m, l) in [(SelMode::Replace, "New"), (SelMode::Add, "Add"), (SelMode::Subtract, "Subtract"), (SelMode::Intersect, "Intersect")] {
+                    ui.selectable_value(&mut self.sel_mode, m, l);
+                }
+                ui.separator();
+                let mut t = self.wand_tolerance as f32;
+                ui.label("Tolerance");
+                ui.add(egui::Slider::new(&mut t, 0.0..=255.0).max_decimals(0));
+                self.wand_tolerance = t as u8;
+                ui.checkbox(&mut self.wand_contiguous, "Connected only");
+                ui.checkbox(&mut self.wand_merged, "Sample all layers");
+            }
+            Tool::Shape => {
+                use crate::app::ShapeKind;
+                ui.selectable_value(&mut self.shape, ShapeKind::Line, "Line");
+                ui.selectable_value(&mut self.shape, ShapeKind::Rect, "Rectangle");
+                ui.selectable_value(&mut self.shape, ShapeKind::Ellipse, "Ellipse");
+                ui.separator();
+                ui.selectable_value(&mut self.shape_fill, false, "Outline with brush");
+                ui.add_enabled_ui(self.shape != ShapeKind::Line, |ui| {
+                    ui.selectable_value(&mut self.shape_fill, true, "Filled");
+                });
+                if self.shape == ShapeKind::Line {
+                    self.shape_fill = false;
+                }
+                ui.separator();
+                let name = self.brush.name.clone();
+                ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(TEXT_DIM));
+                ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(TEXT_DIM));
+            }
             Tool::Gradient => {
                 ui.selectable_value(&mut self.grad_radial, false, "Linear");
                 ui.selectable_value(&mut self.grad_radial, true, "Radial");
@@ -368,7 +402,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 5 || i == 6 || i == 9 {
+                if i == 6 || i == 7 || i == 11 {
                     ui.add_space(4.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top(), Stroke::new(1.0, LINE));
@@ -1386,6 +1420,36 @@ impl App {
                     });
                 });
             }
+            Dialog::SelModify { kind, r } => {
+                let (title, what) = match kind {
+                    0 => ("Grow selection", "Grow by"),
+                    1 => ("Shrink selection", "Shrink by"),
+                    _ => ("Feather selection", "Soft edge"),
+                };
+                egui::Modal::new(egui::Id::unique("selmodify")).show(ctx, |ui| {
+                    ui.set_width(280.0);
+                    ui.heading(title);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(what);
+                        ui.add(egui::DragValue::new(r).range(1.0..=500.0).speed(0.2).max_decimals(1).suffix(" px"));
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            let r = match kind {
+                                1 => -*r,
+                                _ => *r,
+                            };
+                            self.actions.push(Action::ModifySel { r, soft: *kind == 2 });
+                            keep = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            }
             Dialog::CanvasSize { w, h, anchor } => {
                 egui::Modal::new(egui::Id::unique("canvassize")).show(ctx, |ui| {
                     ui.set_width(340.0);
@@ -1616,6 +1680,8 @@ impl App {
                             ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
                             ("Ctrl+Shift+C", "Copy the whole picture"),
                             ("Shift+G", "Gradient"),
+                            ("U", "Line, rectangle, ellipse"),
+                            ("W", "Magic wand, Shift adds, Alt subtracts"),
                             ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
                             ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
                             ("Del / Alt+Del", "Clear / fill selection"),
@@ -1909,6 +1975,22 @@ fn draw_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::closed_line(b, s));
             p.line_segment([at(0.1, 0.43), at(0.85, 0.48)], s);
             p.circle_filled(at(0.88, 0.82), r.width() * 0.09, col);
+        }
+        Tool::Shape => {
+            p.line_segment([at(0.06, 0.94), at(0.52, 0.48)], s);
+            p.rect_stroke(Rect::from_min_max(at(0.42, 0.08), at(0.94, 0.6)), CornerRadius::same(1), s, StrokeKind::Middle);
+            p.circle_stroke(at(0.3, 0.7), r.width() * 0.2, s);
+        }
+        Tool::Wand => {
+            p.line_segment([at(0.08, 0.92), at(0.6, 0.4)], Stroke::new(2.2, col));
+            let c = at(0.74, 0.26);
+            for k in 0..4 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+                let (sn, cs) = a.sin_cos();
+                let rr = r.width() * 0.2;
+                p.line_segment([pos2(c.x + cs * rr * 0.35, c.y + sn * rr * 0.35), pos2(c.x + cs * rr, c.y + sn * rr)], s);
+            }
+            p.circle_filled(c, 1.6, col);
         }
         Tool::Gradient => {
             let b = Rect::from_min_max(at(0.08, 0.12), at(0.92, 0.88));

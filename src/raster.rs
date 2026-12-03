@@ -111,6 +111,208 @@ pub fn flood_fill(
     Some((r, cov))
 }
 
+/// Magic wand: a 0..255 mask of the pixels close to the colour under (x, y), either the
+/// connected area or every matching pixel of the picture.
+pub fn wand_mask(rgba: &[u8], w: u32, h: u32, x: i32, y: i32, tolerance: u8, contiguous: bool) -> Option<Vec<u8>> {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return None;
+    }
+    let mut mask = vec![0u8; (w * h) as usize];
+    if contiguous {
+        let (r, cov) = flood_fill(rgba, w, h, x, y, tolerance, 0, None)?;
+        let rw = r.w() as usize;
+        for (yy, row) in cov.chunks_exact(rw).enumerate() {
+            let o = (r.y0 as usize + yy) * w as usize + r.x0 as usize;
+            for (m, &c) in mask[o..o + rw].iter_mut().zip(row) {
+                *m = (c * 255.0) as u8;
+            }
+        }
+    } else {
+        let i = (y as u32 * w + x as u32) as usize * 4;
+        let seed = [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32, rgba[i + 3] as i32];
+        let tol = tolerance as i32;
+        for (m, p) in mask.iter_mut().zip(rgba.chunks_exact(4)) {
+            if (0..4).all(|c| (p[c] as i32 - seed[c]).abs() <= tol) {
+                *m = 255;
+            }
+        }
+    }
+    Some(mask)
+}
+
+/// Outlines of a mask (at half coverage) along pixel edges, as closed loops with straight
+/// runs merged, for drawing marching ants. Gives up (None) on extremely ragged masks.
+pub fn mask_outline(mask: &[u8], w: u32, h: u32) -> Option<Vec<Vec<[f32; 2]>>> {
+    let (wi, hi) = (w as i64, h as i64);
+    let inside = |x: i64, y: i64| x >= 0 && y >= 0 && x < wi && y < hi && mask[(y * wi + x) as usize] >= 128;
+    let vid = |x: i64, y: i64| (y * (wi + 1) + x) as u64;
+    // Directed edges clockwise around inside pixels (y down): (start, end).
+    let mut edges: Vec<(u64, u64)> = Vec::new();
+    for y in 0..hi {
+        for x in 0..wi {
+            if !inside(x, y) {
+                continue;
+            }
+            if !inside(x, y - 1) {
+                edges.push((vid(x, y), vid(x + 1, y)));
+            }
+            if !inside(x + 1, y) {
+                edges.push((vid(x + 1, y), vid(x + 1, y + 1)));
+            }
+            if !inside(x, y + 1) {
+                edges.push((vid(x + 1, y + 1), vid(x, y + 1)));
+            }
+            if !inside(x - 1, y) {
+                edges.push((vid(x, y + 1), vid(x, y)));
+            }
+        }
+        if edges.len() > 4_000_000 {
+            return None;
+        }
+    }
+    edges.sort_unstable();
+    let mut used = vec![false; edges.len()];
+    let pos = |v: u64| [(v % (wi as u64 + 1)) as f32, (v / (wi as u64 + 1)) as f32];
+    let mut loops = Vec::new();
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        let mut pts: Vec<[f32; 2]> = Vec::new();
+        let mut e = start;
+        loop {
+            used[e] = true;
+            let (a, b) = edges[e];
+            let p = pos(a);
+            // Keep only corners: drop a point that continues the previous direction.
+            if pts.len() >= 2 {
+                let (q, r) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+                if (r[0] - q[0]) * (p[1] - r[1]) == (r[1] - q[1]) * (p[0] - r[0]) {
+                    pts.pop();
+                }
+            }
+            pts.push(p);
+            // Next unused edge starting where this one ends.
+            let first = edges.partition_point(|&(s, _)| s < b);
+            let next = (first..edges.len()).take_while(|&k| edges[k].0 == b).find(|&k| !used[k]);
+            match next {
+                Some(k) => e = k,
+                None => break,
+            }
+        }
+        // The loop started mid-run: merge across the seam too.
+        let straight = |q: [f32; 2], r: [f32; 2], p: [f32; 2]| (r[0] - q[0]) * (p[1] - r[1]) == (r[1] - q[1]) * (p[0] - r[0]);
+        while pts.len() >= 3 && straight(pts[pts.len() - 2], pts[pts.len() - 1], pts[0]) {
+            pts.pop();
+        }
+        while pts.len() >= 3 && straight(pts[pts.len() - 1], pts[0], pts[1]) {
+            pts.remove(0);
+        }
+        if pts.len() >= 3 {
+            loops.push(pts);
+        }
+    }
+    Some(loops)
+}
+
+/// Squared Euclidean distance (in pixels) from every pixel to the nearest pixel where
+/// `seed` is true, by Felzenszwalb and Huttenlocher's separable transform.
+fn distance2(seed: impl Fn(usize) -> bool, w: usize, h: usize) -> Vec<f32> {
+    const INF: f32 = 1e20;
+    let mut d: Vec<f32> = (0..w * h).map(|i| if seed(i) { 0.0 } else { INF }).collect();
+    let n = w.max(h);
+    let (mut f, mut out, mut v, mut z) = (vec![0f32; n], vec![0f32; n], vec![0usize; n], vec![0f32; n + 1]);
+    let mut pass = |get: &mut dyn FnMut(usize) -> f32, len: usize, f: &mut Vec<f32>, out: &mut Vec<f32>| {
+        for (q, fq) in f.iter_mut().enumerate().take(len) {
+            *fq = get(q);
+        }
+        let mut k = 0usize;
+        v[0] = 0;
+        z[0] = -INF;
+        z[1] = INF;
+        for q in 1..len {
+            // Lower envelope of parabolas; z[0] = -INF ends the loop at k = 0.
+            let mut s;
+            loop {
+                let p = v[k];
+                s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+                if s <= z[k] {
+                    k -= 1;
+                } else {
+                    break;
+                }
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = INF;
+        }
+        k = 0;
+        for q in 0..len {
+            while z[k + 1] < q as f32 {
+                k += 1;
+            }
+            let p = v[k];
+            out[q] = (q as f32 - p as f32).powi(2) + f[p];
+        }
+    };
+    for x in 0..w {
+        pass(&mut |y| d[y * w + x], h, &mut f, &mut out);
+        for y in 0..h {
+            d[y * w + x] = out[y];
+        }
+    }
+    for y in 0..h {
+        pass(&mut |x| d[y * w + x], w, &mut f, &mut out);
+        d[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
+    }
+    d
+}
+
+/// Grows (r > 0) or shrinks (r < 0) a mask by `r` pixels with a round, anti-aliased edge.
+pub fn grow_mask(mask: &[u8], w: u32, h: u32, r: f32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    if r >= 0.0 {
+        let d = distance2(|i| mask[i] >= 128, w, h);
+        // A pixel whose centre is within r of a selected centre is fully in.
+        d.iter().zip(mask).map(|(&d, &m)| m.max(((r + 1.0 - d.sqrt()).clamp(0.0, 1.0) * 255.0) as u8)).collect()
+    } else {
+        // A pixel stays when every unselected centre is more than |r| away.
+        let d = distance2(|i| mask[i] < 128, w, h);
+        d.iter().zip(mask).map(|(&d, &m)| m.min(((d.sqrt() + r).clamp(0.0, 1.0) * 255.0) as u8)).collect()
+    }
+}
+
+/// Soft edge: three box blurs in each direction, close to a gaussian of radius `r`.
+pub fn feather_mask(mask: &[u8], w: u32, h: u32, r: f32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let b = ((r / 3.0f32.sqrt()).round() as usize).max(1);
+    let mut a: Vec<u32> = mask.iter().map(|&m| m as u32).collect();
+    let mut line = vec![0u32; w.max(h)];
+    let blur = |src: &mut [u32], line: &mut [u32], len: usize, stride: usize, start: usize| {
+        for (i, l) in line.iter_mut().enumerate().take(len) {
+            *l = src[start + i * stride];
+        }
+        let win = 2 * b + 1;
+        let mut sum: u32 = (0..=b).map(|i| line[i.min(len - 1)]).sum::<u32>() + line[0] * b as u32;
+        for i in 0..len {
+            src[start + i * stride] = (sum + win as u32 / 2) / win as u32;
+            let add = line[(i + b + 1).min(len - 1)];
+            let sub = line[i.saturating_sub(b)];
+            sum = sum + add - sub;
+        }
+    };
+    for _ in 0..3 {
+        for y in 0..h {
+            blur(&mut a, &mut line, w, 1, y * w);
+        }
+        for x in 0..w {
+            blur(&mut a, &mut line, h, w, x);
+        }
+    }
+    a.into_iter().map(|v| v.min(255) as u8).collect()
+}
+
 /// Even-odd polygon fill with 4x vertical and exact horizontal coverage.
 pub fn polygon_mask(w: u32, h: u32, poly: &[[f32; 2]]) -> Vec<u8> {
     let (wi, hi) = (w as usize, h as usize);

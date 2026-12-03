@@ -563,6 +563,93 @@ impl App {
         self.test_frame();
         check(&mut r, (self.canvas.w, self.canvas.h) == (2400, 1500), "redo and undo of a crop keep sizes in step");
 
+        // Magic wand on a blue block, then grow, shrink and feather.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([300.0, 300.0], [500.0, 450.0], [0.2, 0.4, 0.85]);
+        self.tool = Tool::Wand;
+        self.sel_mode = crate::raster::SelMode::Replace;
+        self.wand_contiguous = true;
+        self.wand_merged = false;
+        let t0 = Instant::now();
+        self.pointer_down(self.pen([400.0, 375.0], 1.0));
+        self.pointer_up(self.pen([400.0, 375.0], 1.0));
+        let wand_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let b = self.canvas.sel.as_ref().map(|s| (s.bounds, s.outlines.len(), s.outlines.first().map_or(0, |o| o.len())));
+        check(&mut r, b.is_some_and(|(q, n, k)| q == crate::canvas::IRect::new(300, 300, 500, 450) && n == 1 && k == 4), &format!("magic wand selects the block with a 4 corner outline ({b:?}, {wand_ms:.0} ms)"));
+        let sel_at = |app: &App, x: usize, y: usize| app.canvas.sel.as_ref().map_or(0, |s| s.mask[y * app.canvas.w as usize + x]);
+        self.wand_contiguous = false;
+        self.sel_mode = crate::raster::SelMode::Add;
+        self.pointer_down(self.pen([50.0, 50.0], 1.0));
+        self.pointer_up(self.pen([50.0, 50.0], 1.0));
+        check(&mut r, sel_at(self, 50, 1400) == 255 && sel_at(self, 400, 375) == 255, "wand adds every matching pixel when not connected only");
+        self.sel_mode = crate::raster::SelMode::Replace;
+        self.wand_contiguous = true;
+        self.pointer_down(self.pen([400.0, 375.0], 1.0));
+        self.pointer_up(self.pen([400.0, 375.0], 1.0));
+        let t0 = Instant::now();
+        self.actions.push(Action::ModifySel { r: 10.0, soft: false });
+        self.test_frame();
+        let grow_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let gb = self.canvas.sel.as_ref().map(|s| s.bounds);
+        check(&mut r, gb == Some(crate::canvas::IRect::new(290, 290, 510, 460)) && sel_at(self, 292, 292) == 0 && sel_at(self, 295, 375) == 255, &format!("grow by 10 px with round corners ({gb:?}, {grow_ms:.0} ms)"));
+        self.actions.push(Action::ModifySel { r: -20.0, soft: false });
+        self.test_frame();
+        let sb = self.canvas.sel.as_ref().map(|s| s.bounds);
+        check(&mut r, sb == Some(crate::canvas::IRect::new(310, 310, 490, 440)), &format!("shrink by 20 px ({sb:?})"));
+        self.pointer_down(self.pen([400.0, 375.0], 1.0));
+        self.pointer_up(self.pen([400.0, 375.0], 1.0));
+        let t0 = Instant::now();
+        self.actions.push(Action::ModifySel { r: 8.0, soft: true });
+        self.test_frame();
+        let feather_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let (edge, inner, outer) = (sel_at(self, 300, 375), sel_at(self, 400, 375), sel_at(self, 294, 375));
+        check(&mut r, edge.abs_diff(128) < 40 && inner == 255 && outer > 0 && outer < edge, &format!("feather softens the edge (edge {edge}, outside {outer}, {feather_ms:.0} ms)"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+
+        // Line and shapes with the ink pen.
+        self.brush_idx = 1;
+        self.brush = self.brushes[1].clone();
+        self.brush.size = 10.0;
+        self.set_color([0.1, 0.1, 0.12]);
+        self.tool = Tool::Shape;
+        let draw = |app: &mut App, a: [f32; 2], b: [f32; 2]| {
+            app.pointer_down(app.pen(a, 1.0));
+            for i in 1..=5 {
+                let t = i as f32 / 5.0;
+                app.pointer_move(app.pen([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], 1.0));
+                app.test_frame();
+            }
+            app.pointer_up(app.pen(b, 1.0));
+            app.test_frame();
+        };
+        let steps = self.canvas.undo.len();
+        self.shape = crate::app::ShapeKind::Line;
+        self.shape_fill = false;
+        draw(self, [600.0, 300.0], [900.0, 300.0]);
+        let on = self.layer_px(750, 300);
+        check(&mut r, on[3] > 200 && self.canvas.undo.len() == steps + 1 && self.canvas.undo.last().map(|e| e.label) == Some("Line"), &format!("line tool draws one straight stroke (alpha {})", on[3]));
+        self.shape = crate::app::ShapeKind::Rect;
+        draw(self, [600.0, 350.0], [800.0, 450.0]);
+        let (edge, mid) = (self.layer_px(700, 350), self.layer_px(700, 400));
+        check(&mut r, edge[3] > 200 && mid[3] == 0, &format!("rectangle outline leaves the inside empty (edge {}, inside {})", edge[3], mid[3]));
+        self.shape = crate::app::ShapeKind::Ellipse;
+        self.shape_fill = true;
+        draw(self, [850.0, 350.0], [1050.0, 450.0]);
+        let (c, out) = (self.layer_px(950, 400), self.layer_px(860, 360));
+        check(&mut r, c[3] == 255 && out[3] == 0 && self.canvas.undo.len() == steps + 3, &format!("filled ellipse (centre {}, corner {})", c[3], out[3]));
+        self.shape_fill = false;
+        self.tool = Tool::Wand;
+        self.pointer_down(self.pen([400.0, 375.0], 1.0));
+        self.pointer_up(self.pen([400.0, 375.0], 1.0));
+        self.actions.push(Action::Fit);
+        self.test_frame();
+        self.run_view_anim();
+        let _ = self.shot(&dir.join("shapes.png"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
