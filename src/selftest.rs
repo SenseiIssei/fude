@@ -1201,6 +1201,7 @@ impl App {
         }
         settle(self);
         let _ = self.shot(&dir.join("text.png"));
+        let cjk_in = self.ui.cjk_font;
         let tl = self.canvas.active;
         let tpx = self.canvas.read_layer(&self.gpu, tl);
         let inked = tpx.chunks_exact(4).filter(|p| p[3] > 128).count();
@@ -1215,6 +1216,7 @@ impl App {
             self.canvas.layers.len() == n + 1 && inked > 500 && self.canvas.layers[tl].name == "Text" && self.canvas.undo.last().map(|e| e.label) == Some("Text"),
             &format!("text tool draws on its own layer as one step ({inked} px, font {:?})", crate::text::fonts().get(self.text_font).map(|f| f.0)),
         );
+        check(r, cjk_in && !self.ui.cjk_font, "the Japanese UI font is there only while the text box needs it");
         undo(self);
         check(r, self.canvas.layers.len() == n, "undo removes the text layer");
         self.tool = Tool::Brush;
