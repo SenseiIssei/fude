@@ -11,7 +11,12 @@ pub struct LayerData {
     pub visible: bool,
     pub lock_alpha: bool,
     pub clip: bool,
-    /// Premultiplied RGBA, w * h * 4.
+    /// A group: no pixels, its layers sit right below it.
+    pub group: bool,
+    pub open: bool,
+    /// Position of the group this layer is in (always above it), None at the top level.
+    pub parent: Option<usize>,
+    /// Premultiplied RGBA, w * h * 4. Empty for a group.
     pub rgba: Vec<u8>,
 }
 
@@ -24,7 +29,9 @@ pub struct DocData {
 }
 
 const MAGIC: &[u8; 4] = b"FUDE";
-const VERSION: u32 = 1;
+/// 2 added groups: a flag byte and the parent's position per layer.
+const VERSION: u32 = 2;
+const NO_PARENT: u32 = u32::MAX;
 
 fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
@@ -64,7 +71,13 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
         out.push(l.visible as u8);
         out.push(l.lock_alpha as u8);
         out.push(l.clip as u8);
-        out.push(0);
+        out.push(l.group as u8 | (l.open as u8) << 1);
+        let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
+        out.extend_from_slice(&parent.to_le_bytes());
+        if l.group {
+            out.extend_from_slice(&0u32.to_le_bytes());
+            continue;
+        }
         // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
         let png = encode_png(&l.rgba, doc.w, doc.h)?;
         out.extend_from_slice(&(png.len() as u32).to_le_bytes());
@@ -107,16 +120,28 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
         let blend = rd_u32(&mut c)?;
         let mut flags = [0u8; 4];
         c.read_exact(&mut flags).map_err(|e| e.to_string())?;
+        let (group, open, parent) = if version >= 2 {
+            let p = rd_u32(&mut c)?;
+            (flags[3] & 1 != 0, flags[3] & 2 != 0, (p != NO_PARENT).then_some(p as usize))
+        } else {
+            (false, true, None)
+        };
         let png_len = rd_u32(&mut c)? as usize;
-        let start = c.position() as usize;
-        let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
-        let img = image::load_from_memory_with_format(&bytes[start..end], image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?
-            .into_rgba8();
-        c.set_position(end as u64);
-        if img.width() != w || img.height() != h {
-            return Err("layer size does not match the document".into());
-        }
+        let rgba = if group {
+            c.set_position(c.position() + png_len as u64);
+            Vec::new()
+        } else {
+            let start = c.position() as usize;
+            let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
+            let img = image::load_from_memory_with_format(&bytes[start..end], image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?
+                .into_rgba8();
+            c.set_position(end as u64);
+            if img.width() != w || img.height() != h {
+                return Err("layer size does not match the document".into());
+            }
+            img.into_raw()
+        };
         layers.push(LayerData {
             name: String::from_utf8_lossy(&name).into_owned(),
             opacity: opacity.clamp(0.0, 1.0),
@@ -124,7 +149,10 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             visible: flags[0] != 0,
             lock_alpha: flags[1] != 0,
             clip: flags[2] != 0,
-            rgba: img.into_raw(),
+            group,
+            open,
+            parent,
+            rgba,
         });
     }
     Ok(DocData { w, h, active: active.min(n.saturating_sub(1)), layers })
@@ -178,6 +206,50 @@ const PSD_KEYS: [&[u8; 4]; 14] = [
     b"lddg", b"fsub",
 ];
 
+enum Rec<'a> {
+    Pixels(&'a LayerData),
+    /// A group's own record, above its layers.
+    Group(&'a LayerData),
+    /// The marker below a group's layers.
+    End,
+}
+
+/// Photoshop's bottom to top record order: an end marker, the group's layers, then the
+/// group itself.
+fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
+    let mut recs = Vec::with_capacity(layers.len() + 4);
+    let mut open: Vec<usize> = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        let mut anc = Vec::new();
+        let mut p = l.parent;
+        while let Some(j) = p.filter(|&j| j > i && j < layers.len() && anc.len() < 64) {
+            anc.push(j);
+            p = layers[j].parent;
+        }
+        anc.reverse();
+        let had_layers = l.group && open.last() == Some(&i);
+        if had_layers {
+            open.pop();
+        }
+        while !anc.starts_with(&open) {
+            open.pop();
+        }
+        for &g in &anc[open.len()..] {
+            recs.push(Rec::End);
+            open.push(g);
+        }
+        if l.group {
+            if !had_layers {
+                recs.push(Rec::End);
+            }
+            recs.push(Rec::Group(l));
+        } else {
+            recs.push(Rec::Pixels(l));
+        }
+    }
+    recs
+}
+
 /// Layered Photoshop file, 8 bit RGB, uncompressed channels.
 pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(), String> {
     let (w, h) = (doc.w, doc.h);
@@ -197,43 +269,77 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     be32(&mut out, 0); // colour mode data
     be32(&mut out, 0); // image resources
 
+    let recs = psd_records(&doc.layers);
     let mut info = Vec::new();
-    be16(&mut info, doc.layers.len() as u16);
-    for l in &doc.layers {
-        for v in [0u32, 0, h, w] {
+    be16(&mut info, recs.len() as u16);
+    for rec in &recs {
+        let (l, section) = match rec {
+            Rec::Pixels(l) => (Some(*l), None),
+            Rec::Group(l) => (Some(*l), Some(if l.open { 1u32 } else { 2 })),
+            Rec::End => (None, Some(3)),
+        };
+        // Groups and their end markers carry no pixels.
+        let (bh, bw, chan) = if section.is_none() { (h, w, 2 + plane as u32) } else { (0, 0, 2) };
+        for v in [0u32, 0, bh, bw] {
             be32(&mut info, v);
         }
         be16(&mut info, 4);
         for id in [-1i16, 0, 1, 2] {
             info.extend_from_slice(&id.to_be_bytes());
-            be32(&mut info, 2 + plane as u32);
+            be32(&mut info, chan);
         }
         info.extend_from_slice(b"8BIM");
-        info.extend_from_slice(PSD_KEYS[(l.blend as usize).min(13)]);
-        info.push((l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
-        info.push(l.clip as u8); // clipping: 1 = clipped to the layer below
+        info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)]);
+        info.push(l.map(|l| (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255));
+        info.push(l.is_some_and(|l| l.clip && !l.group) as u8); // 1 = clipped to the layer below
         let mut flags = 0u8;
-        if l.lock_alpha {
+        if l.is_some_and(|l| l.lock_alpha && !l.group) {
             flags |= 1;
         }
-        if !l.visible {
+        if l.is_some_and(|l| !l.visible) {
             flags |= 2;
         }
         info.push(flags);
         info.push(0);
-        let name: Vec<u8> = l.name.bytes().filter(|b| b.is_ascii()).take(255).collect();
+        let name: Vec<u8> = l.map(|l| l.name.as_str()).unwrap_or("</Layer group>").bytes().filter(|b| b.is_ascii()).take(255).collect();
         let mut pascal = vec![name.len() as u8];
         pascal.extend_from_slice(&name);
         while pascal.len() % 4 != 0 {
             pascal.push(0);
         }
-        be32(&mut info, 8 + pascal.len() as u32);
+        // Section divider ("lsct"): 1 open group, 2 closed group, 3 end of a group.
+        let lsct: Vec<u8> = match section {
+            None => Vec::new(),
+            Some(kind) => {
+                let mut s = Vec::with_capacity(24);
+                s.extend_from_slice(b"8BIMlsct");
+                let key = PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)];
+                if kind == 3 {
+                    be32(&mut s, 4);
+                    be32(&mut s, kind);
+                } else {
+                    be32(&mut s, 12);
+                    be32(&mut s, kind);
+                    s.extend_from_slice(b"8BIM");
+                    s.extend_from_slice(key);
+                }
+                s
+            }
+        };
+        be32(&mut info, 8 + pascal.len() as u32 + lsct.len() as u32);
         be32(&mut info, 0);
         be32(&mut info, 0);
         info.extend_from_slice(&pascal);
+        info.extend_from_slice(&lsct);
     }
     let mut buf = Vec::new();
-    for l in &doc.layers {
+    for rec in &recs {
+        let Rec::Pixels(l) = rec else {
+            for _ in 0..4 {
+                be16(&mut info, 0);
+            }
+            continue;
+        };
         buf.clear();
         buf.extend_from_slice(&l.rgba);
         unpremultiply(&mut buf);

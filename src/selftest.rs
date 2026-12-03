@@ -650,6 +650,130 @@ impl App {
         self.actions.push(Action::Deselect);
         self.test_frame();
 
+        // Layer groups: a red block, a blue block above it, the blue one put in a group.
+        self.tool = Tool::Brush;
+        let paper = self.comp_px(1720, 925);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([1530.0, 870.0], [1650.0, 980.0], [0.9, 0.1, 0.1]);
+        let red_i = self.canvas.active;
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([1600.0, 870.0], [1760.0, 980.0], [0.1, 0.2, 0.9]);
+        let blue_i = self.canvas.active;
+        let (red_id, blue_id) = (self.canvas.layers[red_i].id, self.canvas.layers[blue_i].id);
+        let px3 = |app: &mut App| [app.comp_px(1560, 925), app.comp_px(1625, 925), app.comp_px(1720, 925)];
+        let flat = px3(self);
+        let n0 = self.canvas.layers.len();
+        self.actions.push(Action::GroupLayer);
+        self.test_frame();
+        let g = self.canvas.active;
+        let gid = self.canvas.layers[g].id;
+        check(
+            &mut r,
+            self.canvas.layers[g].group && g == blue_i + 1 && self.canvas.layers[blue_i].parent == gid && self.canvas.layers.len() == n0 + 1 && px3(self) == flat && self.canvas.group_buffers() == 0,
+            &format!("Ctrl+G puts the layer in a group, the picture stays and a plain group needs no buffer ({} buffers)", self.canvas.group_buffers()),
+        );
+        self.pointer_down(self.pen([1700.0, 900.0], 1.0));
+        let refused = !self.canvas.stroke_active() && self.status.starts_with("A group");
+        self.pointer_up(self.pen([1700.0, 900.0], 1.0));
+        check(&mut r, refused, "painting with a group selected is refused with a hint");
+        // Blend modes inside a group stay inside it.
+        self.canvas.layers[blue_i].blend = 1;
+        self.canvas.mark_all_dirty();
+        let iso = self.comp_px(1625, 925);
+        check(&mut r, iso == flat[1] && self.canvas.group_buffers() == 2, &format!("multiply inside a group only mixes with the group ({iso:?} vs {:?}, {} buffers)", flat[1], self.canvas.group_buffers()));
+        self.canvas.layers[blue_i].blend = 0;
+        self.canvas.layers[g].blend = 1;
+        self.canvas.mark_all_dirty();
+        let mul = self.comp_px(1625, 925);
+        let sum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        check(&mut r, sum(mul) + 60 < sum(flat[1]), &format!("a multiply group darkens what is below it ({mul:?})"));
+        self.canvas.layers[g].blend = 0;
+        self.canvas.layers[g].opacity = 0.5;
+        self.canvas.mark_all_dirty();
+        let half = self.comp_px(1720, 925);
+        check(&mut r, half[0] > flat[2][0] + 40 && half[0] + 40 < paper[0] && half[1] > flat[2][1] + 40, &format!("group opacity fades its layers ({half:?})"));
+        self.canvas.layers[g].opacity = 1.0;
+        self.canvas.layers[g].visible = false;
+        self.canvas.mark_all_dirty();
+        let (gone, red_left) = (self.comp_px(1720, 925), self.comp_px(1560, 925));
+        check(&mut r, gone == paper && red_left == flat[0] && self.canvas.group_buffers() == 0, "hiding the group hides its layers only and frees the buffers");
+        self.canvas.layers[g].visible = true;
+        self.canvas.mark_all_dirty();
+        self.test_frame();
+        // Up and down move into and out of the group.
+        self.canvas.active = red_i;
+        self.actions.push(Action::MoveLayerUp);
+        self.test_frame();
+        let inside = self.canvas.layers[red_i].parent == gid && self.canvas.layers[red_i].id == red_id;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = self.canvas.layers[red_i].parent == 0;
+        self.actions.push(Action::Redo);
+        self.actions.push(Action::MoveLayerDown);
+        self.test_frame();
+        let out = self.canvas.layers[red_i].parent == 0 && self.canvas.layers[red_i].id == red_id;
+        check(&mut r, inside && undone && out && px3(self) == flat, "moving up enters the group, down leaves it, undo follows");
+        // Painting inside the group.
+        self.canvas.active = blue_i;
+        self.fill_rect([1700.0, 940.0], [1720.0, 960.0], [0.1, 0.8, 0.2]);
+        let green = self.comp_px(1710, 950);
+        check(&mut r, green[1] > 150 && green[2] < 100, &format!("painting on a layer inside a group ({green:?})"));
+        // Duplicate, delete, undo.
+        self.canvas.active = g;
+        self.actions.push(Action::DuplicateLayer);
+        self.test_frame();
+        let d = self.canvas.active;
+        let dup = self.canvas.layers.len() == n0 + 3 && self.canvas.layers[d].group && d == g + 2 && self.canvas.layers[g + 1].parent == self.canvas.layers[d].id;
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        let del = self.canvas.layers.len() == n0 + 1;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = self.canvas.layers.len() == n0 + 3;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, dup && del && back && self.canvas.layers.len() == n0 + 1, "duplicate and delete take the whole group, undo brings it back");
+        // The move tool moves everything in the group.
+        self.canvas.active = g;
+        self.tool = Tool::Move;
+        self.pointer_down(self.pen([1700.0, 925.0], 1.0));
+        self.pointer_move(self.pen([1720.0, 925.0], 1.0));
+        self.test_frame();
+        self.pointer_up(self.pen([1720.0, 925.0], 1.0));
+        self.test_frame();
+        let (moved, green2) = (self.comp_px(1775, 925), self.comp_px(1730, 950));
+        let label = self.canvas.undo.last().map(|e| e.label);
+        check(&mut r, moved[2] > 150 && green2[1] > 150 && label == Some("Move group"), &format!("moving a group moves its layers ({moved:?}, {label:?})"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        self.tool = Tool::Brush;
+        let grouped = px3(self);
+        // Flatten into one layer and back.
+        self.canvas.active = g;
+        self.actions.push(Action::MergeDown);
+        self.test_frame();
+        let flat_ok = self.canvas.layers.len() == n0 && !self.canvas.layers[blue_i].group && px3(self) == grouped;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, flat_ok && self.canvas.layers[g].group && self.canvas.layers[blue_i].id == blue_id, "Ctrl+E on a group flattens it into one layer that looks the same");
+        // Ungroup keeps the picture; undo regroups.
+        self.canvas.active = g;
+        self.actions.push(Action::Ungroup);
+        self.test_frame();
+        let ung = self.canvas.layers.len() == n0 && self.canvas.layers[blue_i].parent == 0 && px3(self) == grouped;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, ung && self.canvas.layers[g].group && self.canvas.layers[blue_i].parent == gid, "Ctrl+Shift+G ungroups, undo puts the group back");
+        // A nested group for the panel picture and the save test.
+        self.canvas.active = blue_i;
+        self.actions.push(Action::GroupLayer);
+        self.canvas.layers[g].opacity = 0.8;
+        self.canvas.mark_all_dirty();
+        self.test_frame();
+        let _ = self.shot(&dir.join("groups.png"));
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
@@ -688,8 +812,11 @@ impl App {
         match crate::io::load_fude(&fude) {
             Ok(doc) => {
                 let same = doc.layers.len() == original.layers.len()
-                    && doc.layers.iter().zip(&original.layers).all(|(a, b)| a.rgba == b.rgba && a.name == b.name && a.blend == b.blend && a.clip == b.clip)
-                    && doc.layers.iter().any(|l| l.clip);
+                    && doc.layers.iter().zip(&original.layers).all(|(a, b)| {
+                        a.rgba == b.rgba && a.name == b.name && a.blend == b.blend && a.clip == b.clip && a.group == b.group && a.parent == b.parent && a.opacity == b.opacity
+                    })
+                    && doc.layers.iter().any(|l| l.clip)
+                    && doc.layers.iter().filter(|l| l.group).count() == 2;
                 let kb = std::fs::metadata(&fude).map(|m| m.len() / 1024).unwrap_or(0);
                 check(&mut r, same, &format!("save + load round trip is lossless ({} layers, {kb} KB)", doc.layers.len()));
             }

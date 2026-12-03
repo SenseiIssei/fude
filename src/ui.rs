@@ -235,7 +235,13 @@ impl App {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
-            self.item(ui, "Merge down", "Ctrl+E", Action::MergeDown);
+            let group = self.canvas.active_is_group();
+            self.item(ui, if group { "Flatten group" } else { "Merge down" }, "Ctrl+E", Action::MergeDown);
+            ui.separator();
+            self.item(ui, "Group", "Ctrl+G", Action::GroupLayer);
+            if group {
+                self.item(ui, "Ungroup", "Ctrl+Shift+G", Action::Ungroup);
+            }
             ui.separator();
             let clip = self.canvas.layers.get(self.canvas.active).is_some_and(|l| l.clip);
             self.item(ui, if clip { "Release clipping mask" } else { "Clip to layer below" }, "Ctrl+Alt+G", Action::ToggleClip);
@@ -730,9 +736,10 @@ impl App {
                     self.ui.props_before = Some((id, snapshot.clone()));
                 }
             });
+            let group = l.group;
             ui.horizontal(|ui| {
-                ui.checkbox(&mut lock, "Lock alpha").on_hover_text("Paint only where the layer already has pixels");
-                ui.add_enabled(active > 0, egui::Checkbox::new(&mut clip, "Clip"))
+                ui.add_enabled(!group, egui::Checkbox::new(&mut lock, "Lock alpha")).on_hover_text("Paint only where the layer already has pixels");
+                ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
                     .on_hover_text("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
             });
             let changed = blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5;
@@ -763,19 +770,21 @@ impl App {
             if icon_button(ui, LayerIcon::Add, "New layer   Ctrl+Shift+N") {
                 self.actions.push(Action::NewLayer);
             }
+            if icon_button(ui, LayerIcon::Group, "Put the layer in a new group   Ctrl+G") {
+                self.actions.push(Action::GroupLayer);
+            }
             if icon_button(ui, LayerIcon::Duplicate, "Duplicate   Ctrl+J") {
                 self.actions.push(Action::DuplicateLayer);
             }
-            if icon_button(ui, LayerIcon::Merge, "Merge down   Ctrl+E") {
+            let merge_tip = if self.canvas.active_is_group() { "Flatten the group into one layer   Ctrl+E" } else { "Merge down   Ctrl+E" };
+            if icon_button(ui, LayerIcon::Merge, merge_tip) {
                 self.actions.push(Action::MergeDown);
             }
-            if icon_button(ui, LayerIcon::Up, "Move layer up") {
-                let i = self.canvas.active;
-                self.canvas.move_layer(i, (i + 1).min(self.canvas.layers.len() - 1));
+            if icon_button(ui, LayerIcon::Up, "Move layer up (into and out of groups)") {
+                self.actions.push(Action::MoveLayerUp);
             }
-            if icon_button(ui, LayerIcon::Down, "Move layer down") {
-                let i = self.canvas.active;
-                self.canvas.move_layer(i, i.saturating_sub(1));
+            if icon_button(ui, LayerIcon::Down, "Move layer down (into and out of groups)") {
+                self.actions.push(Action::MoveLayerDown);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, LayerIcon::Delete, "Delete layer") {
@@ -789,13 +798,28 @@ impl App {
         let mut dropped: Option<(usize, Pos2)> = None;
         egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
             let n = self.canvas.layers.len();
+            // Nesting depth, and whether a closed group above hides the row (parents
+            // always sit above their layers, so one pass from the top settles both).
+            let mut depth = vec![0usize; n];
+            let mut folded = vec![false; n];
             for i in (0..n).rev() {
-                let (id, name, visible, opacity, blend, lock, clipped) = {
+                let p = self.canvas.layers[i].parent;
+                if let Some(j) = self.canvas.index_of(p).filter(|&j| p != 0 && j > i) {
+                    depth[i] = depth[j] + 1;
+                    folded[i] = folded[j] || !self.canvas.layers[j].open;
+                }
+            }
+            for i in (0..n).rev() {
+                if folded[i] {
+                    continue;
+                }
+                let (id, name, visible, opacity, blend, lock, clipped, group, open) = {
                     let l = &self.canvas.layers[i];
-                    (l.id, l.name.clone(), l.visible, l.opacity, l.blend, l.lock_alpha, self.canvas.clip_base(i).is_some())
+                    (l.id, l.name.clone(), l.visible, l.opacity, l.blend, l.lock_alpha, self.canvas.clip_base(i).is_some(), l.group, l.open)
                 };
+                let nest = depth[i] as f32 * 14.0;
                 let w = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, if group { 40.0 } else { 52.0 }), Sense::click_and_drag());
                 rows.push((i, rect));
                 let selected = i == self.canvas.active;
                 let p = ui.painter().clone();
@@ -808,7 +832,12 @@ impl App {
                 };
                 p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), CornerRadius::same(6), bg);
                 if selected {
-                    p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, 40.0)), CornerRadius::same(2), ACCENT);
+                    p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), CornerRadius::same(2), ACCENT);
+                }
+                // Guide lines show which group a row belongs to.
+                for d in 0..depth[i] {
+                    let x = rect.min.x + 40.0 + d as f32 * 14.0;
+                    p.line_segment([pos2(x, rect.min.y), pos2(x, rect.max.y)], Stroke::new(1.0, LINE));
                 }
                 // Eye
                 let eye = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(24.0, 24.0));
@@ -818,28 +847,52 @@ impl App {
                     self.canvas.layers[i].visible = !visible;
                     self.canvas.mark_all_dirty();
                 }
-                // Thumbnail, indented with a hook arrow when clipped to the layer below
-                let indent = if clipped { 14.0 } else { 0.0 };
-                if clipped {
-                    let x = rect.min.x + 38.0;
-                    let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
-                    let st = Stroke::new(1.5, ACCENT);
-                    p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
-                    p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
-                    p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
-                    p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
-                }
-                let th = Rect::from_min_size(pos2(rect.min.x + 34.0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
-                p.rect_filled(th, CornerRadius::same(3), PANEL_DARK);
-                if let Some(t) = self.thumbs.get(&id) {
-                    p.image(t.id, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                p.rect_stroke(th, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Outside);
+                let x0 = rect.min.x + 34.0 + nest;
+                let mut arrow_resp = None;
+                let text_x = if group {
+                    // Open/close arrow and a folder in place of the thumbnail.
+                    let ar = Rect::from_center_size(pos2(x0 + 9.0, rect.center().y), vec2(18.0, 22.0));
+                    let r = ui.interact(ar, ui.scope_id().with(("fold", id)), Sense::click());
+                    let col = if r.hovered() { Color32::WHITE } else { TEXT_DIM };
+                    let c = ar.center();
+                    let tri = if open {
+                        vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+                    } else {
+                        vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+                    };
+                    p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+                    if r.clicked() {
+                        self.canvas.layers[i].open = !open;
+                    }
+                    arrow_resp = Some(r);
+                    draw_folder(&p, pos2(x0 + 34.0, rect.center().y), 20.0, Stroke::new(1.5, Color32::from_rgb(214, 170, 92)));
+                    x0 + 54.0
+                } else {
+                    // Thumbnail, indented with a hook arrow when clipped to the layer below
+                    let indent = if clipped { 14.0 } else { 0.0 };
+                    if clipped {
+                        let x = x0 + 4.0;
+                        let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
+                        let st = Stroke::new(1.5, ACCENT);
+                        p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
+                        p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
+                        p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
+                        p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
+                    }
+                    let th = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
+                    p.rect_filled(th, CornerRadius::same(3), PANEL_DARK);
+                    if let Some(t) = self.thumbs.get(&id) {
+                        p.image(t.id, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    p.rect_stroke(th, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Outside);
+                    th.max.x + 10.0
+                };
+                let arrow_hovered = arrow_resp.as_ref().is_some_and(|r| r.hovered());
                 // Name or rename field
-                let text_x = th.max.x + 10.0;
+                let ty = if group { rect.min.y + 6.0 } else { rect.min.y + 12.0 };
                 let renaming = matches!(&self.ui.rename, Some((rid, _)) if *rid == id);
                 if renaming {
-                    let tr = Rect::from_min_size(pos2(text_x, rect.min.y + 8.0), vec2(rect.max.x - text_x - 6.0, 22.0));
+                    let tr = Rect::from_min_size(pos2(text_x, ty - 4.0), vec2(rect.max.x - text_x - 6.0, 22.0));
                     let mut done = false;
                     if let Some((_, buf)) = self.ui.rename.as_mut() {
                         let r = ui.put(tr, egui::TextEdit::singleline(buf));
@@ -859,7 +912,7 @@ impl App {
                         }
                     }
                 } else {
-                    p.text(pos2(text_x, rect.min.y + 12.0), Align2::LEFT_TOP, &name, FontId::proportional(13.0), Color32::from_rgb(225, 227, 233));
+                    p.text(pos2(text_x, ty), Align2::LEFT_TOP, &name, FontId::proportional(13.0), Color32::from_rgb(225, 227, 233));
                     let mut info = Vec::new();
                     if blend != 0 {
                         info.push(BLEND_NAMES[blend as usize].to_string());
@@ -871,10 +924,10 @@ impl App {
                         info.push("locked alpha".into());
                     }
                     if !info.is_empty() {
-                        p.text(pos2(text_x, rect.min.y + 30.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), TEXT_DIM);
+                        p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), TEXT_DIM);
                     }
                 }
-                if resp.clicked() && !eye_resp.hovered() {
+                if resp.clicked() && !eye_resp.hovered() && !arrow_hovered {
                     self.canvas.active = i;
                 }
                 if resp.double_clicked() {
@@ -900,7 +953,7 @@ impl App {
         }
         if let Some((src, pos)) = dropped {
             if let Some((dst, _)) = rows.iter().find(|(_, r)| r.contains(pos)) {
-                self.canvas.move_layer(src, *dst);
+                self.canvas.drop_layer(src, *dst);
             }
         }
     }
@@ -1676,6 +1729,7 @@ impl App {
                             ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
                             ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
                             ("Ctrl+Alt+G", "Clip layer to the one below"),
+                            ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup layers"),
                             ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
                             ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
                             ("Ctrl+Shift+C", "Copy the whole picture"),
@@ -1884,6 +1938,22 @@ enum LayerIcon {
     Up,
     Down,
     Delete,
+    Group,
+}
+
+/// A folder outline centred on `c`, `s` wide.
+fn draw_folder(p: &egui::Painter, c: Pos2, s: f32, st: Stroke) {
+    let (hw, hh) = (s * 0.5, s * 0.36);
+    let pts = vec![
+        c + vec2(-hw, -hh - s * 0.12),
+        c + vec2(-hw * 0.25, -hh - s * 0.12),
+        c + vec2(-hw * 0.05, -hh),
+        c + vec2(hw, -hh),
+        c + vec2(hw, hh),
+        c + vec2(-hw, hh),
+        c + vec2(-hw, -hh - s * 0.12),
+    ];
+    p.add(Shape::line(pts, st));
 }
 
 fn icon_button(ui: &mut Ui, icon: LayerIcon, tip: &str) -> bool {
@@ -1925,6 +1995,7 @@ fn icon_button(ui: &mut Ui, icon: LayerIcon, tip: &str) -> bool {
             p.add(Shape::line(body, s));
             p.line_segment([at(0.0, -1.0), at(0.0, 4.5)], s);
         }
+        LayerIcon::Group => draw_folder(p, c + vec2(0.0, 1.0), 15.0, s),
     }
     resp.on_hover_text(tip).clicked()
 }

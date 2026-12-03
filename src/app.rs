@@ -180,6 +180,7 @@ pub const MIN_ZOOM: f32 = 0.01;
 pub const MAX_ZOOM: f32 = 64.0;
 /// Time constant of the view easing. About 3 of these until the change is done.
 const EASE: f32 = 0.05;
+const GROUP_NO_PIXELS: &str = "A group holds layers but has no pixels. Pick a layer inside it";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
@@ -232,6 +233,10 @@ pub enum Action {
     DuplicateLayer,
     DeleteLayer,
     MergeDown,
+    GroupLayer,
+    Ungroup,
+    MoveLayerUp,
+    MoveLayerDown,
     ToggleClip,
     Copy,
     CopyMerged,
@@ -887,7 +892,7 @@ impl App {
     /// Selects by colour around a document point, combined with the current selection.
     pub(crate) fn magic_wand(&mut self, d: [f32; 2]) {
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
-        let px = if self.wand_merged {
+        let px = if self.wand_merged || self.canvas.active_is_group() {
             self.canvas.read_composite(&mut self.gpu)
         } else {
             self.canvas.read_layer(&self.gpu, self.canvas.active)
@@ -987,6 +992,13 @@ impl App {
                 return;
             }
         }
+        // Painting tools need a layer with pixels, not a group.
+        if self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Shape | Tool::Gradient) {
+            self.say(GROUP_NO_PIXELS);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         match tool {
             t @ (Tool::Brush | Tool::Eraser) => {
                 let erase = t == Tool::Eraser;
@@ -1029,7 +1041,7 @@ impl App {
                 self.magic_wand(d);
             }
             Tool::Shape => {
-                if self.canvas.active_layer().is_some_and(|l| !l.visible) {
+                if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                     self.drag_src = None;
                     return;
@@ -1042,7 +1054,7 @@ impl App {
                 self.drag = Drag::Draw { a: d, b: d };
             }
             Tool::Gradient => {
-                if self.canvas.active_layer().is_some_and(|l| !l.visible) {
+                if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                     self.drag_src = None;
                     return;
@@ -1324,7 +1336,8 @@ impl App {
     }
 
     fn pick(&mut self, d: [f32; 2]) {
-        if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, self.pick_merged) {
+        let merged = self.pick_merged || self.canvas.active_is_group();
+        if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, merged) {
             if c[3] > 0.0 {
                 self.set_color([c[0], c[1], c[2]]);
             }
@@ -1601,6 +1614,8 @@ impl App {
                     (true, "e") => Some(Action::MergeDown),
                     (true, "j") => Some(Action::DuplicateLayer),
                     (true, "g") if alt => Some(Action::ToggleClip),
+                    (true, "g") if shift => Some(Action::Ungroup),
+                    (true, "g") => Some(Action::GroupLayer),
                     (true, "c") if alt => Some(Action::CanvasSizeDialog),
                     (true, "i") if alt => Some(Action::ImageSizeDialog),
                     (true, "c") if shift => Some(Action::CopyMerged),
@@ -1732,11 +1747,31 @@ impl App {
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
         }
+        // A group has no pixels of its own to change.
+        if self.canvas.active_is_group()
+            && matches!(
+                a,
+                Action::Transform
+                    | Action::Copy
+                    | Action::Cut
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::Filter(_)
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::FlipLayerH
+                    | Action::FlipLayerV
+                    | Action::ToggleClip
+            )
+        {
+            self.say(GROUP_NO_PIXELS);
+            return;
+        }
         match a {
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
                     self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
-                } else if self.canvas.layers.get(self.canvas.active).is_some_and(|l| !l.visible) {
+                } else if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                 } else {
                     self.say("Nothing to transform on this layer");
@@ -1855,7 +1890,25 @@ impl App {
             Action::NewLayer => self.canvas.add_layer(&self.gpu),
             Action::DuplicateLayer => self.canvas.duplicate_layer(&self.gpu),
             Action::DeleteLayer => self.canvas.delete_layer(),
-            Action::MergeDown => self.canvas.merge_down(&mut self.gpu),
+            Action::MergeDown => {
+                let group = self.canvas.active_is_group();
+                match self.canvas.merge_down(&mut self.gpu) {
+                    Ok(()) => self.say(if group { "Group flattened into one layer" } else { "Merged down" }),
+                    Err(e) => self.say(e),
+                }
+            }
+            Action::GroupLayer => {
+                if self.canvas.group_layer(&self.gpu) {
+                    self.say("Grouped. Ctrl+Shift+G ungroups");
+                }
+            }
+            Action::Ungroup => {
+                if !self.canvas.ungroup() {
+                    self.say("Pick a group to ungroup");
+                }
+            }
+            Action::MoveLayerUp => self.canvas.move_up(),
+            Action::MoveLayerDown => self.canvas.move_down(),
             Action::ClearLayer => self.canvas.clear_layer(&mut self.gpu),
             Action::FillFg => {
                 let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
@@ -2077,15 +2130,30 @@ impl App {
         let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
         c.remove_all_layers();
         for l in &doc.layers {
-            let i = c.push_layer_raw(&self.gpu, &l.name);
-            c.upload_layer(&self.gpu, i, &l.rgba);
+            let i = if l.group {
+                let g = c.create_group(&self.gpu, &l.name);
+                c.layers.push(g);
+                c.layers.len() - 1
+            } else {
+                let i = c.push_layer_raw(&self.gpu, &l.name);
+                c.upload_layer(&self.gpu, i, &l.rgba);
+                i
+            };
             let layer = &mut c.layers[i];
             layer.opacity = l.opacity;
             layer.blend = l.blend;
             layer.visible = l.visible;
             layer.lock_alpha = l.lock_alpha;
             layer.clip = l.clip;
+            layer.open = l.open;
         }
+        // Parents are stored as positions in the file; the canvas links by id.
+        for (i, l) in doc.layers.iter().enumerate() {
+            if let Some(p) = l.parent.filter(|&p| p < c.layers.len()) {
+                c.layers[i].parent = c.layers[p].id;
+            }
+        }
+        c.repair_tree();
         if c.layers.is_empty() {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
@@ -2202,7 +2270,10 @@ impl App {
                     visible: l.visible,
                     lock_alpha: l.lock_alpha,
                     clip: l.clip,
-                    rgba: self.canvas.read_layer(&self.gpu, i),
+                    group: l.group,
+                    open: l.open,
+                    parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
+                    rgba: if l.group { Vec::new() } else { self.canvas.read_layer(&self.gpu, i) },
                 }
             })
             .collect();
@@ -2409,7 +2480,7 @@ impl App {
         let mut budget = 6;
         for i in 0..self.canvas.layers.len() {
             let l = &self.canvas.layers[i];
-            if Some(l.id) == stroke_layer || budget == 0 {
+            if Some(l.id) == stroke_layer || budget == 0 || l.group {
                 continue;
             }
             if self.thumbs.get(&l.id).map(|t| t.rev == l.rev).unwrap_or(false) {

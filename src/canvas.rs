@@ -73,15 +73,62 @@ pub struct Layer {
     pub clip: bool,
     /// Bumped on every pixel change; thumbnails compare against it.
     pub rev: u64,
+    /// A group has no pixels of its own (a 1 x 1 placeholder texture). Its layers sit
+    /// directly below it in the list, in one unbroken run.
+    pub group: bool,
+    /// Id of the group this layer is in, 0 at the top level.
+    pub parent: u64,
+    /// Group shown open in the layers panel.
+    pub open: bool,
 }
 
-/// Name, opacity, blend, visible, lock alpha, clip: what a "Layer properties" step restores.
-pub type LayerProps = (String, f32, u32, bool, bool, bool);
+/// Name, opacity, blend, visible, lock alpha, clip, parent: what a "Layer properties"
+/// step restores.
+pub type LayerProps = (String, f32, u32, bool, bool, bool, u64);
 
 impl Layer {
     pub fn props(&self) -> LayerProps {
-        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip)
+        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent)
     }
+}
+
+/// What the compositor draws: a layer, or a group drawn on its own first and then
+/// blended as one picture.
+enum Node {
+    Layer(usize),
+    Group(usize, Vec<Node>),
+}
+
+fn node_depth(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::Layer(_) => 0,
+            Node::Group(_, kids) => 1 + node_depth(kids),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn node_count(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::Layer(_) => 1,
+            Node::Group(_, kids) => 1 + node_count(kids),
+        })
+        .sum()
+}
+
+/// Where a layer block lands when it moves in the stack.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Right above this layer's entry.
+    Above(u64),
+    /// Right below this layer's entry (the top of a group's contents).
+    Below(u64),
+    /// Where it is (only the parent changes).
+    Stay,
 }
 
 #[derive(Clone, Copy)]
@@ -238,6 +285,9 @@ pub struct Canvas {
     pub active: usize,
     next_id: u64,
     comp: [Tex; 2],
+    /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
+    /// needs it. Empty while no group needs one.
+    group_comp: Vec<[Tex; 2]>,
     final_idx: usize,
     comp_n: usize,
     /// Full size scratch, only alive while a filter preview is shown.
@@ -290,6 +340,7 @@ impl Canvas {
             active: 0,
             next_id: 1,
             comp: [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)],
+            group_comp: Vec::new(),
             final_idx: 0,
             comp_n: usize::MAX,
             scratch: None,
@@ -394,7 +445,106 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1 }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true }
+    }
+
+    /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
+    pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
+        let id = self.new_id();
+        let tex = Tex::layer(&gpu.device, "group", 1, 1);
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true }
+    }
+
+    // ---------- layer tree ----------
+
+    /// True when layer `i` sits somewhere inside the group with id `group`.
+    pub fn is_inside(&self, i: usize, group: u64) -> bool {
+        let mut p = self.layers[i].parent;
+        for _ in 0..64 {
+            if p == 0 {
+                return false;
+            }
+            if p == group {
+                return true;
+            }
+            match self.index_of(p) {
+                Some(j) => p = self.layers[j].parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Lowest index of layer `i`'s block: the layer itself, or a group with everything in it.
+    pub fn block_start(&self, i: usize) -> usize {
+        let l = &self.layers[i];
+        if !l.group {
+            return i;
+        }
+        let mut k = i;
+        while k > 0 && self.is_inside(k - 1, l.id) {
+            k -= 1;
+        }
+        k
+    }
+
+    /// Shown on the canvas: visible itself and every group around it visible.
+    pub fn shows(&self, i: usize) -> bool {
+        let mut j = i;
+        for _ in 0..64 {
+            let l = &self.layers[j];
+            if !l.visible {
+                return false;
+            }
+            match self.index_of(l.parent) {
+                Some(p) if l.parent != 0 => j = p,
+                _ => return true,
+            }
+        }
+        true
+    }
+
+    /// The active layer when it holds pixels (not a group).
+    pub fn paint_index(&self) -> Option<usize> {
+        self.layers.get(self.active).filter(|l| !l.group).map(|_| self.active)
+    }
+
+    /// The active layer is hidden, itself or by a hidden group around it.
+    pub fn active_hidden(&self) -> bool {
+        self.active < self.layers.len() && !self.shows(self.active)
+    }
+
+    pub fn active_is_group(&self) -> bool {
+        self.layers.get(self.active).is_some_and(|l| l.group)
+    }
+
+    /// Where a new layer goes: inside the active group at its top, otherwise right above
+    /// the active layer next to it. Returns (index, parent id).
+    fn new_slot(&self) -> (usize, u64) {
+        match self.layers.get(self.active) {
+            Some(l) if l.group => (self.active, l.id),
+            Some(l) => (self.active + 1, l.parent),
+            None => (0, 0),
+        }
+    }
+
+    /// Fixes a stack that breaks the rules (from a damaged file): every parent must be a
+    /// group above its layers, and each group's layers must form one unbroken run.
+    pub fn repair_tree(&mut self) {
+        let mut chain: Vec<u64> = Vec::new();
+        for i in (0..self.layers.len()).rev() {
+            let p = self.layers[i].parent;
+            match chain.iter().position(|&g| g == p) {
+                Some(k) => chain.truncate(k + 1),
+                None => {
+                    chain.clear();
+                    self.layers[i].parent = 0;
+                }
+            }
+            if self.layers[i].group {
+                chain.push(self.layers[i].id);
+            }
+        }
     }
 
     fn add_layer_raw(&mut self, gpu: &Gpu, name: &str, fill: Option<([f32; 3], f32)>, index: usize) -> usize {
@@ -468,7 +618,7 @@ impl Canvas {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
                 let inv = Op::Props { id, props: l.props() };
-                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip) = props;
+                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip, l.parent) = props;
                 self.full_dirty = true;
                 Some(inv)
             }
@@ -513,6 +663,7 @@ impl Canvas {
         self.w = w;
         self.h = h;
         self.comp = [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)];
+        self.group_comp.clear();
         self.mask = Tex::new(
             d,
             "stroke mask",
@@ -545,6 +696,9 @@ impl Canvas {
         let (ow, oh) = (self.w, self.h);
         let mut old = Vec::with_capacity(self.layers.len());
         for i in 0..self.layers.len() {
+            if self.layers[i].group {
+                continue;
+            }
             let tex = Tex::layer(&gpu.device, "layer", w, h);
             let mut enc = gpu.encoder("resize");
             match offset {
@@ -624,18 +778,24 @@ impl Canvas {
 
     // ---------- layer commands ----------
 
+    /// Adds an empty layer where `new_slot` says, without history. Returns its index.
+    fn add_in_slot(&mut self, gpu: &Gpu, name: &str) -> usize {
+        let (at, parent) = self.new_slot();
+        let i = self.add_layer_raw(gpu, name, None, at);
+        self.layers[i].parent = parent;
+        i
+    }
+
     pub fn add_layer(&mut self, gpu: &Gpu) {
         let name = self.unique_name("Layer");
-        let at = (self.active + 1).min(self.layers.len());
-        let i = self.add_layer_raw(gpu, &name, None, at);
+        let i = self.add_in_slot(gpu, &name);
         self.active = i;
         let id = self.layers[i].id;
         self.push_history("New layer", vec![Op::Remove { id }]);
     }
 
     pub fn add_layer_with_pixels(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, rgba_premul: &[u8]) {
-        let at = (self.active + 1).min(self.layers.len());
-        let i = self.add_layer_raw(gpu, name, None, at);
+        let i = self.add_in_slot(gpu, name);
         let (cw, ch) = (w.min(self.w), h.min(self.h));
         if cw > 0 && ch > 0 {
             let mut buf = Vec::with_capacity((cw * ch * 4) as usize);
@@ -650,46 +810,232 @@ impl Canvas {
         self.push_history("Place image", vec![Op::Remove { id }]);
     }
 
+    /// Duplicates the active layer, or a group with everything in it, right above it.
     pub fn duplicate_layer(&mut self, gpu: &Gpu) {
-        let Some(src) = self.layers.get(self.active) else { return };
-        let name = format!("{} copy", src.name);
-        let (opacity, blend, lock, clip) = (src.opacity, src.blend, src.lock_alpha, src.clip);
-        let mut layer = self.create_layer(gpu, &name, None);
+        let top = self.active;
+        if top >= self.layers.len() {
+            return;
+        }
+        let start = self.block_start(top);
+        let mut map: Vec<(u64, u64)> = Vec::new();
+        let mut copies = Vec::with_capacity(top + 1 - start);
         let mut enc = gpu.encoder("duplicate");
-        gpu::copy_region(&mut enc, &self.layers[self.active].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+        for j in start..=top {
+            let s = &self.layers[j];
+            let name = if j == top { format!("{} copy", s.name) } else { s.name.clone() };
+            let (old_id, group, opacity, blend, visible, lock, clip, parent, open) =
+                (s.id, s.group, s.opacity, s.blend, s.visible, s.lock_alpha, s.clip, s.parent, s.open);
+            let mut layer = if group { self.create_group(gpu, &name) } else { self.create_layer(gpu, &name, None) };
+            if !group {
+                gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+            }
+            layer.opacity = opacity;
+            layer.blend = blend;
+            layer.visible = visible;
+            layer.lock_alpha = lock;
+            layer.clip = clip;
+            layer.open = open;
+            layer.parent = parent;
+            map.push((old_id, layer.id));
+            copies.push(layer);
+        }
+        // Groups come after their layers, so link the copies once all of them exist.
+        for l in &mut copies {
+            if let Some(m) = map.iter().find(|m| m.0 == l.parent) {
+                l.parent = m.1;
+            }
+        }
         gpu.queue.submit(std::iter::once(enc.finish()));
-        layer.opacity = opacity;
-        layer.blend = blend;
-        layer.lock_alpha = lock;
-        layer.clip = clip;
-        let id = layer.id;
-        self.layers.insert(self.active + 1, layer);
-        self.active += 1;
+        let n = copies.len();
+        let ops = copies.iter().map(|l| Op::Remove { id: l.id }).collect();
+        for (k, l) in copies.into_iter().enumerate() {
+            self.layers.insert(top + 1 + k, l);
+        }
+        self.active = top + n;
         self.full_dirty = true;
-        self.push_history("Duplicate layer", vec![Op::Remove { id }]);
+        self.push_history(if n > 1 { "Duplicate group" } else { "Duplicate layer" }, ops);
     }
 
+    /// Deletes the active layer, or a group with everything in it. One layer always stays.
     pub fn delete_layer(&mut self) {
-        if self.layers.len() <= 1 {
+        let i = self.active;
+        if i >= self.layers.len() {
             return;
         }
-        let i = self.active;
-        let layer = self.layers.remove(i);
-        self.active = i.saturating_sub(1).min(self.layers.len() - 1);
+        let start = self.block_start(i);
+        if self.layers.len() <= i + 1 - start {
+            return;
+        }
+        // Top first, so undo puts them back bottom first at the right places.
+        let mut ops = Vec::with_capacity(i + 1 - start);
+        for j in (start..=i).rev() {
+            let layer = self.layers.remove(j);
+            ops.push(Op::Insert { index: j, layer: Box::new(layer) });
+        }
+        self.active = start.saturating_sub(1).min(self.layers.len() - 1);
         self.full_dirty = true;
-        self.push_history("Delete layer", vec![Op::Insert { index: i, layer: Box::new(layer) }]);
+        self.push_history(if ops.len() > 1 { "Delete group" } else { "Delete layer" }, ops);
     }
 
-    pub fn move_layer(&mut self, from: usize, to: usize) {
-        if from >= self.layers.len() || to >= self.layers.len() || from == to {
+    /// Moves layer `i` (with its contents when it is a group) to `place` under `parent`,
+    /// as one history step.
+    fn relocate(&mut self, i: usize, place: Place, parent: u64, label: &'static str) {
+        let start = self.block_start(i);
+        let id = self.layers[i].id;
+        let old: Vec<u64> = self.layers.iter().map(|l| l.id).collect();
+        let block = old[start..=i].to_vec();
+        let mut order: Vec<u64> = old.iter().filter(|x| !block.contains(x)).copied().collect();
+        let pos = match place {
+            Place::Above(x) => order.iter().position(|&r| r == x).map(|p| p + 1),
+            Place::Below(x) => order.iter().position(|&r| r == x),
+            Place::Stay => Some(start),
+        };
+        let Some(pos) = pos else { return };
+        for (k, b) in block.iter().enumerate() {
+            order.insert(pos + k, *b);
+        }
+        let mut ops = Vec::new();
+        if order != old {
+            let mut taken: Vec<Option<Layer>> = self.layers.drain(..).map(Some).collect();
+            for x in &order {
+                if let Some(l) = old.iter().position(|o| o == x).and_then(|p| taken[p].take()) {
+                    self.layers.push(l);
+                }
+            }
+            ops.push(Op::Order { ids: old });
+        }
+        let Some(now) = self.index_of(id) else { return };
+        let before = self.layers[now].props();
+        if before.6 != parent {
+            self.layers[now].parent = parent;
+            ops.push(Op::Props { id, props: before });
+        }
+        self.active = now;
+        if ops.is_empty() {
             return;
         }
-        let old: Vec<u64> = self.layers.iter().map(|l| l.id).collect();
-        let l = self.layers.remove(from);
-        self.layers.insert(to, l);
-        self.active = to;
         self.full_dirty = true;
-        self.push_history("Reorder layers", vec![Op::Order { ids: old }]);
+        self.push_history(label, ops);
+    }
+
+    /// One step up the stack: past the layer above, into a group above (at its bottom),
+    /// or out of the top of the group it is in.
+    pub fn move_up(&mut self) {
+        let i = self.active;
+        let n = self.layers.len();
+        if i + 1 >= n {
+            return;
+        }
+        let pid = self.layers[i].parent;
+        let above = &self.layers[i + 1];
+        if above.id == pid {
+            let gp = above.parent;
+            self.relocate(i, Place::Above(pid), gp, "Move layer");
+            return;
+        }
+        let mut s = i + 1;
+        while s < n && self.layers[s].parent != pid {
+            s += 1;
+        }
+        let Some(sib) = self.layers.get(s) else { return };
+        if sib.group {
+            let gid = sib.id;
+            self.relocate(i, Place::Stay, gid, "Move into group");
+        } else {
+            let sid = sib.id;
+            self.relocate(i, Place::Above(sid), pid, "Move layer");
+        }
+    }
+
+    /// One step down: past the layer below, into a group below (at its top), or out of
+    /// the bottom of the group it is in.
+    pub fn move_down(&mut self) {
+        let i = self.active;
+        if i >= self.layers.len() {
+            return;
+        }
+        let start = self.block_start(i);
+        let pid = self.layers[i].parent;
+        if let Some(p) = self.index_of(pid).filter(|_| pid != 0) {
+            if start == self.block_start(p) {
+                let gp = self.layers[p].parent;
+                self.relocate(i, Place::Stay, gp, "Move out of group");
+                return;
+            }
+        }
+        if start == 0 {
+            return;
+        }
+        let sib = &self.layers[start - 1];
+        let (sid, group) = (sib.id, sib.group);
+        if group {
+            self.relocate(i, Place::Below(sid), sid, "Move into group");
+        } else {
+            self.relocate(i, Place::Below(sid), pid, "Move layer");
+        }
+    }
+
+    /// Drag and drop in the layers panel: onto a group puts the layer in it at the top,
+    /// onto a layer puts it in that layer's place.
+    pub fn drop_layer(&mut self, src: usize, dst: usize) {
+        let n = self.layers.len();
+        if src == dst || src >= n || dst >= n || self.is_inside(dst, self.layers[src].id) {
+            return;
+        }
+        let d = &self.layers[dst];
+        let (did, dparent) = (d.id, d.parent);
+        if d.group {
+            self.relocate(src, Place::Below(did), did, "Move into group");
+        } else if dst < src {
+            self.relocate(src, Place::Below(did), dparent, "Reorder layers");
+        } else {
+            self.relocate(src, Place::Above(did), dparent, "Reorder layers");
+        }
+    }
+
+    /// Puts the active layer (or group) into a new group in its place. Returns false when
+    /// there is no layer.
+    pub fn group_layer(&mut self, gpu: &Gpu) -> bool {
+        let i = self.active;
+        if i >= self.layers.len() {
+            return false;
+        }
+        let mut k = self.layers.iter().filter(|l| l.group).count() + 1;
+        while self.layers.iter().any(|l| l.name == format!("Group {k}")) {
+            k += 1;
+        }
+        let mut g = self.create_group(gpu, &format!("Group {k}"));
+        g.parent = self.layers[i].parent;
+        let gid = g.id;
+        let before = self.layers[i].props();
+        let id = self.layers[i].id;
+        self.layers[i].parent = gid;
+        self.layers.insert(i + 1, g);
+        self.active = i + 1;
+        self.full_dirty = true;
+        self.push_history("Group", vec![Op::Remove { id: gid }, Op::Props { id, props: before }]);
+        true
+    }
+
+    /// Dissolves the active group: its layers stay where they are, one level up.
+    pub fn ungroup(&mut self) -> bool {
+        let g = self.active;
+        let Some(l) = self.layers.get(g).filter(|l| l.group) else { return false };
+        let (gid, gp) = (l.id, l.parent);
+        let start = self.block_start(g);
+        let mut ops = Vec::new();
+        for j in start..g {
+            if self.layers[j].parent == gid {
+                ops.push(Op::Props { id: self.layers[j].id, props: self.layers[j].props() });
+                self.layers[j].parent = gp;
+            }
+        }
+        let group = self.layers.remove(g);
+        ops.insert(0, Op::Insert { index: g, layer: Box::new(group) });
+        self.active = if g > start { g - 1 } else { g.min(self.layers.len().saturating_sub(1)) };
+        self.full_dirty = true;
+        self.push_history("Ungroup", ops);
+        true
     }
 
     /// Records a property change made directly on a layer (opacity slider, blend mode...).
@@ -698,27 +1044,39 @@ impl Canvas {
         self.full_dirty = true;
     }
 
-    /// The layer a clipped layer at `i` is clipped to, if any.
+    /// The layer a clipped layer at `i` is clipped to, if any: the nearest unclipped layer
+    /// below it in the same group. Groups are no clipping base.
     pub fn clip_base(&self, i: usize) -> Option<usize> {
-        if !self.layers.get(i)?.clip {
+        let l = self.layers.get(i)?;
+        if !l.clip || l.group {
             return None;
         }
-        (0..i).rev().find(|&j| !self.layers[j].clip)
+        let pid = l.parent;
+        let b = (0..i).rev().find(|&j| self.layers[j].parent == pid && !self.layers[j].clip)?;
+        (!self.layers[b].group).then_some(b)
     }
 
     pub fn toggle_clip(&mut self) {
-        let i = self.active;
-        let Some(l) = self.layers.get(i) else { return };
+        let Some(i) = self.paint_index() else { return };
+        let l = &self.layers[i];
         let before = l.props();
         let id = l.id;
         self.layers[i].clip = !before.5;
         self.record_props(id, before);
     }
 
-    pub fn merge_down(&mut self, gpu: &mut Gpu) {
+    /// Merges the active layer into the one below it, or flattens the active group into
+    /// one layer. Err says why nothing happened.
+    pub fn merge_down(&mut self, gpu: &mut Gpu) -> Result<(), &'static str> {
         let i = self.active;
-        if i == 0 || i >= self.layers.len() {
-            return;
+        if i >= self.layers.len() {
+            return Err("No layer");
+        }
+        if self.layers[i].group {
+            return self.flatten_group(gpu);
+        }
+        if i == 0 || self.layers[i - 1].group || self.layers[i - 1].parent != self.layers[i].parent {
+            return Err("Nothing below this layer in its group to merge into");
         }
         let full = self.full();
         let mut enc = gpu.encoder("merge down");
@@ -754,6 +1112,40 @@ impl Canvas {
         self.layers[i - 1].rev += 1;
         self.full_dirty = true;
         self.push_history("Merge down", vec![snap, Op::Insert { index: i, layer: Box::new(upper) }]);
+        Ok(())
+    }
+
+    /// Turns the active group into one layer that looks the same.
+    fn flatten_group(&mut self, gpu: &mut Gpu) -> Result<(), &'static str> {
+        let g = self.active;
+        let start = self.block_start(g);
+        let gl = &self.layers[g];
+        let (gid, name, opacity, blend, visible, parent) = (gl.id, gl.name.clone(), gl.opacity, gl.blend, gl.visible, gl.parent);
+        let kids = self.build_nodes(start, g, gid);
+        let mut layer = self.create_layer(gpu, &name, None);
+        if !kids.is_empty() {
+            self.ensure_levels(gpu, 1 + node_depth(&kids));
+            let mut enc = gpu.encoder("flatten group");
+            let fi = self.compose(gpu, &mut enc, &kids, 1, self.full());
+            gpu::copy_region(&mut enc, &self.group_comp[0][fi].texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+            gpu.submit(enc);
+        }
+        layer.opacity = opacity;
+        layer.blend = blend;
+        layer.visible = visible;
+        layer.parent = parent;
+        let id = layer.id;
+        let mut ops = Vec::with_capacity(g + 2 - start);
+        for j in (start..=g).rev() {
+            let l = self.layers.remove(j);
+            ops.push(Op::Insert { index: j, layer: Box::new(l) });
+        }
+        self.layers.insert(start, layer);
+        ops.push(Op::Remove { id });
+        self.active = start;
+        self.full_dirty = true;
+        self.push_history("Flatten group", ops);
+        Ok(())
     }
 
     pub fn clear_layer(&mut self, gpu: &mut Gpu) {
@@ -768,8 +1160,9 @@ impl Canvas {
     }
 
     pub fn begin_stroke(&mut self, gpu: &Gpu, style: StrokeStyle) -> bool {
-        let Some(layer) = self.layers.get(self.active) else { return false };
-        if !layer.visible {
+        let Some(i) = self.paint_index() else { return false };
+        let layer = &self.layers[i];
+        if !self.shows(i) {
             return false;
         }
         let id = layer.id;
@@ -792,13 +1185,14 @@ impl Canvas {
 
     /// Starts a smudge stroke on the active layer. `strength` is the brush opacity.
     pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32) -> bool {
-        let Some(layer) = self.layers.get(self.active) else { return false };
-        if !layer.visible {
+        let Some(i) = self.paint_index() else { return false };
+        let layer = &self.layers[i];
+        if !self.shows(i) {
             return false;
         }
         let id = layer.id;
         self.pending.clear();
-        let orig = Tex::layer(&gpu.device, "smudge undo", self.w, self.h);
+        let orig =Tex::layer(&gpu.device, "smudge undo", self.w, self.h);
         let mut enc = gpu.encoder("begin smudge");
         gpu::copy_region(&mut enc, &layer.tex.texture, (0, 0), &orig.texture, (0, 0), self.w, self.h);
         gpu.queue.submit(std::iter::once(enc.finish()));
@@ -994,7 +1388,7 @@ impl Canvas {
 
     /// Fills (or erases) the whole selection, or the whole layer without one.
     pub fn apply_full(&mut self, gpu: &mut Gpu, style: StrokeStyle, label: &'static str) {
-        let Some(layer) = self.layers.get(self.active) else { return };
+        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
         self.stroke = Some(ActiveStroke { style, layer: layer.id, bounds, mask_full: true, smudge: None });
         self.end_stroke(gpu, label);
@@ -1002,7 +1396,7 @@ impl Canvas {
 
     /// Commits a coverage mask (0..1 per pixel, row major over `r`) in the given style.
     pub fn apply_mask(&mut self, gpu: &mut Gpu, r: IRect, coverage: &[f32], style: StrokeStyle, label: &'static str) {
-        let Some(layer) = self.layers.get(self.active) else { return };
+        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let mut enc = gpu.encoder("mask upload");
         gpu::clear_pass(&mut enc, &self.mask.view, wgpu::Color::TRANSPARENT);
@@ -1075,11 +1469,15 @@ impl Canvas {
         if self.grad_due {
             self.draw_gradient(gpu, enc);
         }
-        // A clipped layer disappears with its base; a clipped layer with no base shows as normal.
-        let visible: Vec<usize> = (0..self.layers.len())
-            .filter(|&i| self.layers[i].visible && self.clip_base(i).is_none_or(|b| self.layers[b].visible))
-            .collect();
-        let n = visible.len();
+        let nodes = self.build_nodes(0, self.layers.len(), 0);
+        // Buffers only for groups that must be drawn on their own; dropped once unneeded.
+        let need = node_depth(&nodes);
+        if self.group_comp.len() != need {
+            self.group_comp.truncate(need);
+            self.ensure_levels(gpu, need);
+            self.full_dirty = true;
+        }
+        let n = node_count(&nodes);
         let region = if self.full_dirty || n != self.comp_n {
             self.full_dirty = false;
             self.dirty = None;
@@ -1093,51 +1491,126 @@ impl Canvas {
         if region.is_empty() {
             return false;
         }
-        if n == 0 {
+        if nodes.is_empty() {
             gpu::clear_pass(enc, &self.comp[0].view, wgpu::Color::TRANSPARENT);
             self.final_idx = 0;
             return true;
         }
-        for (k, &li) in visible.iter().enumerate() {
+        self.final_idx = self.compose(gpu, enc, &nodes, 0, region);
+        true
+    }
+
+    /// The shown layers in [lo, hi) whose parent is `pid`, bottom to top. A group whose
+    /// result cannot differ from drawing its layers straight in (normal blend, full
+    /// opacity, only normal layers) is drawn straight in and needs no buffer of its own.
+    fn build_nodes(&self, lo: usize, hi: usize, pid: u64) -> Vec<Node> {
+        let mut out = Vec::new();
+        let mut i = lo;
+        while i < hi {
+            let mut j = i;
+            while j < hi && self.layers[j].parent != pid {
+                j += 1;
+            }
+            if j >= hi {
+                break;
+            }
+            let l = &self.layers[j];
+            if l.visible {
+                if l.group {
+                    let kids = self.build_nodes(i, j, l.id);
+                    if !kids.is_empty() {
+                        let normal = |n: &Node| match n {
+                            Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0,
+                        };
+                        if l.opacity >= 1.0 && l.blend == 0 && kids.iter().all(normal) {
+                            out.extend(kids);
+                        } else {
+                            out.push(Node::Group(j, kids));
+                        }
+                    }
+                } else if self.clip_base(j).is_none_or(|b| self.layers[b].visible) {
+                    // A clipped layer disappears with its base.
+                    out.push(Node::Layer(j));
+                }
+            }
+            i = j + 1;
+        }
+        out
+    }
+
+    /// Document sized buffers held for groups right now (two per level).
+    pub fn group_buffers(&self) -> usize {
+        self.group_comp.len() * 2
+    }
+
+    fn ensure_levels(&mut self, gpu: &Gpu, need: usize) {
+        while self.group_comp.len() < need {
+            let d = &gpu.device;
+            self.group_comp.push([Tex::layer(d, "group a", self.w, self.h), Tex::layer(d, "group b", self.w, self.h)]);
+        }
+    }
+
+    /// Draws `nodes` into the ping-pong pair of `level` (0 is the document) within
+    /// `region`. Returns which of the pair holds the result.
+    fn compose(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, nodes: &[Node], level: usize, region: IRect) -> usize {
+        for (k, node) in nodes.iter().enumerate() {
             let target = k % 2;
             let below = 1 - target;
-            let layer = &self.layers[li];
-            let mut u = match &self.stroke {
-                Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
-                _ => CompUniform {
-                    color: [0.0; 4],
-                    layer_opacity: layer.opacity,
-                    stroke_opacity: 0.0,
-                    mode: layer.blend,
-                    flags: 0,
-                    offset: [0, 0],
-                    origin: [0, 0],
-                },
+            let (src, base, mut u) = match node {
+                Node::Layer(li) => {
+                    let layer = &self.layers[*li];
+                    let mut u = match &self.stroke {
+                        Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
+                        _ => CompUniform {
+                            color: [0.0; 4],
+                            layer_opacity: layer.opacity,
+                            stroke_opacity: 0.0,
+                            mode: layer.blend,
+                            flags: 0,
+                            offset: [0, 0],
+                            origin: [0, 0],
+                        },
+                    };
+                    if let Some((id, off)) = self.move_offset {
+                        if id == layer.id || self.is_inside(*li, id) {
+                            u.offset = off;
+                        }
+                    }
+                    let base = self.clip_base(*li).map(|b| self.shown(&self.layers[b]));
+                    if base.is_some() {
+                        u.flags |= cflag::CLIP;
+                    }
+                    (self.shown(layer), base, u)
+                }
+                Node::Group(gi, kids) => {
+                    let fi = self.compose(gpu, enc, kids, level + 1, region);
+                    let g = &self.layers[*gi];
+                    let u = CompUniform {
+                        color: [0.0; 4],
+                        layer_opacity: g.opacity,
+                        stroke_opacity: 0.0,
+                        mode: g.blend,
+                        flags: 0,
+                        offset: [0, 0],
+                        origin: [0, 0],
+                    };
+                    (&self.group_comp[level][fi].view, None, u)
+                }
             };
             if k > 0 {
                 u.flags |= cflag::HAS_BELOW;
             }
-            if let Some((id, off)) = self.move_offset {
-                if id == layer.id {
-                    u.offset = off;
-                }
-            }
-            let src = self.shown(layer);
-            let base = self.clip_base(li).map(|b| self.shown(&self.layers[b]));
-            if base.is_some() {
-                u.flags |= cflag::CLIP;
-            }
+            let pair = if level == 0 { &self.comp } else { &self.group_comp[level - 1] };
             let off = gpu.arena.push(&u);
-            let bind = self.comp_bind(gpu, &self.comp[below].view, src, base);
-            let mut pass = gpu::load_pass(enc, &self.comp[target].view, "composite");
+            let bind = self.comp_bind(gpu, &pair[below].view, src, base);
+            let mut pass = gpu::load_pass(enc, &pair[target].view, "composite");
             pass.set_pipeline(&gpu.comp_pipeline);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.set_scissor_rect(region.x0 as u32, region.y0 as u32, region.w(), region.h());
             pass.draw(0..3, 0..1);
         }
-        self.final_idx = (n - 1) % 2;
-        true
+        (nodes.len() - 1) % 2
     }
 
     /// Makes sure the composite is complete and current (before export or colour picking).
@@ -1155,35 +1628,44 @@ impl Canvas {
         if off == [0, 0] {
             return;
         }
-        let Some(i) = self.index_of(id) else { return };
-        let full = self.full();
-        let mut enc = gpu.encoder("move");
-        let snap = self.snapshot(gpu, &mut enc, i, full);
-        let layer = &self.layers[i];
-        let u = CompUniform {
-            color: [0.0; 4],
-            layer_opacity: 1.0,
-            stroke_opacity: 0.0,
-            mode: 0,
-            flags: cflag::OUT_LAYER,
-            offset: off,
-            origin: [0, 0],
-        };
-        let o = gpu.arena.push(&u);
-        let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None);
-        let tmp = Tex::layer(&gpu.device, "move tmp", self.w, self.h);
-        {
-            let mut pass = gpu::load_pass(&mut enc, &tmp.view, "move");
-            pass.set_pipeline(&gpu.comp_pipeline);
-            pass.set_bind_group(0, &gpu.comp_ubind, &[o]);
-            pass.set_bind_group(1, &bind, &[]);
-            pass.draw(0..3, 0..1);
+        let Some(top) = self.index_of(id) else { return };
+        let label = if self.layers[top].group { "Move group" } else { "Move layer" };
+        // A group moves every layer in it.
+        let targets: Vec<usize> = (self.block_start(top)..=top).filter(|&j| !self.layers[j].group).collect();
+        if targets.is_empty() {
+            return;
         }
-        gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &self.layers[i].tex.texture, (0, 0), self.w, self.h);
-        gpu.submit(enc);
+        let full = self.full();
+        let tmp = Tex::layer(&gpu.device, "move tmp", self.w, self.h);
+        let mut snaps = Vec::with_capacity(targets.len());
+        for i in targets {
+            let mut enc = gpu.encoder("move");
+            snaps.push(self.snapshot(gpu, &mut enc, i, full));
+            let layer = &self.layers[i];
+            let u = CompUniform {
+                color: [0.0; 4],
+                layer_opacity: 1.0,
+                stroke_opacity: 0.0,
+                mode: 0,
+                flags: cflag::OUT_LAYER,
+                offset: off,
+                origin: [0, 0],
+            };
+            let o = gpu.arena.push(&u);
+            let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None);
+            {
+                let mut pass = gpu::load_pass(&mut enc, &tmp.view, "move");
+                pass.set_pipeline(&gpu.comp_pipeline);
+                pass.set_bind_group(0, &gpu.comp_ubind, &[o]);
+                pass.set_bind_group(1, &bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &self.layers[i].tex.texture, (0, 0), self.w, self.h);
+            gpu.submit(enc);
+            self.layers[i].rev += 1;
+        }
         drop(tmp);
-        self.layers[i].rev += 1;
-        self.push_history("Move layer", vec![snap]);
+        self.push_history(label, snaps);
     }
 
     // ---------- filters ----------
@@ -1216,7 +1698,7 @@ impl Canvas {
 
     /// Renders the filtered active layer into scratch and shows it in place of the layer.
     pub fn preview_filter(&mut self, gpu: &mut Gpu, f: Filter) {
-        let Some(layer) = self.layers.get(self.active) else { return };
+        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let has_sel = if self.sel.is_some() { 1 } else { 0 };
         let mut enc = gpu.encoder("filter");
@@ -1290,7 +1772,7 @@ impl Canvas {
 
     /// Shows a gradient over the active layer (redrawn once per frame while dragging).
     pub fn set_gradient(&mut self, gpu: &Gpu, g: Gradient) {
-        let Some(layer) = self.layers.get(self.active) else { return };
+        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         if self.xform.is_some() || self.stroke.is_some() {
             return;
         }
@@ -1401,8 +1883,7 @@ impl Canvas {
     /// A new layer above the active one holding premultiplied pixels with their top left
     /// corner at `at` (cut off at the canvas edges).
     pub fn paste_layer(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, rgba_premul: &[u8], at: [i32; 2]) {
-        let pos = (self.active + 1).min(self.layers.len());
-        let i = self.add_layer_raw(gpu, name, None, pos);
+        let i = self.add_in_slot(gpu, name);
         let dst = IRect::new(at[0], at[1], at[0] + w as i32, at[1] + h as i32).intersect(&self.full());
         if !dst.is_empty() {
             let (sx, sy) = ((dst.x0 - at[0]) as usize, (dst.y0 - at[1]) as usize);
@@ -1426,8 +1907,8 @@ impl Canvas {
         if self.xform.is_some() || self.stroke.is_some() || self.preview.is_some() {
             return false;
         }
-        let Some(layer) = self.layers.get(self.active) else { return false };
-        if !layer.visible {
+        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return false };
+        if self.active_hidden() {
             return false;
         }
         let id = layer.id;
@@ -1583,7 +2064,11 @@ impl Canvas {
 
     // ---------- readback ----------
 
+    /// A layer's pixels; a group reads as empty (it has none of its own).
     pub fn read_layer(&self, gpu: &Gpu, i: usize) -> Vec<u8> {
+        if self.layers[i].group {
+            return vec![0; (self.w * self.h * 4) as usize];
+        }
         gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h)
     }
 
@@ -1601,7 +2086,7 @@ impl Canvas {
             self.settle(gpu);
             gpu.read_rgba(&self.comp[self.final_idx].texture, x as u32, y as u32, 1, 1)
         } else {
-            let l = self.layers.get(self.active)?;
+            let l = &self.layers[self.paint_index()?];
             gpu.read_rgba(&l.tex.texture, x as u32, y as u32, 1, 1)
         };
         let a = px[3] as f32 / 255.0;
