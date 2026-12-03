@@ -1,5 +1,6 @@
 //! The document on the GPU: layers, the stroke mask, compositing, selection and history.
 
+use crate::raster;
 use crate::gpu::{self, cflag, CompUniform, FilterUniform, Gpu, StampGlobals, StampInstance, Tex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,15 +81,29 @@ pub struct Layer {
     pub parent: u64,
     /// Group shown open in the layers panel.
     pub open: bool,
+    /// Layer mask (one byte per pixel, white shows), and whether it is switched on.
+    pub mask: Option<Tex>,
+    pub mask_on: bool,
+    /// Document position of the texture's top left corner. A layer nobody is working on
+    /// is kept only as big as its paint (`compact_idle`); every edit first makes it whole
+    /// again (`ensure_full`), so all editing code sees a document-sized texture.
+    pub origin: [i32; 2],
+    /// `rev` when the layer was last looked at for shrinking.
+    seen_rev: u64,
 }
 
-/// Name, opacity, blend, visible, lock alpha, clip, parent: what a "Layer properties"
-/// step restores.
-pub type LayerProps = (String, f32, u32, bool, bool, bool, u64);
+/// Name, opacity, blend, visible, lock alpha, clip, parent, mask on: what a "Layer
+/// properties" step restores.
+pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool);
 
 impl Layer {
     pub fn props(&self) -> LayerProps {
-        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent)
+        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on)
+    }
+
+    /// The mask as the compositor uses it: present and switched on.
+    pub fn live_mask(&self) -> Option<&Tex> {
+        self.mask.as_ref().filter(|_| self.mask_on)
     }
 }
 
@@ -138,11 +153,24 @@ pub struct StrokeStyle {
     pub erase: bool,
     pub grain: f32,
     pub grain_scale: f32,
+    /// Use the tip texture instead of the round tip.
+    pub tip: bool,
+    /// Use the paper texture instead of the built-in noise.
+    pub paper: bool,
+}
+
+impl StrokeStyle {
+    /// A plain round stroke without grain.
+    pub fn plain(color: [f32; 3], opacity: f32, erase: bool) -> Self {
+        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false }
+    }
 }
 
 struct ActiveStroke {
     style: StrokeStyle,
     layer: u64,
+    /// Paints on the layer's mask instead of its pixels.
+    on_mask: bool,
     bounds: IRect,
     mask_full: bool,
     smudge: Option<Smudge>,
@@ -185,9 +213,173 @@ pub struct Xform {
     pub sy: f32,
     /// Radians.
     pub rot: f32,
+    pub mode: XMode,
+    /// Perspective: document positions of the corners (top left, top right, bottom
+    /// right, bottom left).
+    pub quad: [[f32; 2]; 4],
+    /// Warp: 4 x 4 bezier control points in document space, row by row.
+    pub mesh: [[f32; 2]; 16],
+    /// The selection that was lifted, so it can follow the pixels (row major, document size).
+    sel_mask: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum XMode {
+    Free,
+    Perspective,
+    Warp,
+}
+
+/// Homography from the unit square to a quad (TL, TR, BR, BL), row major 3 x 3.
+pub fn homography(q: [[f32; 2]; 4]) -> [f32; 9] {
+    let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q;
+    let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
+    let (mut g, mut h) = (0.0, 0.0);
+    if sx.abs() > 1e-6 || sy.abs() > 1e-6 {
+        let (dx1, dx2, dy1, dy2) = (x1 - x2, x3 - x2, y1 - y2, y3 - y2);
+        let den = dx1 * dy2 - dx2 * dy1;
+        if den.abs() > 1e-9 {
+            g = (sx * dy2 - dx2 * sy) / den;
+            h = (dx1 * sy - sx * dy1) / den;
+        }
+    }
+    [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h, 1.0]
+}
+
+pub fn invert3(m: [f32; 9]) -> Option<[f32; 9]> {
+    let [a, b, c, d, e, f, g, h, i] = m.map(|v| v as f64);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let r = [
+        (e * i - f * h) / det,
+        (c * h - b * i) / det,
+        (b * f - c * e) / det,
+        (f * g - d * i) / det,
+        (a * i - c * g) / det,
+        (c * d - a * f) / det,
+        (d * h - e * g) / det,
+        (b * g - a * h) / det,
+        (a * e - b * d) / det,
+    ];
+    Some(r.map(|v| v as f32))
+}
+
+fn apply3(m: &[f32; 9], p: [f32; 2]) -> [f32; 2] {
+    let w = m[6] * p[0] + m[7] * p[1] + m[8];
+    [(m[0] * p[0] + m[1] * p[1] + m[2]) / w, (m[3] * p[0] + m[4] * p[1] + m[5]) / w]
+}
+
+fn bern(t: f32) -> [f32; 4] {
+    let s = 1.0 - t;
+    [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t]
+}
+
+fn dbern(t: f32) -> [f32; 4] {
+    let s = 1.0 - t;
+    [-3.0 * s * s, 3.0 * s * s - 6.0 * t * s, 6.0 * t * s - 3.0 * t * t, 3.0 * t * t]
 }
 
 impl Xform {
+    /// The four outer corners as they are now, whatever the mode.
+    pub fn quad_now(&self) -> [[f32; 2]; 4] {
+        match self.mode {
+            XMode::Free => self.corners(),
+            XMode::Perspective => self.quad,
+            XMode::Warp => [self.mesh[0], self.mesh[3], self.mesh[15], self.mesh[12]],
+        }
+    }
+
+    /// Switches mode keeping the corners where they are. A warp starts as the current
+    /// shape with its inner points spread evenly (through the perspective of the corners).
+    pub fn set_mode(&mut self, m: XMode) {
+        if m == self.mode {
+            return;
+        }
+        let q = self.quad_now();
+        match m {
+            XMode::Free => {}
+            XMode::Perspective => self.quad = q,
+            XMode::Warp => {
+                let hm = homography(q);
+                for j in 0..4 {
+                    for i in 0..4 {
+                        self.mesh[j * 4 + i] = apply3(&hm, [i as f32 / 3.0, j as f32 / 3.0]);
+                    }
+                }
+            }
+        }
+        self.mode = m;
+    }
+
+    /// Handles for the current mode (perspective corners or warp points).
+    pub fn points(&self) -> &[[f32; 2]] {
+        match self.mode {
+            XMode::Free => &[],
+            XMode::Perspective => &self.quad,
+            XMode::Warp => &self.mesh,
+        }
+    }
+
+    pub fn points_mut(&mut self) -> &mut [[f32; 2]] {
+        match self.mode {
+            XMode::Free => &mut [],
+            XMode::Perspective => &mut self.quad,
+            XMode::Warp => &mut self.mesh,
+        }
+    }
+
+    fn patch(&self, uv: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        let (bu, bv, du, dv) = (bern(uv[0]), bern(uv[1]), dbern(uv[0]), dbern(uv[1]));
+        let (mut p, mut pu, mut pv) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
+        for j in 0..4 {
+            for i in 0..4 {
+                let c = self.mesh[j * 4 + i];
+                for k in 0..2 {
+                    p[k] += c[k] * bu[i] * bv[j];
+                    pu[k] += c[k] * du[i] * bv[j];
+                    pv[k] += c[k] * bu[i] * dv[j];
+                }
+            }
+        }
+        (p, pu, pv)
+    }
+
+    /// Where a document point comes from in the floating pixels (0..w, 0..h), the same
+    /// mapping the transform shader uses.
+    pub fn source_of(&self, d: [f32; 2], hinv: &[f32; 9]) -> [f32; 2] {
+        let [w, h] = self.size();
+        if self.mode == XMode::Free {
+            let l = self.to_local(d);
+            return [l[0] + w * 0.5, l[1] + h * 0.5];
+        }
+        let mut uv = apply3(hinv, d);
+        if self.mode == XMode::Warp {
+            for _ in 0..12 {
+                let (p, pu, pv) = self.patch(uv);
+                let r = [p[0] - d[0], p[1] - d[1]];
+                let det = pu[0] * pv[1] - pv[0] * pu[1];
+                if det.abs() < 1e-6 {
+                    break;
+                }
+                let s = [(pv[1] * r[0] - pv[0] * r[1]) / det, (-pu[1] * r[0] + pu[0] * r[1]) / det];
+                uv = [uv[0] - s[0], uv[1] - s[1]];
+                if s[0] * s[0] + s[1] * s[1] < 1e-10 {
+                    break;
+                }
+            }
+        }
+        [uv[0] * w, uv[1] * h]
+    }
+
+    /// Inverse homography of the current corners (identity in free mode).
+    pub fn hinv(&self) -> [f32; 9] {
+        if self.mode == XMode::Free {
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        }
+        invert3(homography(self.quad_now())).unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+    }
     pub fn size(&self) -> [f32; 2] {
         [self.rect.w() as f32, self.rect.h() as f32]
     }
@@ -213,9 +405,14 @@ impl Xform {
         [self.to_doc([-hw, -hh]), self.to_doc([hw, -hh]), self.to_doc([hw, hh]), self.to_doc([-hw, hh])]
     }
 
+    /// Everything the transformed pixels can cover (a bezier patch stays inside its points).
     fn bounds(&self) -> IRect {
         let mut r = IRect::EMPTY;
-        for p in self.corners() {
+        let pts: Vec<[f32; 2]> = match self.mode {
+            XMode::Free => self.corners().to_vec(),
+            _ => self.points().to_vec(),
+        };
+        for p in pts {
             r.add_circle(p[0], p[1], 1.0);
         }
         r
@@ -223,7 +420,7 @@ impl Xform {
 
     pub fn identity(&self) -> bool {
         let c0 = [(self.rect.x0 + self.rect.x1) as f32 * 0.5, (self.rect.y0 + self.rect.y1) as f32 * 0.5];
-        self.sx == 1.0 && self.sy == 1.0 && self.rot == 0.0 && self.center == c0
+        self.mode == XMode::Free && self.sx == 1.0 && self.sy == 1.0 && self.rot == 0.0 && self.center == c0
     }
 }
 
@@ -248,25 +445,36 @@ pub enum Filter {
     Sharpen { amount: f32 },
     /// Per channel table set with `set_lut` (levels, curves).
     Lut,
+    /// Degrees and length in pixels.
+    MotionBlur { angle: f32, distance: f32 },
+    Noise { amount: f32, mono: bool, seed: f32 },
+    Unsharp { radius: i32, amount: f32, threshold: f32 },
+    Pixelate { size: f32 },
+    /// Brightness looked up in the table set with `set_lut`.
+    GradientMap,
 }
 
 /// One reversible step. Applying an op returns the op that undoes it.
 pub enum Op {
-    Pixels { layer: u64, x: u32, y: u32, tex: Tex },
+    /// A region of a layer's pixels, or of its mask when `mask` is set.
+    Pixels { layer: u64, x: u32, y: u32, tex: Tex, mask: bool },
+    /// A layer's whole mask (None: no mask).
+    Mask { id: u64, tex: Option<Tex> },
     Insert { index: usize, layer: Box<Layer> },
     Remove { id: u64 },
     Props { id: u64, props: LayerProps },
     Order { ids: Vec<u64> },
-    /// The whole document changed size: every layer's pixels at that size.
-    Resize { w: u32, h: u32, texs: Vec<(u64, Tex)> },
+    /// The whole document changed size: every layer's pixels and masks at that size.
+    Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
 }
 
 impl Op {
     fn bytes(&self) -> u64 {
         match self {
             Op::Pixels { tex, .. } => tex.bytes(),
-            Op::Insert { layer, .. } => layer.tex.bytes(),
-            Op::Resize { texs, .. } => texs.iter().map(|(_, t)| t.bytes()).sum(),
+            Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
+            Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
+            Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
             _ => 64,
         }
     }
@@ -314,6 +522,10 @@ pub struct Canvas {
     pub redo: Vec<HistoryEntry>,
     pub modified: bool,
     pub revision: u64,
+    /// Painting goes to the active layer's mask instead of its pixels.
+    pub edit_mask: bool,
+    /// History memory limit in bytes (preferences).
+    pub undo_budget: u64,
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
@@ -376,6 +588,8 @@ impl Canvas {
             redo: Vec::new(),
             modified: false,
             revision: 0,
+            edit_mask: false,
+            undo_budget: UNDO_BUDGET,
         };
         match background {
             Some(col) => {
@@ -449,14 +663,14 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0 }
     }
 
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
         let tex = Tex::layer(&gpu.device, "group", 1, 1);
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0 }
     }
 
     // ---------- layer tree ----------
@@ -581,7 +795,7 @@ impl Canvas {
         self.modified = true;
         self.revision += 1;
         let mut total: u64 = self.undo.iter().flat_map(|e| e.ops.iter()).map(|o| o.bytes()).sum();
-        while self.undo.len() > 1 && (total > UNDO_BUDGET || self.undo.len() > UNDO_STEPS) {
+        while self.undo.len() > 1 && (total > self.undo_budget || self.undo.len() > UNDO_STEPS) {
             let e = self.undo.remove(0);
             total -= e.ops.iter().map(|o| o.bytes()).sum::<u64>();
         }
@@ -589,17 +803,30 @@ impl Canvas {
 
     fn apply_op(&mut self, gpu: &Gpu, op: Op) -> Option<Op> {
         match op {
-            Op::Pixels { layer, x, y, tex } => {
+            Op::Pixels { layer, x, y, tex, mask } => {
                 let i = self.index_of(layer)?;
-                let cur = Tex::layer(&gpu.device, "undo", tex.w, tex.h);
-                let mut enc = gpu.encoder("undo pixels");
+                self.ensure_full(gpu, i);
                 let l = &self.layers[i];
-                gpu::copy_region(&mut enc, &l.tex.texture, (x, y), &cur.texture, (0, 0), tex.w, tex.h);
-                gpu::copy_region(&mut enc, &tex.texture, (0, 0), &l.tex.texture, (x, y), tex.w, tex.h);
+                let target = if mask { l.mask.as_ref()? } else { &l.tex };
+                let cur = Tex::editable(&gpu.device, "undo", tex.w, tex.h, tex.format);
+                let mut enc = gpu.encoder("undo pixels");
+                gpu::copy_region(&mut enc, &target.texture, (x, y), &cur.texture, (0, 0), tex.w, tex.h);
+                gpu::copy_region(&mut enc, &tex.texture, (0, 0), &target.texture, (x, y), tex.w, tex.h);
                 gpu.queue.submit(std::iter::once(enc.finish()));
                 self.layers[i].rev += 1;
                 self.mark_dirty(IRect::new(x as i32, y as i32, (x + tex.w) as i32, (y + tex.h) as i32));
-                Some(Op::Pixels { layer, x, y, tex: cur })
+                Some(Op::Pixels { layer, x, y, tex: cur, mask })
+            }
+            Op::Mask { id, tex } => {
+                let i = self.index_of(id)?;
+                self.ensure_full(gpu, i);
+                let old = std::mem::replace(&mut self.layers[i].mask, tex);
+                if self.layers[i].mask.is_none() && i == self.active {
+                    self.edit_mask = false;
+                }
+                self.layers[i].rev += 1;
+                self.full_dirty = true;
+                Some(Op::Mask { id, tex: old })
             }
             Op::Insert { index, layer } => {
                 let id = layer.id;
@@ -622,7 +849,7 @@ impl Canvas {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
                 let inv = Op::Props { id, props: l.props() };
-                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip, l.parent) = props;
+                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip, l.parent, l.mask_on) = props;
                 self.full_dirty = true;
                 Some(inv)
             }
@@ -644,7 +871,7 @@ impl Canvas {
                 self.full_dirty = true;
                 Some(Op::Order { ids: old })
             }
-            Op::Resize { w, h, texs } => {
+            Op::Resize { w, h, texs, masks } => {
                 let (ow, oh) = (self.w, self.h);
                 let mut old = Vec::with_capacity(texs.len());
                 for (id, tex) in texs {
@@ -654,8 +881,16 @@ impl Canvas {
                         l.rev += 1;
                     }
                 }
+                let mut old_masks = Vec::with_capacity(masks.len());
+                for (id, tex) in masks {
+                    if let Some(i) = self.index_of(id) {
+                        if let Some(m) = self.layers[i].mask.replace(tex) {
+                            old_masks.push((id, m));
+                        }
+                    }
+                }
                 self.set_size(gpu, w, h);
-                Some(Op::Resize { w: ow, h: oh, texs: old })
+                Some(Op::Resize { w: ow, h: oh, texs: old, masks: old_masks })
             }
         }
     }
@@ -694,6 +929,7 @@ impl Canvas {
     /// Changes the document size for every layer as one history step. `offset` is where the
     /// old top left corner lands (canvas size, crop); `None` scales the pixels instead.
     pub fn resize(&mut self, gpu: &mut Gpu, w: u32, h: u32, offset: Option<[i32; 2]>, label: &'static str) {
+        self.ensure_all_full(gpu);
         if (w, h) == (self.w, self.h) && offset.is_none_or(|o| o == [0, 0]) {
             return;
         }
@@ -715,13 +951,12 @@ impl Canvas {
                     }
                 }
                 None => {
-                    let u = gpu::XformUniform {
-                        inv: [ow as f32 / w as f32, 0.0, 0.0, oh as f32 / h as f32],
-                        center: [w as f32 * 0.5, h as f32 * 0.5],
-                        size: [ow as f32, oh as f32],
-                        has_base: 0,
-                        pad: [0; 3],
-                    };
+                    let u = gpu::XformUniform::affine(
+                        [ow as f32 / w as f32, 0.0, 0.0, oh as f32 / h as f32],
+                        [w as f32 * 0.5, h as f32 * 0.5],
+                        [ow as f32, oh as f32],
+                        false,
+                    );
                     let off = gpu.arena.push(&u);
                     let view = &self.layers[i].tex.view;
                     let bind = gpu.pair_bind::<gpu::XformUniform>(view, view);
@@ -736,14 +971,45 @@ impl Canvas {
             old.push((l.id, std::mem::replace(&mut l.tex, tex)));
             l.rev += 1;
         }
+        // Masks: one byte per pixel, resized on the CPU.
+        let mut old_masks = Vec::new();
+        for i in 0..self.layers.len() {
+            let Some(src) = self.read_mask(gpu, i) else { continue };
+            let px = match offset {
+                Some([dx, dy]) => {
+                    let mut out = vec![0u8; (w * h) as usize];
+                    for y in 0..h as i32 {
+                        let sy = y - dy;
+                        if sy < 0 || sy >= oh as i32 {
+                            continue;
+                        }
+                        for x in 0..w as i32 {
+                            let sx = x - dx;
+                            if sx >= 0 && sx < ow as i32 {
+                                out[(y as u32 * w + x as u32) as usize] = src[(sy as u32 * ow + sx as u32) as usize];
+                            }
+                        }
+                    }
+                    out
+                }
+                None => crate::raster::resample_gray(&src, ow, oh, w, h),
+            };
+            let tex = Tex::mask(&gpu.device, "layer mask", w, h);
+            gpu.write_rgba(&tex.texture, 0, 0, w, h, &px, 1);
+            let l = &mut self.layers[i];
+            if let Some(m) = l.mask.replace(tex) {
+                old_masks.push((l.id, m));
+            }
+        }
         self.set_size(gpu, w, h);
-        self.push_history(label, vec![Op::Resize { w: ow, h: oh, texs: old }]);
+        self.push_history(label, vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }]);
     }
 
     /// Turns or mirrors the whole picture, every layer, as one history step.
     /// `how`: 1 quarter turn clockwise, 2 half turn, 3 quarter turn anticlockwise,
     /// 4 mirror left to right, 5 mirror top to bottom.
     pub fn reorient(&mut self, gpu: &mut Gpu, how: u8, label: &'static str) {
+        self.ensure_all_full(gpu);
         let (ow, oh) = (self.w as usize, self.h as usize);
         let (nw, nh) = if how == 1 || how == 3 { (oh, ow) } else { (ow, oh) };
         let mut old = Vec::with_capacity(self.layers.len());
@@ -774,8 +1040,32 @@ impl Canvas {
             old.push((l.id, std::mem::replace(&mut l.tex, tex)));
             l.rev += 1;
         }
+        drop(out);
+        let mut old_masks = Vec::new();
+        for i in 0..self.layers.len() {
+            let Some(src) = self.read_mask(gpu, i) else { continue };
+            let mut m = vec![0u8; nw * nh];
+            for y in 0..oh {
+                for x in 0..ow {
+                    let (nx, ny) = match how {
+                        1 => (oh - 1 - y, x),
+                        2 => (ow - 1 - x, oh - 1 - y),
+                        3 => (y, ow - 1 - x),
+                        4 => (ow - 1 - x, y),
+                        _ => (x, oh - 1 - y),
+                    };
+                    m[ny * nw + nx] = src[y * ow + x];
+                }
+            }
+            let tex = Tex::mask(&gpu.device, "layer mask", nw as u32, nh as u32);
+            gpu.write_rgba(&tex.texture, 0, 0, nw as u32, nh as u32, &m, 1);
+            let l = &mut self.layers[i];
+            if let Some(old) = l.mask.replace(tex) {
+                old_masks.push((l.id, old));
+            }
+        }
         self.set_size(gpu, nw as u32, nh as u32);
-        self.push_history(label, vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old }]);
+        self.push_history(label, vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks }]);
     }
 
     /// Selection mask from the active layer's alpha (Ctrl+click on a thumbnail).
@@ -883,10 +1173,129 @@ impl Canvas {
 
     /// Copies a region of a layer into a history op before it is changed.
     fn snapshot(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect) -> Op {
+        self.snapshot_of(gpu, enc, index, r, false)
+    }
+
+    /// Like `snapshot`, of the layer's mask when `mask` is set.
+    fn snapshot_of(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect, mask: bool) -> Op {
         let l = &self.layers[index];
-        let tex = Tex::layer(&gpu.device, "undo", r.w(), r.h());
-        gpu::copy_region(enc, &l.tex.texture, (r.x0 as u32, r.y0 as u32), &tex.texture, (0, 0), r.w(), r.h());
-        Op::Pixels { layer: l.id, x: r.x0 as u32, y: r.y0 as u32, tex }
+        let src = if mask { l.mask.as_ref().unwrap_or(&l.tex) } else { &l.tex };
+        let tex = Tex::editable(&gpu.device, "undo", r.w(), r.h(), src.format);
+        gpu::copy_region(enc, &src.texture, (r.x0 as u32, r.y0 as u32), &tex.texture, (0, 0), r.w(), r.h());
+        Op::Pixels { layer: l.id, x: r.x0 as u32, y: r.y0 as u32, tex, mask }
+    }
+
+    // ---------- layer masks ----------
+
+    /// Adds a mask to the active layer: white, or from the selection when there is one.
+    pub fn add_mask(&mut self, gpu: &Gpu) -> bool {
+        self.ensure_active_full(gpu);
+        let Some(i) = self.paint_index() else { return false };
+        if self.layers[i].mask.is_some() {
+            return false;
+        }
+        let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
+        match &self.sel {
+            Some(s) => gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &s.mask, 1),
+            None => {
+                let mut enc = gpu.encoder("mask");
+                gpu::clear_pass(&mut enc, &tex.view, wgpu::Color::WHITE);
+                gpu.queue.submit(std::iter::once(enc.finish()));
+            }
+        }
+        let id = self.layers[i].id;
+        self.layers[i].mask = Some(tex);
+        self.layers[i].mask_on = true;
+        self.layers[i].rev += 1;
+        self.edit_mask = true;
+        self.full_dirty = true;
+        self.push_history("Add layer mask", vec![Op::Mask { id, tex: None }]);
+        true
+    }
+
+    pub fn delete_mask(&mut self) -> bool {
+        let Some(i) = self.paint_index() else { return false };
+        let Some(old) = self.layers[i].mask.take() else { return false };
+        let id = self.layers[i].id;
+        self.edit_mask = false;
+        self.layers[i].rev += 1;
+        self.full_dirty = true;
+        self.push_history("Delete layer mask", vec![Op::Mask { id, tex: Some(old) }]);
+        true
+    }
+
+    /// Gives layer `i` a mask from bytes (opening a file), without history.
+    pub fn put_mask_raw(&mut self, gpu: &Gpu, i: usize, px: &[u8], on: bool) {
+        if px.len() != (self.w * self.h) as usize {
+            return;
+        }
+        let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
+        gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, px, 1);
+        self.layers[i].mask = Some(tex);
+        self.layers[i].mask_on = on;
+        self.layers[i].rev += 1;
+    }
+
+    /// The mask's bytes, row major.
+    pub fn read_mask(&self, gpu: &Gpu, i: usize) -> Option<Vec<u8>> {
+        let m = self.layers.get(i)?.mask.as_ref()?;
+        Some(gpu.read_r8(&m.texture, 0, 0, m.w, m.h))
+    }
+
+    pub fn invert_mask(&mut self, gpu: &Gpu) -> bool {
+        let Some(i) = self.paint_index() else { return false };
+        let Some(mut px) = self.read_mask(gpu, i) else { return false };
+        px.iter_mut().for_each(|v| *v = 255 - *v);
+        let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
+        gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &px, 1);
+        let id = self.layers[i].id;
+        let old = self.layers[i].mask.replace(tex);
+        self.layers[i].rev += 1;
+        self.full_dirty = true;
+        self.push_history("Invert layer mask", vec![Op::Mask { id, tex: old }]);
+        true
+    }
+
+    /// Bakes the mask into the pixels and removes it.
+    pub fn apply_layer_mask(&mut self, gpu: &mut Gpu) -> bool {
+        let Some(i) = self.paint_index() else { return false };
+        let Some(m) = self.read_mask(gpu, i) else { return false };
+        let mut px = self.read_layer(gpu, i);
+        for (p, &v) in px.chunks_exact_mut(4).zip(&m) {
+            for c in p.iter_mut() {
+                *c = ((*c as u32 * v as u32 + 127) / 255) as u8;
+            }
+        }
+        let full = self.full();
+        let mut enc = gpu.encoder("apply mask");
+        let snap = self.snapshot(gpu, &mut enc, i, full);
+        gpu.submit(enc);
+        gpu.write_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h, &px, 4);
+        let id = self.layers[i].id;
+        let old = self.layers[i].mask.take();
+        self.edit_mask = false;
+        self.layers[i].rev += 1;
+        self.full_dirty = true;
+        self.push_history("Apply layer mask", vec![snap, Op::Mask { id, tex: old }]);
+        true
+    }
+
+    /// Switches the active layer's mask off or on (Shift+click on it, like Photoshop).
+    pub fn toggle_mask_on(&mut self) {
+        let Some(i) = self.paint_index() else { return };
+        if self.layers[i].mask.is_none() {
+            return;
+        }
+        let before = self.layers[i].props();
+        self.layers[i].mask_on = !self.layers[i].mask_on;
+        let id = self.layers[i].id;
+        self.full_dirty = true;
+        self.record_props(id, before);
+    }
+
+    /// Painting goes to the mask: the active layer has one and it is the edit target.
+    pub fn painting_mask(&self) -> bool {
+        self.edit_mask && self.paint_index().is_some_and(|i| self.layers[i].mask.is_some())
     }
 
     // ---------- layer commands ----------
@@ -897,6 +1306,51 @@ impl Canvas {
         let i = self.add_layer_raw(gpu, name, None, at);
         self.layers[i].parent = parent;
         i
+    }
+
+    /// Adds a layer without history (the text tool fills it while typing). Returns its id.
+    pub fn add_temp_layer(&mut self, gpu: &Gpu, name: &str) -> u64 {
+        let i = self.add_in_slot(gpu, name);
+        self.active = i;
+        self.layers[i].id
+    }
+
+    /// Clears a layer and puts pixels at a document position, without history.
+    pub fn put_pixels(&mut self, gpu: &Gpu, id: u64, at: [i32; 2], w: u32, h: u32, rgba_premul: &[u8]) {
+        let Some(i) = self.index_of(id) else { return };
+        self.ensure_full(gpu, i);
+        let mut enc = gpu.encoder("put pixels");
+        gpu::clear_pass(&mut enc, &self.layers[i].tex.view, wgpu::Color::TRANSPARENT);
+        gpu.queue.submit(std::iter::once(enc.finish()));
+        let dst = IRect::new(at[0], at[1], at[0] + w as i32, at[1] + h as i32).intersect(&self.full());
+        if !dst.is_empty() {
+            let mut rows = Vec::with_capacity((dst.w() * dst.h() * 4) as usize);
+            for y in dst.y0..dst.y1 {
+                let sy = (y - at[1]) as usize;
+                let sx = (dst.x0 - at[0]) as usize;
+                let s = (sy * w as usize + sx) * 4;
+                rows.extend_from_slice(&rgba_premul[s..s + dst.w() as usize * 4]);
+            }
+            gpu.write_rgba(&self.layers[i].tex.texture, dst.x0 as u32, dst.y0 as u32, dst.w(), dst.h(), &rows, 4);
+        }
+        self.layers[i].rev += 1;
+        self.full_dirty = true;
+    }
+
+    /// Records a layer made with `add_temp_layer` as one undoable step.
+    pub fn commit_temp_layer(&mut self, id: u64, label: &'static str) {
+        if self.index_of(id).is_some() {
+            self.push_history(label, vec![Op::Remove { id }]);
+        }
+    }
+
+    /// Throws away a layer made with `add_temp_layer`.
+    pub fn drop_temp_layer(&mut self, id: u64) {
+        if let Some(i) = self.index_of(id) {
+            self.layers.remove(i);
+            self.active = i.saturating_sub(1).min(self.layers.len().saturating_sub(1));
+            self.full_dirty = true;
+        }
     }
 
     pub fn add_layer(&mut self, gpu: &Gpu) {
@@ -930,6 +1384,9 @@ impl Canvas {
             return;
         }
         let start = self.block_start(top);
+        for j in start..=top {
+            self.ensure_full(gpu, j);
+        }
         let mut map: Vec<(u64, u64)> = Vec::new();
         let mut copies = Vec::with_capacity(top + 1 - start);
         let mut enc = gpu.encoder("duplicate");
@@ -941,6 +1398,12 @@ impl Canvas {
             let mut layer = if group { self.create_group(gpu, &name) } else { self.create_layer(gpu, &name, None) };
             if !group {
                 gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+                if let Some(m) = &self.layers[j].mask {
+                    let copy = Tex::mask(&gpu.device, "layer mask", m.w, m.h);
+                    gpu::copy_region(&mut enc, &m.texture, (0, 0), &copy.texture, (0, 0), m.w, m.h);
+                    layer.mask = Some(copy);
+                    layer.mask_on = self.layers[j].mask_on;
+                }
             }
             layer.opacity = opacity;
             layer.blend = blend;
@@ -1191,6 +1654,8 @@ impl Canvas {
         if i == 0 || self.layers[i - 1].group || self.layers[i - 1].parent != self.layers[i].parent {
             return Err("Nothing below this layer in its group to merge into");
         }
+        self.ensure_full(gpu, i);
+        self.ensure_full(gpu, i - 1);
         let full = self.full();
         let mut enc = gpu.encoder("merge down");
         let snap = self.snapshot(gpu, &mut enc, i - 1, full);
@@ -1204,11 +1669,13 @@ impl Canvas {
             layer_opacity: if up.visible { up.opacity } else { 0.0 },
             stroke_opacity: 0.0,
             mode: up.blend,
-            flags: cflag::HAS_BELOW | if clip { cflag::CLIP } else { 0 },
+            flags: cflag::HAS_BELOW | if clip { cflag::CLIP } else { 0 } | if up.live_mask().is_some() { cflag::LMASK } else { 0 },
             offset: [0, 0],
             origin: [0, 0],
+            clip_off: [0, 0],
+            pad: [0, 0],
         });
-        let bind = self.comp_bind(gpu, &lo.tex.view, &up.tex.view, Some(&lo.tex.view));
+        let bind = self.comp_bind(gpu, &lo.tex.view, &up.tex.view, Some(&lo.tex.view), up.live_mask().map(|m| &m.view));
         let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h);
         {
             let mut pass = gpu::load_pass(&mut enc, &tmp.view, "merge");
@@ -1262,7 +1729,7 @@ impl Canvas {
     }
 
     pub fn clear_layer(&mut self, gpu: &mut Gpu) {
-        let style = StrokeStyle { color: [0.0; 3], opacity: 1.0, erase: true, grain: 0.0, grain_scale: 1.0 };
+        let style = StrokeStyle::plain([0.0; 3], 1.0, true);
         self.apply_full(gpu, style, "Clear");
     }
 
@@ -1273,6 +1740,7 @@ impl Canvas {
     }
 
     pub fn begin_stroke(&mut self, gpu: &Gpu, style: StrokeStyle) -> bool {
+        self.ensure_active_full(gpu);
         let Some(i) = self.paint_index() else { return false };
         let layer = &self.layers[i];
         if !self.shows(i) {
@@ -1290,30 +1758,35 @@ impl Canvas {
                 doc_size: [self.w as f32, self.h as f32],
                 grain_scale: style.grain_scale,
                 grain: style.grain,
+                tip: style.tip as u32,
+                paper: style.paper as u32,
+                pad: [0; 2],
             }),
         );
-        self.stroke = Some(ActiveStroke { style, layer: id, bounds: IRect::EMPTY, mask_full: false, smudge: None });
+        let on_mask = self.painting_mask();
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None });
         true
     }
 
     /// Starts a smudge stroke on the active layer. `strength` is the brush opacity.
     pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32) -> bool {
+        self.ensure_active_full(gpu);
         let Some(i) = self.paint_index() else { return false };
         let layer = &self.layers[i];
-        if !self.shows(i) {
+        if !self.shows(i) || self.painting_mask() {
             return false;
         }
         let id = layer.id;
         self.pending.clear();
-        let orig =Tex::layer(&gpu.device, "smudge undo", self.w, self.h);
+        let orig = Tex::layer(&gpu.device, "smudge undo", self.w, self.h);
         let mut enc = gpu.encoder("begin smudge");
         gpu::copy_region(&mut enc, &layer.tex.texture, (0, 0), &orig.texture, (0, 0), self.w, self.h);
         gpu.queue.submit(std::iter::once(enc.finish()));
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
-        let style = StrokeStyle { color: [0.0; 3], opacity: 0.0, erase: false, grain: 0.0, grain_scale: 1.0 };
+        let style = StrokeStyle::plain([0.0; 3], 0.0, false);
         let smudge = Smudge { orig, tmp, tmp_size, last: None, strength };
-        self.stroke = Some(ActiveStroke { style, layer: id, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge) });
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge) });
         true
     }
 
@@ -1413,7 +1886,7 @@ impl Canvas {
         gpu.submit(enc);
         self.layers[i].rev += 1;
         self.mark_dirty(r);
-        self.push_history("Smudge", vec![Op::Pixels { layer: st.layer, x: r.x0 as u32, y: r.y0 as u32, tex }]);
+        self.push_history("Smudge", vec![Op::Pixels { layer: st.layer, x: r.x0 as u32, y: r.y0 as u32, tex, mask: false }]);
     }
 
     fn flush_stamps(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder) {
@@ -1478,21 +1951,28 @@ impl Canvas {
             return;
         }
         let layer = &self.layers[i];
+        let on_mask = st.on_mask && layer.mask.is_some();
         let mut u = self.stroke_uniform(&st, layer, cflag::OUT_LAYER);
         u.origin = [r.x0, r.y0];
+        if on_mask {
+            u.flags |= cflag::LMASK;
+        }
         let off = gpu.arena.push(&u);
-        let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None);
+        let lmask = if on_mask { layer.mask.as_ref().map(|m| &m.view) } else { None };
+        let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None, lmask);
         // The baked result only needs a target as large as the stroke.
-        let tmp = Tex::layer(&gpu.device, "commit", r.w(), r.h());
+        let (format, pipeline) = if on_mask { (gpu::SEL_FORMAT, &gpu.comp_pipeline_r8) } else { (gpu::LAYER_FORMAT, &gpu.comp_pipeline) };
+        let tmp = Tex::editable(&gpu.device, "commit", r.w(), r.h(), format);
         {
             let mut pass = gpu::load_pass(&mut enc, &tmp.view, "commit");
-            pass.set_pipeline(&gpu.comp_pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        let snap = self.snapshot(gpu, &mut enc, i, r);
-        gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
+        let snap = self.snapshot_of(gpu, &mut enc, i, r, on_mask);
+        let target = if on_mask { self.layers[i].mask.as_ref().unwrap() } else { &self.layers[i].tex };
+        gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &target.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
         gpu.submit(enc);
         self.layers[i].rev += 1;
         self.mark_dirty(st.bounds);
@@ -1501,14 +1981,17 @@ impl Canvas {
 
     /// Fills (or erases) the whole selection, or the whole layer without one.
     pub fn apply_full(&mut self, gpu: &mut Gpu, style: StrokeStyle, label: &'static str) {
+        self.ensure_active_full(gpu);
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
-        self.stroke = Some(ActiveStroke { style, layer: layer.id, bounds, mask_full: true, smudge: None });
+        let on_mask = self.painting_mask();
+        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None });
         self.end_stroke(gpu, label);
     }
 
     /// Commits a coverage mask (0..1 per pixel, row major over `r`) in the given style.
     pub fn apply_mask(&mut self, gpu: &mut Gpu, r: IRect, coverage: &[f32], style: StrokeStyle, label: &'static str) {
+        self.ensure_active_full(gpu);
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let mut enc = gpu.encoder("mask upload");
@@ -1517,7 +2000,8 @@ impl Canvas {
         let halfs: Vec<u16> = coverage.iter().map(|&v| f32_to_f16(v)).collect();
         gpu.write_rgba(&self.mask.texture, r.x0 as u32, r.y0 as u32, r.w(), r.h(), bytemuck::cast_slice(&halfs), 2);
         self.pending.clear();
-        self.stroke = Some(ActiveStroke { style, layer: id, bounds: r, mask_full: false, smudge: None });
+        let on_mask = self.painting_mask();
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None });
         self.end_stroke(gpu, label);
     }
 
@@ -1535,7 +2019,13 @@ impl Canvas {
         if st.mask_full {
             flags |= cflag::MASK_FULL;
         }
-        let c = st.style.color;
+        let mut c = st.style.color;
+        if st.on_mask && layer.mask.is_some() {
+            // Masks are grey: the colour's brightness is what gets painted.
+            flags = (flags | cflag::STROKE_MASK) & !(cflag::STROKE | cflag::LOCK_ALPHA);
+            let y = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+            c = [y, y, y];
+        }
         CompUniform {
             color: [c[0], c[1], c[2], 1.0],
             layer_opacity: layer.opacity,
@@ -1544,6 +2034,8 @@ impl Canvas {
             flags,
             offset: [0, 0],
             origin: [0, 0],
+            clip_off: [0, 0],
+            pad: [0, 0],
         }
     }
 
@@ -1557,9 +2049,10 @@ impl Canvas {
 
     /// `clip` is the clipping base's pixels; without one the layer itself fills the slot
     /// (the shader only reads it when CLIP is set).
-    fn comp_bind(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    fn comp_bind(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>, lmask: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
         let clip = clip.unwrap_or(layer);
+        let lmask = lmask.unwrap_or(&gpu.white.view);
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite"),
             layout: &gpu.comp_tlayout,
@@ -1569,6 +2062,7 @@ impl Canvas {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.mask.view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sel) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(clip) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(lmask) },
             ],
         })
     }
@@ -1669,9 +2163,11 @@ impl Canvas {
         for (k, node) in nodes.iter().enumerate() {
             let target = k % 2;
             let below = 1 - target;
-            let (src, base, mut u) = match node {
+            let (src, base, mut u, lmask) = match node {
                 Node::Layer(li) => {
                     let layer = &self.layers[*li];
+                    let painting_mask = self.stroke.as_ref().is_some_and(|st| st.layer == layer.id && st.on_mask);
+                    let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask() };
                     let mut u = match &self.stroke {
                         Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
                         _ => CompUniform {
@@ -1682,18 +2178,26 @@ impl Canvas {
                             flags: 0,
                             offset: [0, 0],
                             origin: [0, 0],
+                            clip_off: [0, 0],
+                            pad: [0, 0],
                         },
                     };
+                    u.offset = layer.origin;
                     if let Some((id, off)) = self.move_offset {
                         if id == layer.id || self.is_inside(*li, id) {
-                            u.offset = off;
+                            u.offset = [layer.origin[0] + off[0], layer.origin[1] + off[1]];
                         }
                     }
-                    let base = self.clip_base(*li).map(|b| self.shown(&self.layers[b]));
-                    if base.is_some() {
+                    let base_i = self.clip_base(*li);
+                    let base = base_i.map(|b| self.shown(&self.layers[b]));
+                    if let Some(b) = base_i {
                         u.flags |= cflag::CLIP;
+                        u.clip_off = self.layers[b].origin;
                     }
-                    (self.shown(layer), base, u)
+                    if lmask.is_some() {
+                        u.flags |= cflag::LMASK;
+                    }
+                    (self.shown(layer), base, u, lmask.map(|m| &m.view))
                 }
                 Node::Group(gi, kids) => {
                     let fi = self.compose(gpu, enc, kids, level + 1, region);
@@ -1706,8 +2210,10 @@ impl Canvas {
                         flags: 0,
                         offset: [0, 0],
                         origin: [0, 0],
+                        clip_off: [0, 0],
+                        pad: [0, 0],
                     };
-                    (&self.group_comp[level][fi].view, None, u)
+                    (&self.group_comp[level][fi].view, None, u, None)
                 }
             };
             if k > 0 {
@@ -1715,7 +2221,7 @@ impl Canvas {
             }
             let pair = if level == 0 { &self.comp } else { &self.group_comp[level - 1] };
             let off = gpu.arena.push(&u);
-            let bind = self.comp_bind(gpu, &pair[below].view, src, base);
+            let bind = self.comp_bind(gpu, &pair[below].view, src, base, lmask);
             let mut pass = gpu::load_pass(enc, &pair[target].view, "composite");
             pass.set_pipeline(&gpu.comp_pipeline);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
@@ -1748,6 +2254,9 @@ impl Canvas {
         if targets.is_empty() {
             return;
         }
+        for &i in &targets {
+            self.ensure_full(gpu, i);
+        }
         let full = self.full();
         let tmp = Tex::layer(&gpu.device, "move tmp", self.w, self.h);
         let mut snaps = Vec::with_capacity(targets.len());
@@ -1763,9 +2272,11 @@ impl Canvas {
                 flags: cflag::OUT_LAYER,
                 offset: off,
                 origin: [0, 0],
+                clip_off: [0, 0],
+                pad: [0, 0],
             };
             let o = gpu.arena.push(&u);
-            let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None);
+            let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None, None);
             {
                 let mut pass = gpu::load_pass(&mut enc, &tmp.view, "move");
                 pass.set_pipeline(&gpu.comp_pipeline);
@@ -1812,12 +2323,13 @@ impl Canvas {
 
     /// Renders the filtered active layer into scratch and shows it in place of the layer.
     pub fn preview_filter(&mut self, gpu: &mut Gpu, f: Filter) {
+        self.ensure_active_full(gpu);
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let has_sel = if self.sel.is_some() { 1 } else { 0 };
         let mut enc = gpu.encoder("filter");
         let base = FilterUniform { params: [0.0; 4], mode: 0, flags: has_sel, radius: 0, dir: 0 };
-        if matches!(f, Filter::Blur { .. }) && self.tmp.is_none() {
+        if matches!(f, Filter::Blur { .. } | Filter::Unsharp { .. }) && self.tmp.is_none() {
             self.tmp = Some(Tex::layer(&gpu.device, "blur tmp", self.w, self.h));
         }
         if self.scratch.is_none() {
@@ -1833,6 +2345,17 @@ impl Canvas {
                 self.filter_pass(gpu, &mut enc, h, lv, lv, &tmp.view);
                 self.filter_pass(gpu, &mut enc, v, &tmp.view, lv, scratch);
             }
+            Filter::Unsharp { radius, amount, threshold } => {
+                // Blur into scratch, then sharpen against it into tmp and copy back.
+                let tmp = self.tmp.as_ref().unwrap();
+                let plain = FilterUniform { flags: 0, ..base };
+                self.filter_pass(gpu, &mut enc, FilterUniform { mode: 4, radius, dir: 0, ..plain }, lv, lv, &tmp.view);
+                self.filter_pass(gpu, &mut enc, FilterUniform { mode: 4, radius, dir: 1, ..plain }, &tmp.view, lv, scratch);
+                let u = FilterUniform { mode: 12, params: [0.0, amount, threshold, 0.0], ..base };
+                self.filter_pass(gpu, &mut enc, u, scratch, lv, &tmp.view);
+                let s = self.scratch.as_ref().unwrap();
+                gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &s.texture, (0, 0), self.w, self.h);
+            }
             other => {
                 let u = match other {
                     Filter::HueSat { hue, sat, light } => FilterUniform { mode: 0, params: [hue, sat, light, 0.0], ..base },
@@ -1844,7 +2367,14 @@ impl Canvas {
                     Filter::Posterize { levels } => FilterUniform { mode: 7, params: [levels, 0.0, 0.0, 0.0], ..base },
                     Filter::Sharpen { amount } => FilterUniform { mode: 8, params: [amount, 0.0, 0.0, 0.0], ..base },
                     Filter::Lut => FilterUniform { mode: 9, ..base },
-                    Filter::Blur { .. } => unreachable!(),
+                    Filter::MotionBlur { angle, distance } => {
+                        let (s, c) = angle.to_radians().sin_cos();
+                        FilterUniform { mode: 10, params: [c, s, distance, 0.0], ..base }
+                    }
+                    Filter::Noise { amount, mono, seed } => FilterUniform { mode: 11, params: [amount, mono as u32 as f32, seed, 0.0], ..base },
+                    Filter::Pixelate { size } => FilterUniform { mode: 13, params: [size, 0.0, 0.0, 0.0], ..base },
+                    Filter::GradientMap => FilterUniform { mode: 14, ..base },
+                    Filter::Blur { .. } | Filter::Unsharp { .. } => unreachable!(),
                 };
                 self.filter_pass(gpu, &mut enc, u, lv, lv, scratch);
             }
@@ -1899,6 +2429,7 @@ impl Canvas {
 
     /// Shows a gradient over the active layer (redrawn once per frame while dragging).
     pub fn set_gradient(&mut self, gpu: &Gpu, g: Gradient) {
+        self.ensure_active_full(gpu);
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         if self.xform.is_some() || self.stroke.is_some() {
             return;
@@ -2031,6 +2562,7 @@ impl Canvas {
     /// Lifts the selection (or everything on the active layer) into a floating transform.
     /// Returns false when there is nothing to transform.
     pub fn begin_transform(&mut self, gpu: &mut Gpu) -> bool {
+        self.ensure_active_full(gpu);
         if self.xform.is_some() || self.stroke.is_some() || self.preview.is_some() {
             return false;
         }
@@ -2079,7 +2611,31 @@ impl Canvas {
             self.scratch = Some(Tex::layer(&gpu.device, "transform preview", self.w, self.h));
         }
         let center = [(rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5];
-        self.xform = Some(Xform { layer: id, src, base, rect, center, sx: 1.0, sy: 1.0, rot: 0.0 });
+        // Only the part of the selection inside the lifted box, so it can follow along.
+        let sel_mask = self.sel.as_ref().map(|s| {
+            let mut m = Vec::with_capacity((rw * rh) as usize);
+            for y in 0..rh as usize {
+                let row = (rect.y0 as usize + y) * self.w as usize + rect.x0 as usize;
+                m.extend_from_slice(&s.mask[row..row + rw as usize]);
+            }
+            m
+        });
+        let mut x = Xform {
+            layer: id,
+            src,
+            base,
+            rect,
+            center,
+            sx: 1.0,
+            sy: 1.0,
+            rot: 0.0,
+            mode: XMode::Free,
+            quad: [[0.0; 2]; 4],
+            mesh: [[0.0; 2]; 16],
+            sel_mask,
+        };
+        x.quad = x.corners();
+        self.xform = Some(x);
         self.preview = Some(id);
         self.update_transform();
         true
@@ -2099,13 +2655,18 @@ impl Canvas {
         let (Some(x), Some(scratch)) = (&self.xform, &self.scratch) else { return };
         let (s, c) = x.rot.sin_cos();
         let (sx, sy) = (if x.sx.abs() < 1e-4 { 1e-4 } else { x.sx }, if x.sy.abs() < 1e-4 { 1e-4 } else { x.sy });
-        let u = gpu::XformUniform {
-            inv: [c / sx, -s / sy, s / sx, c / sy],
-            center: x.center,
-            size: x.size(),
-            has_base: x.base.is_some() as u32,
-            pad: [0; 3],
-        };
+        let mut u = gpu::XformUniform::affine([c / sx, -s / sy, s / sx, c / sy], x.center, x.size(), x.base.is_some());
+        if x.mode != XMode::Free {
+            u.mode = if x.mode == XMode::Perspective { 1 } else { 2 };
+            let h = x.hinv();
+            u.hinv = [[h[0], h[1], h[2], 0.0], [h[3], h[4], h[5], 0.0], [h[6], h[7], h[8], 0.0]];
+            if x.mode == XMode::Warp {
+                for k in 0..8 {
+                    let (a, b) = (x.mesh[k * 2], x.mesh[k * 2 + 1]);
+                    u.mesh[k] = [a[0], a[1], b[0], b[1]];
+                }
+            }
+        }
         let off = gpu.arena.push(&u);
         let base = x.base.as_ref().map(|b| &b.view).unwrap_or(&x.src.view);
         let bind = gpu.pair_bind::<gpu::XformUniform>(&x.src.view, base);
@@ -2140,9 +2701,32 @@ impl Canvas {
         gpu::copy_region(&mut enc, &scratch.texture, (r.x0 as u32, r.y0 as u32), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
         gpu.submit(enc);
         self.layers[i].rev += 1;
-        // The old selection no longer matches the moved pixels.
-        self.sel = None;
         self.push_history("Transform", vec![snap]);
+        // The selection follows the pixels: every document pixel the transform covers
+        // looks up where it came from in the lifted part of the old selection.
+        match &x.sel_mask {
+            Some(m) => {
+                let (w, h) = (self.w, self.h);
+                let mut mask = vec![0u8; (w * h) as usize];
+                let hinv = x.hinv();
+                let (rw, rh) = (x.rect.w() as i32, x.rect.h() as i32);
+                let b = x.bounds().intersect(&self.full());
+                for y in b.y0..b.y1 {
+                    for xx in b.x0..b.x1 {
+                        let s = x.source_of([xx as f32 + 0.5, y as f32 + 0.5], &hinv);
+                        let (sx, sy) = (s[0].floor() as i32, s[1].floor() as i32);
+                        if sx >= 0 && sy >= 0 && sx < rw && sy < rh {
+                            mask[(y as u32 * w + xx as u32) as usize] = m[(sy * rw + sx) as usize];
+                        }
+                    }
+                }
+                match raster::mask_outline(&mask, w, h) {
+                    Some(o) => self.set_selection(gpu, mask, o),
+                    None => self.sel = None,
+                }
+            }
+            None => self.sel = None,
+        }
     }
 
     pub fn cancel_transform(&mut self) {
@@ -2196,7 +2780,100 @@ impl Canvas {
         if self.layers[i].group {
             return vec![0; (self.w * self.h * 4) as usize];
         }
-        gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h)
+        let l = &self.layers[i];
+        if self.is_full(i) {
+            return gpu.read_rgba(&l.tex.texture, 0, 0, self.w, self.h);
+        }
+        // A shrunk layer: its paint, placed where it belongs.
+        let small = gpu.read_rgba(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
+        let mut out = vec![0u8; (self.w * self.h * 4) as usize];
+        let (ox, oy) = (l.origin[0] as usize, l.origin[1] as usize);
+        let rw = l.tex.w as usize * 4;
+        for y in 0..l.tex.h as usize {
+            let d = ((oy + y) * self.w as usize + ox) * 4;
+            out[d..d + rw].copy_from_slice(&small[y * rw..(y + 1) * rw]);
+        }
+        out
+    }
+
+    /// The layer's texture covers the whole document (groups count as whole).
+    pub fn is_full(&self, i: usize) -> bool {
+        let l = &self.layers[i];
+        l.group || (l.origin == [0, 0] && l.tex.w == self.w && l.tex.h == self.h)
+    }
+
+    /// Gives a shrunk layer its document-sized texture back, before anything edits it.
+    pub fn ensure_full(&mut self, gpu: &Gpu, i: usize) {
+        if i >= self.layers.len() || self.is_full(i) {
+            return;
+        }
+        let full = Tex::layer(&gpu.device, "layer", self.w, self.h);
+        let l = &self.layers[i];
+        let mut enc = gpu.encoder("layer back to full size");
+        gpu::clear_pass(&mut enc, &full.view, wgpu::Color::TRANSPARENT);
+        gpu::copy_region(&mut enc, &l.tex.texture, (0, 0), &full.texture, (l.origin[0] as u32, l.origin[1] as u32), l.tex.w, l.tex.h);
+        gpu.queue.submit(std::iter::once(enc.finish()));
+        let l = &mut self.layers[i];
+        l.tex = full;
+        l.origin = [0, 0];
+        l.seen_rev = l.rev;
+    }
+
+    /// The layer being painted on is always whole.
+    pub fn ensure_active_full(&mut self, gpu: &Gpu) {
+        if let Some(i) = self.paint_index() {
+            self.ensure_full(gpu, i);
+        }
+    }
+
+    pub fn ensure_all_full(&mut self, gpu: &Gpu) {
+        for i in 0..self.layers.len() {
+            self.ensure_full(gpu, i);
+        }
+    }
+
+    /// A layer that may be shrunk: pixels without a mask, not the one being worked on,
+    /// changed since it was last looked at.
+    fn may_shrink(&self, i: usize) -> bool {
+        let l = &self.layers[i];
+        !l.group && l.mask.is_none() && l.seen_rev != l.rev && Some(i) != self.paint_index() && self.preview != Some(l.id)
+    }
+
+    /// Whether `compact_idle` has work to do.
+    pub fn shrink_pending(&self) -> bool {
+        (0..self.layers.len()).any(|i| self.may_shrink(i))
+    }
+
+    /// Shrinks one idle layer to the box around its paint (it reads the layer back, so
+    /// it runs only while nothing else happens). Returns true when it looked at one.
+    pub fn compact_idle(&mut self, gpu: &Gpu) -> bool {
+        if self.stroke.is_some() || self.xform.is_some() || self.preview.is_some() || self.move_offset.is_some() || self.grad.is_some() {
+            return false;
+        }
+        let Some(i) = (0..self.layers.len()).find(|&i| self.may_shrink(i)) else { return false };
+        self.layers[i].seen_rev = self.layers[i].rev;
+        if !self.is_full(i) {
+            return true;
+        }
+        let px = gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h);
+        let b = alpha_bounds(&px, self.w);
+        drop(px);
+        // Worth it only when a good part of the layer is empty.
+        let (full, area) = ((self.w * self.h) as u64, b.w() as u64 * b.h() as u64);
+        if !b.is_empty() && area * 10 > full * 7 {
+            return true;
+        }
+        let (x, y, w, h) = if b.is_empty() { (0, 0, 1, 1) } else { (b.x0, b.y0, b.w(), b.h()) };
+        let small = Tex::layer(&gpu.device, "layer", w, h);
+        if !b.is_empty() {
+            let mut enc = gpu.encoder("shrink layer");
+            gpu::copy_region(&mut enc, &self.layers[i].tex.texture, (x as u32, y as u32), &small.texture, (0, 0), w, h);
+            gpu.queue.submit(std::iter::once(enc.finish()));
+        }
+        let l = &mut self.layers[i];
+        l.tex = small;
+        l.origin = [x, y];
+        true
     }
 
     pub fn read_composite(&mut self, gpu: &mut Gpu) -> Vec<u8> {
@@ -2209,6 +2886,7 @@ impl Canvas {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
             return None;
         }
+        self.ensure_active_full(gpu);
         let px = if merged {
             self.settle(gpu);
             gpu.read_rgba(&self.comp[self.final_idx].texture, x as u32, y as u32, 1, 1)
@@ -2230,6 +2908,7 @@ impl Canvas {
 
     /// Replaces a layer's pixels without history (used when loading files).
     pub fn upload_layer(&mut self, gpu: &Gpu, i: usize, rgba_premul: &[u8]) {
+        self.ensure_full(gpu, i);
         gpu.write_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h, rgba_premul, 4);
         self.layers[i].rev += 1;
         self.full_dirty = true;

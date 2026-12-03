@@ -1,17 +1,26 @@
-// Free transform preview and commit: the floating pixels, scaled and rotated about their
-// centre, drawn over what stays behind on the layer. Writes a whole layer.
+// Free transform preview and commit: the floating pixels, moved, scaled, rotated, put in
+// perspective or warped, drawn over what stays behind on the layer. Writes a whole layer.
+// Each target pixel is mapped back to the source, so there are never holes.
 
 struct U {
-    // Inverse of the 2x2 scale/rotate matrix, column major: (a, b) first column, (c, d) second.
+    // Free mode: inverse of the 2x2 scale/rotate matrix, column major.
     inv: vec4<f32>,
     // Document position of the floating pixels' centre after the transform.
     center: vec2<f32>,
     // Size of the floating pixels.
     size: vec2<f32>,
     has_base: u32,
+    // 0 free, 1 perspective, 2 warp.
+    mode: u32,
     p0: u32,
     p1: u32,
-    p2: u32,
+    // Inverse homography, rows: document point to the unit square (perspective, and the
+    // first guess for warp).
+    h0: vec4<f32>,
+    h1: vec4<f32>,
+    h2: vec4<f32>,
+    // Warp: 4 x 4 bezier control points, two per vec4, row by row.
+    mesh: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -43,21 +52,83 @@ fn bilinear(q: vec2<f32>) -> vec4<f32> {
     return mix(a, b, f.y);
 }
 
+fn ctrl(i: u32, j: u32) -> vec2<f32> {
+    let k = j * 4u + i;
+    let v = u.mesh[k / 2u];
+    if ((k & 1u) == 0u) { return v.xy; }
+    return v.zw;
+}
+
+fn bern(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
+}
+
+fn dbern(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    return vec4(-3.0 * s * s, 3.0 * s * s - 6.0 * t * s, 6.0 * t * s - 3.0 * t * t, 3.0 * t * t);
+}
+
+fn unit_of(pos: vec2<f32>) -> vec2<f32> {
+    let w = u.h2.x * pos.x + u.h2.y * pos.y + u.h2.z;
+    let x = u.h0.x * pos.x + u.h0.y * pos.y + u.h0.z;
+    let y = u.h1.x * pos.x + u.h1.y * pos.y + u.h1.z;
+    return vec2(x, y) / w;
+}
+
+// Source pixel position (0..size) for a document point.
+fn source(pos: vec2<f32>) -> vec2<f32> {
+    if (u.mode == 0u) {
+        let v = pos - u.center;
+        return vec2(u.inv.x * v.x + u.inv.z * v.y, u.inv.y * v.x + u.inv.w * v.y) + u.size * 0.5;
+    }
+    var uv = unit_of(pos);
+    if (u.mode == 2u) {
+        // Newton steps on the bezier patch, starting from the perspective guess.
+        for (var it = 0; it < 12; it = it + 1) {
+            let bu = bern(uv.x);
+            let bv = bern(uv.y);
+            let du = dbern(uv.x);
+            let dv = dbern(uv.y);
+            var p = vec2(0.0);
+            var pu = vec2(0.0);
+            var pv = vec2(0.0);
+            for (var j = 0u; j < 4u; j = j + 1u) {
+                for (var i = 0u; i < 4u; i = i + 1u) {
+                    let c = ctrl(i, j);
+                    p = p + c * (bu[i] * bv[j]);
+                    pu = pu + c * (du[i] * bv[j]);
+                    pv = pv + c * (bu[i] * dv[j]);
+                }
+            }
+            let r = p - pos;
+            let det = pu.x * pv.y - pv.x * pu.y;
+            if (abs(det) < 1e-6) { break; }
+            let step = vec2(pv.y * r.x - pv.x * r.y, -pu.y * r.x + pu.x * r.y) / det;
+            uv = uv - step;
+            if (dot(step, step) < 1e-10) { break; }
+        }
+    }
+    return uv * u.size;
+}
+
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var base = vec4(0.0);
     if (u.has_base != 0u) {
         base = textureLoad(base_tex, vec2<i32>(pos.xy), 0);
     }
-    let v = pos.xy - u.center;
-    let q = vec2(u.inv.x * v.x + u.inv.z * v.y, u.inv.y * v.x + u.inv.w * v.y) + u.size * 0.5;
-    // Shrinking a lot: average four bilinear taps a quarter pixel apart (cheap supersampling).
-    let s = max(length(u.inv.xy), length(u.inv.zw));
+    let q = source(pos.xy);
+    // How far one target pixel reaches in the source: shrinking a lot averages four
+    // bilinear taps (cheap supersampling).
+    let dx = dpdx(q);
+    let dy = dpdy(q);
+    let s = max(length(dx), length(dy));
     var c: vec4<f32>;
     if (s > 1.5) {
-        let dx = vec2(u.inv.x, u.inv.y) * 0.25;
-        let dy = vec2(u.inv.z, u.inv.w) * 0.25;
-        c = (bilinear(q - dx - dy) + bilinear(q + dx - dy) + bilinear(q - dx + dy) + bilinear(q + dx + dy)) * 0.25;
+        let ax = dx * 0.25;
+        let ay = dy * 0.25;
+        c = (bilinear(q - ax - ay) + bilinear(q + ax - ay) + bilinear(q - ax + ay) + bilinear(q + ax + ay)) * 0.25;
     } else {
         c = bilinear(q);
     }

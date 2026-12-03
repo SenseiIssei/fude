@@ -7,6 +7,9 @@ mod brush;
 mod canvas;
 mod gpu;
 mod io;
+mod keys;
+mod text;
+mod tips;
 mod pen;
 mod raster;
 mod selftest;
@@ -172,6 +175,9 @@ impl ApplicationHandler for Runner {
                     }
                 }
                 if let Some(t) = app.autosave_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.compact_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.

@@ -6,9 +6,18 @@ struct Globals {
     doc_size: vec2<f32>,
     grain_scale: f32,
     grain: f32,
+    // 0 round tip from the hardness, 1 the tip texture.
+    tip: u32,
+    // 0 built-in noise grain, 1 the paper texture.
+    paper: u32,
+    p0: u32,
+    p1: u32,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var tip_tex: texture_2d<f32>;
+@group(0) @binding(2) var paper_tex: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
 
 struct Stamp {
     @location(0) pos: vec2<f32>,
@@ -86,8 +95,23 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         // Soft tips get a smoother, gaussian like falloff.
         a = a * a * (3.0 - 2.0 * a);
     }
+    // Both textures are read with explicit level 0, so this stays valid outside uniform
+    // control flow.
+    if (g.tip != 0u) {
+        let t = v.uv * 0.5 + 0.5;
+        let inside = all(t >= vec2(0.0)) && all(t <= vec2(1.0));
+        let half_texel = 0.5 / 128.0;
+        let tv = textureSampleLevel(tip_tex, samp, clamp(t, vec2(half_texel), vec2(1.0 - half_texel)), 0.0).r;
+        a = select(0.0, tv, inside);
+    }
     if (g.grain > 0.0) {
-        a = a * mix(1.0, grain(v.clip.xy), g.grain);
+        var gv = 0.0;
+        if (g.paper != 0u) {
+            gv = textureSampleLevel(paper_tex, samp, v.clip.xy / (48.0 * max(g.grain_scale, 0.25)), 0.0).r;
+        } else {
+            gv = grain(v.clip.xy);
+        }
+        a = a * mix(1.0, gv, g.grain);
     }
     let o = clamp(a * v.flow, 0.0, 1.0);
     return vec4(o, 0.0, 0.0, o);

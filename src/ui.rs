@@ -34,6 +34,9 @@ pub struct UiState {
     pub pen_window: bool,
     /// Start screen cards: preview texture and "3 days ago", loaded once per visit.
     pub home_cache: HashMap<PathBuf, HomeEntry>,
+    /// What the text tool last drew (text, font, size, colour, alignment), so it is only
+    /// drawn again when something changed.
+    pub text_sig: String,
 }
 
 pub struct HomeEntry {
@@ -200,7 +203,10 @@ impl App {
         });
     }
 
+    /// A menu entry. Its shortcut comes from the keymap when the action has a command
+    /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
     fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
+        let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
         if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
             self.actions.push(a);
             ui.close();
@@ -213,6 +219,8 @@ impl App {
             self.item(ui, "Open...", "Ctrl+O", Action::Open);
             if self.home {
                 ui.separator();
+                self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
+                ui.separator();
                 self.item(ui, "Quit", "Alt+F4", Action::Quit);
                 return;
             }
@@ -224,6 +232,8 @@ impl App {
             self.item(ui, "Export PNG...", "Ctrl+Shift+E", Action::ExportPng);
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
+            ui.separator();
+            self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
             self.item(ui, "Close", "Ctrl+W", Action::Close);
             self.item(ui, "Quit", "Alt+F4", Action::Quit);
@@ -277,6 +287,11 @@ impl App {
             ui.separator();
             self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
             self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
+            self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
+            self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
+            self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
+            self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
+            self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
             self.item(ui, "Flip layer vertically", "", Action::FlipLayerV);
@@ -297,6 +312,17 @@ impl App {
             ui.separator();
             let clip = self.canvas.layers.get(self.canvas.active).is_some_and(|l| l.clip);
             self.item(ui, if clip { "Release clipping mask" } else { "Clip to layer below" }, "Ctrl+Alt+G", Action::ToggleClip);
+            ui.separator();
+            let has_mask = self.canvas.paint_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
+            if has_mask {
+                let editing = self.canvas.edit_mask;
+                self.item(ui, if editing { "Paint on layer pixels" } else { "Paint on layer mask" }, "", Action::EditMask(!editing));
+                self.item(ui, "Invert mask", "", Action::InvertMask);
+                self.item(ui, "Apply mask", "", Action::ApplyMask);
+                self.item(ui, "Delete mask", "", Action::DeleteMask);
+            } else {
+                self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
+            }
         });
         ui.menu_button("Select", |ui| {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
@@ -322,6 +348,23 @@ impl App {
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
             ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
             ui.separator();
+            let tick = |on: bool, s: &str| format!("{} {s}", if on { "✔" } else { "   " });
+            self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
+            self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
+            self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
+            self.item(ui, &tick(self.show_navigator, "Navigator"), "", Action::ToggleNavigator);
+            ui.checkbox(&mut self.snap, "Snap to guides and grid");
+            if !self.guides.is_empty() {
+                self.item(ui, "Clear guides", "", Action::ClearGuides);
+            }
+            ui.menu_button("Perspective guide", |ui| {
+                for (n, l) in [(0u8, "Off"), (1, "One point"), (2, "Two point"), (3, "Three point")] {
+                    self.item(ui, &tick(self.persp == n, l), "", Action::Perspective(n));
+                }
+                ui.separator();
+                ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
+            });
+            ui.separator();
             self.item(ui, "Hide panels", "Tab", Action::ToggleUi);
         });
         ui.menu_button("Help", |ui| {
@@ -335,8 +378,36 @@ impl App {
     fn tool_options(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = 96.0;
         if let Some(x) = self.canvas.xform.as_mut() {
+            use crate::canvas::XMode;
             ui.label(egui::RichText::new("Transform").strong());
             ui.add_space(6.0);
+            let mut mode = x.mode;
+            ui.selectable_value(&mut mode, XMode::Free, "Free").on_hover_text("Move, scale and rotate");
+            ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").on_hover_text("Drag the four corners");
+            ui.selectable_value(&mut mode, XMode::Warp, "Warp").on_hover_text("Bend the pixels with 16 points");
+            let switched = mode != x.mode;
+            if switched {
+                x.set_mode(mode);
+            }
+            ui.separator();
+            if mode != XMode::Free {
+                if switched {
+                    self.canvas.update_transform();
+                }
+                ui.add_space(8.0);
+                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Enter").clicked() {
+                    self.actions.push(Action::TransformApply);
+                }
+                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                    self.actions.push(Action::TransformCancel);
+                }
+                ui.label(egui::RichText::new("Drag the points, drag anywhere else to move").color(TEXT_DIM));
+                return;
+            }
+            if switched {
+                self.canvas.update_transform();
+            }
+            let Some(x) = self.canvas.xform.as_mut() else { return };
             let (mut w, mut h, mut deg) = (x.sx * 100.0, x.sy * 100.0, x.rot.to_degrees());
             ui.label("W");
             let rw = ui.add(egui::DragValue::new(&mut w).speed(0.5).suffix("%").max_decimals(1));
@@ -452,6 +523,22 @@ impl App {
             Tool::Move => {
                 ui.label(egui::RichText::new("Drag to move the active layer").color(TEXT_DIM));
             }
+            Tool::Text => {
+                let fonts = crate::text::fonts();
+                ui.label("Font");
+                let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
+                egui::ComboBox::from_id_salt("text font").selected_text(cur).width(150.0).show_ui(ui, |ui| {
+                    for (k, (n, _)) in fonts.iter().enumerate() {
+                        ui.selectable_value(&mut self.text_font, k, *n);
+                    }
+                });
+                ui.label("Size");
+                ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
+                ui.selectable_value(&mut self.text_align, 0, "Left");
+                ui.selectable_value(&mut self.text_align, 1, "Centre");
+                ui.selectable_value(&mut self.text_align, 2, "Right");
+                ui.label(egui::RichText::new("Click on the canvas to place text in the foreground colour").color(TEXT_DIM));
+            }
             Tool::Hand | Tool::Zoom | Tool::Rotate => {
                 ui.label(egui::RichText::new("Wheel zooms  ·  Space pans  ·  Shift+Space or R rotates  ·  Ctrl+Space zooms by dragging").color(TEXT_DIM));
             }
@@ -461,7 +548,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 6 || i == 7 || i == 11 {
+                if i == 6 || i == 7 || i == 11 || i == 12 {
                     ui.add_space(4.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top(), Stroke::new(1.0, LINE));
@@ -685,18 +772,70 @@ impl App {
             ui.label(egui::RichText::new(format!("H{:.0} S{:.0} V{:.0}", self.hsv[0] * 360.0, hsv[1] * 100.0, hsv[2] * 100.0)).color(TEXT_DIM).size(11.0));
         });
         ui.add_space(4.0);
-        // Recent colours: an even grid across the panel, two rows at most, each swatch
-        // with a faint rim so black and near black still show on the dark panel.
+        // Palette row: recent colours or a saved palette.
+        if self.palette_sel.is_some_and(|i| i >= self.palettes.len()) {
+            self.palette_sel = None;
+        }
+        let mut save = false;
+        ui.horizontal(|ui| {
+            let name = self.palette_sel.map(|i| self.palettes[i].name.clone()).unwrap_or_else(|| "Recent colours".into());
+            egui::ComboBox::from_id_salt("palette").selected_text(name).width(130.0).show_ui(ui, |ui| {
+                save |= ui.selectable_value(&mut self.palette_sel, None, "Recent colours").changed();
+                for (i, p) in self.palettes.iter().enumerate() {
+                    save |= ui.selectable_value(&mut self.palette_sel, Some(i), &p.name).changed();
+                }
+            });
+            match self.palette_sel {
+                Some(i) => {
+                    if ui.small_button("+").on_hover_text("Add the current colour").clicked() {
+                        let c = self.color;
+                        let cols = &mut self.palettes[i].colors;
+                        if !cols.iter().any(|x| (0..3).all(|k| (x[k] - c[k]).abs() < 0.002)) {
+                            cols.push(c);
+                            save = true;
+                        }
+                    }
+                    if ui.small_button("Delete").on_hover_text("Delete this palette").clicked() {
+                        self.palettes.remove(i);
+                        self.palette_sel = None;
+                        save = true;
+                    }
+                }
+                None => {
+                    if ui.small_button("Save").on_hover_text("Keep the recent colours as a palette").clicked() {
+                        self.actions.push(Action::SavePalette);
+                    }
+                }
+            }
+            if ui.small_button("Import").on_hover_text("Load a .gpl palette (GIMP, Krita, Inkscape)").clicked() {
+                self.actions.push(Action::ImportPalette);
+            }
+        });
+        if let Some(i) = self.palette_sel {
+            if let Some(p) = self.palettes.get_mut(i) {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Name").color(TEXT_DIM).size(11.0));
+                    save |= ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(140.0)).lost_focus();
+                });
+            }
+        }
+        // Swatches: an even grid across the panel, each with a faint rim so black and near
+        // black still show on the dark panel. Recent colours fill two rows at most.
+        let colors: Vec<[f32; 3]> = match self.palette_sel {
+            Some(i) => self.palettes[i].colors.clone(),
+            None => self.recent.clone(),
+        };
         let gap = 4.0;
         let avail = ui.available_width();
         let cols = ((avail + gap) / (20.0 + gap)).floor().max(1.0) as usize;
         let cell = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
-        let shown = self.recent.len().min(cols * 2);
+        let shown = colors.len().min(cols * if self.palette_sel.is_some() { 6 } else { 2 });
         let rows = shown.div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * (cell.min(22.0) + gap) - gap), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(vec2(avail, (rows as f32 * (cell.min(22.0) + gap) - gap).max(0.0)), Sense::hover());
         let h = cell.min(22.0);
         let mut pick = None;
-        for (k, c) in self.recent.iter().take(shown).enumerate() {
+        let mut remove = None;
+        for (k, c) in colors.iter().take(shown).enumerate() {
             let (row, col) = (k / cols, k % cols);
             let r = Rect::from_min_size(area.min + vec2(col as f32 * (cell + gap), row as f32 * (h + gap)), vec2(cell, h));
             let resp = ui.interact(r, ui.scope_id().with(("swatch", k)), Sense::click());
@@ -704,12 +843,25 @@ impl App {
             p.rect_filled(r, CornerRadius::same(4), c32(*c));
             let rim = if resp.hovered() { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, Color32::from_white_alpha(26)) };
             p.rect_stroke(r, CornerRadius::same(4), rim, StrokeKind::Inside);
-            if resp.on_hover_text(format!("#{:02X}{:02X}{:02X}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)).clicked() {
+            if resp.secondary_clicked() {
+                remove = Some(k);
+            }
+            let tip = if self.palette_sel.is_some() { "
+Right click removes it" } else { "" };
+            if resp.on_hover_text(format!("#{:02X}{:02X}{:02X}{tip}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)).clicked() {
                 pick = Some(*c);
             }
         }
+        if let (Some(k), Some(i)) = (remove, self.palette_sel) {
+            self.palettes[i].colors.remove(k);
+            save = true;
+        }
         if let Some(c) = pick {
             self.set_color(c);
+        }
+        if save && self.persist {
+            crate::app::save_palettes(&self.palettes);
+            self.save_settings();
         }
     }
 
@@ -832,8 +984,36 @@ impl App {
             ui.label("Pressure: flow");
             pct_slider(ui, &mut b.flow_pressure, "");
             ui.end_row();
+            ui.label("Tip");
+            let tip_name = |b: &crate::brush::Brush| match b.tip {
+                crate::brush::TIP_IMAGE => "Picture".to_string(),
+                k => crate::brush::TIPS.get(k as usize).unwrap_or(&"Round").to_string(),
+            };
+            egui::ComboBox::from_id_salt("tip").selected_text(tip_name(b)).show_ui(ui, |ui| {
+                for (k, n) in crate::brush::TIPS.iter().enumerate() {
+                    ui.selectable_value(&mut b.tip, k as u32, *n);
+                }
+                if !b.tip_file.is_empty() {
+                    ui.selectable_value(&mut b.tip, crate::brush::TIP_IMAGE, "Picture");
+                }
+            });
+            ui.end_row();
             ui.label("Paper grain");
             pct_slider(ui, &mut b.grain, "");
+            ui.end_row();
+            ui.label("Texture");
+            let tex_name = |b: &crate::brush::Brush| match b.texture {
+                crate::brush::TEX_IMAGE => "Picture".to_string(),
+                k => crate::brush::TEXTURES.get(k as usize).unwrap_or(&"Noise").to_string(),
+            };
+            egui::ComboBox::from_id_salt("texture").selected_text(tex_name(b)).show_ui(ui, |ui| {
+                for (k, n) in crate::brush::TEXTURES.iter().enumerate() {
+                    ui.selectable_value(&mut b.texture, k as u32, *n);
+                }
+                if !b.texture_file.is_empty() {
+                    ui.selectable_value(&mut b.texture, crate::brush::TEX_IMAGE, "Picture");
+                }
+            });
             ui.end_row();
             ui.label("Grain scale");
             ui.add(egui::Slider::new(&mut b.grain_scale, 0.5..=20.0).logarithmic(true).max_decimals(1));
@@ -852,21 +1032,99 @@ impl App {
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            if ui.button("Reset brush").clicked() {
+            if ui.button("Define tip").on_hover_text("The selected part of the picture becomes the tip (dark paints)").clicked() {
+                self.actions.push(Action::DefineTip);
+            }
+            if ui.button("Define texture").on_hover_text("The selected part of the picture becomes the paper texture").clicked() {
+                self.actions.push(Action::DefineTexture);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset brush").on_hover_text("Back to the stored preset").clicked() {
                 if eraser {
-                    self.eraser = crate::brush::eraser_presets()[self.eraser_idx].clone();
-                } else {
-                    self.brush = crate::brush::presets()[self.brush_idx].clone();
+                    if let Some(b) = self.erasers.get(self.eraser_idx) {
+                        self.eraser = b.clone();
+                    }
+                } else if let Some(b) = self.brushes.get(self.brush_idx) {
+                    self.brush = b.clone();
                 }
             }
-            if ui.button("Store as preset").on_hover_text("Replace the selected preset with these settings for this session").clicked() {
+            if ui.button("Store as preset").on_hover_text("Replace the selected preset with these settings (kept after closing)").clicked() {
                 if eraser {
                     self.erasers[self.eraser_idx] = self.eraser.clone();
                 } else {
                     self.brushes[self.brush_idx] = self.brush.clone();
                 }
+                self.store_presets();
+            }
+            if ui.button("New preset").on_hover_text("Keep these settings as a new preset").clicked() {
+                if eraser {
+                    let mut b = self.eraser.clone();
+                    b.name = format!("{} copy", b.name);
+                    self.erasers.push(b.clone());
+                    self.eraser_idx = self.erasers.len() - 1;
+                    self.eraser = b;
+                } else {
+                    let mut b = self.brush.clone();
+                    b.name = format!("{} copy", b.name);
+                    self.brushes.push(b.clone());
+                    self.brush_idx = self.brushes.len() - 1;
+                    self.brush = b;
+                }
+                self.store_presets();
+            }
+            let many = if eraser { self.erasers.len() } else { self.brushes.len() } > 1;
+            if ui.add_enabled(many, egui::Button::new("Delete preset")).clicked() {
+                if eraser {
+                    self.erasers.remove(self.eraser_idx);
+                    self.eraser_idx = self.eraser_idx.min(self.erasers.len() - 1);
+                    self.eraser = self.erasers[self.eraser_idx].clone();
+                } else {
+                    self.brushes.remove(self.brush_idx);
+                    self.brush_idx = self.brush_idx.min(self.brushes.len() - 1);
+                    self.brush = self.brushes[self.brush_idx].clone();
+                }
+                self.store_presets();
+            }
+            if ui.button("Factory presets").on_hover_text("Bring back the built-in presets").clicked() {
+                self.brushes = crate::brush::presets();
+                self.erasers = crate::brush::eraser_presets();
+                self.brush_idx = 0;
+                self.eraser_idx = 0;
+                self.brush = self.brushes[0].clone();
+                self.eraser = self.erasers[0].clone();
+                self.store_presets();
             }
         });
+        let name = if eraser { &mut self.eraser.name } else { &mut self.brush.name };
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+        });
+    }
+
+    /// Wintab switch and what the driver reports.
+    fn tablet_prefs(&mut self, ui: &mut Ui) {
+        let mut on = self.wintab;
+        if ui
+            .checkbox(&mut on, "Read the pen through Wintab (full pressure range)")
+            .on_hover_text("The GAOMON driver reports 8192 pressure levels through Wintab. Windows Ink is used when this is off or Wintab is missing.")
+            .changed()
+        {
+            let open = crate::pen::set_wintab(on);
+            self.wintab = on;
+            if self.persist {
+                self.save_settings();
+            }
+            if on && !open {
+                self.say("Wintab is not available, Fude keeps using Windows Ink");
+            }
+        }
+        let info = match crate::pen::wintab_info() {
+            Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+            None => "Wintab: no driver found (Windows Ink only)".to_string(),
+        };
+        ui.label(egui::RichText::new(info).color(TEXT_DIM).size(11.0));
     }
 
     fn pen_panel(&mut self, ui: &mut Ui) {
@@ -919,7 +1177,9 @@ impl App {
         if self.lefty {
             ui.label(egui::RichText::new("Fude flips pen position and tilt. Best results with the tablet mapped to the screen Fude runs on. For every other app, set Rotate 180° in the GAOMON driver instead.").color(TEXT_DIM).size(11.0));
         }
-        let (txt, col) = if crate::pen::seen() {
+ui.add_space(4.0);
+        self.tablet_prefs(ui);
+                let (txt, col) = if crate::pen::seen() {
             ("Windows Ink pen detected", Color32::from_rgb(120, 200, 140))
         } else {
             ("No pen input yet. Enable Windows Ink in the GAOMON driver.", TEXT_DIM)
@@ -1098,8 +1358,43 @@ impl App {
                     if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
-                    p.rect_stroke(th, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Outside);
-                    th.max.x + 10.0
+                    let (has_mask, mask_on) = {
+                        let l = &self.canvas.layers[i];
+                        (l.mask.is_some(), l.mask_on)
+                    };
+                    let on_mask = selected && has_mask && self.canvas.edit_mask;
+                    let frame = |on: bool| if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, LINE) };
+                    p.rect_stroke(th, CornerRadius::same(3), frame(selected && has_mask && !on_mask), StrokeKind::Outside);
+                    if has_mask {
+                        // Click the picture to paint pixels, the mask to paint the mask.
+                        let tr = ui.interact(th, ui.scope_id().with(("pix", id)), Sense::click());
+                        if tr.clicked() {
+                            self.canvas.active = i;
+                            self.actions.push(Action::EditMask(false));
+                        }
+                        let mr = Rect::from_min_size(pos2(th.max.x + 5.0, th.min.y), vec2(44.0, 44.0));
+                        p.rect_filled(mr, CornerRadius::same(3), Color32::BLACK);
+                        if let Some(t) = self.thumbs.get(&(id ^ crate::app::MASK_THUMB)) {
+                            p.image(t.id, mr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        p.rect_stroke(mr, CornerRadius::same(3), frame(on_mask), StrokeKind::Outside);
+                        if !mask_on {
+                            p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, Color32::from_rgb(220, 70, 60)));
+                            p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, Color32::from_rgb(220, 70, 60)));
+                        }
+                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).on_hover_text("Layer mask: click to paint on it, Shift+click switches it off and on");
+                        if r.clicked() {
+                            self.canvas.active = i;
+                            if ui.input(|i| i.modifiers.shift) {
+                                self.canvas.toggle_mask_on();
+                            } else {
+                                self.actions.push(Action::EditMask(true));
+                            }
+                        }
+                        mr.max.x + 10.0
+                    } else {
+                        th.max.x + 10.0
+                    }
                 };
                 let arrow_hovered = arrow_resp.as_ref().is_some_and(|r| r.hovered());
                 // Name or rename field
@@ -1266,6 +1561,62 @@ impl App {
         if self.sym_y {
             painter.extend(Shape::dashed_line(&[to([0.0, doc[1] * 0.5]), to([doc[0], doc[1] * 0.5])], guide, 6.0, 5.0));
         }
+        let z = self.view.zoom / ppp;
+
+        // Grid: main lines every grid_size px, finer ones between when there is room.
+        if self.show_grid && !self.home {
+            let main = self.grid_size.max(1.0);
+            let sub = main / self.grid_sub.max(1) as f32;
+            for (step, col) in [(sub, Color32::from_white_alpha(18)), (main, Color32::from_white_alpha(48))] {
+                if step * z < 6.0 || (step == sub && self.grid_sub <= 1) {
+                    continue;
+                }
+                let st = Stroke::new(1.0, col);
+                let mut x = step;
+                while x < doc[0] {
+                    painter.line_segment([to([x, 0.0]), to([x, doc[1]])], st);
+                    x += step;
+                }
+                let mut y = step;
+                while y < doc[1] {
+                    painter.line_segment([to([0.0, y]), to([doc[0], y])], st);
+                    y += step;
+                }
+            }
+        }
+
+        // Guides
+        if self.show_guides && !self.home {
+            let st = Stroke::new(1.0, Color32::from_rgb(80, 200, 230));
+            for &(vertical, at) in &self.guides {
+                let (a, b) = if vertical { ([at, -doc[1]], [at, doc[1] * 2.0]) } else { ([-doc[0], at], [doc[0] * 2.0, at]) };
+                painter.line_segment([to(a), to(b)], st);
+            }
+        }
+
+        // Perspective guide: lines fanning out of each vanishing point, and the horizon.
+        if self.persp > 0 && !self.home {
+            let st = Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 70));
+            let reach = (doc[0] + doc[1]) * 3.0;
+            let vps = &self.vps[..self.persp as usize];
+            if self.persp >= 2 {
+                painter.line_segment([to(vps[0]), to(vps[1])], Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 150)));
+            } else {
+                let y = vps[0][1];
+                painter.line_segment([to([-doc[0], y]), to([doc[0] * 2.0, y])], Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 150)));
+            }
+            for vp in vps {
+                for k in 0..24 {
+                    let a = k as f32 / 24.0 * std::f32::consts::TAU;
+                    painter.line_segment([to(*vp), to([vp[0] + a.cos() * reach, vp[1] + a.sin() * reach])], st);
+                }
+            }
+            for vp in vps {
+                let c = to(*vp);
+                painter.circle_filled(c, 6.0, Color32::from_rgb(240, 150, 90));
+                painter.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
+            }
+        }
 
         // Selection outlines and the shape being dragged
         let (outlines, active, closed) = self.overlay_shapes();
@@ -1300,7 +1651,35 @@ impl App {
 
         // Free transform box with its handles
         let mut grab = None;
-        if let Some(x) = &self.canvas.xform {
+        if let Some(x) = self.canvas.xform.as_ref().filter(|x| x.mode != crate::canvas::XMode::Free) {
+            let dark = Stroke::new(3.0, Color32::from_black_alpha(120));
+            let light = Stroke::new(1.0, Color32::WHITE);
+            let pts: Vec<Pos2> = x.points().iter().map(|q| to(*q)).collect();
+            let mut lines: Vec<Vec<Pos2>> = Vec::new();
+            if pts.len() == 4 {
+                lines.push(vec![pts[0], pts[1], pts[2], pts[3], pts[0]]);
+            } else {
+                for j in 0..4 {
+                    lines.push((0..4).map(|i| pts[j * 4 + i]).collect());
+                    lines.push((0..4).map(|i| pts[i * 4 + j]).collect());
+                }
+            }
+            for l in lines {
+                painter.add(Shape::line(l.clone(), dark));
+                painter.add(Shape::line(l, light));
+            }
+            for p in &pts {
+                painter.circle_filled(*p, 5.0, Color32::WHITE);
+                painter.circle_stroke(*p, 5.0, Stroke::new(1.0, Color32::from_black_alpha(160)));
+            }
+            if let Some(hv) = hover {
+                let g = self.xform_drag_grab().unwrap_or_else(|| self.xform_hit([hv.x * ppp, hv.y * ppp]));
+                grab = Some(match g {
+                    crate::app::Grab::Point(_) => CursorIcon::Crosshair,
+                    _ => CursorIcon::Move,
+                });
+            }
+        } else if let Some(x) = &self.canvas.xform {
             let c = x.corners().map(to);
             let dark = Stroke::new(3.0, Color32::from_black_alpha(120));
             let light = Stroke::new(1.0, Color32::WHITE);
@@ -1360,12 +1739,132 @@ impl App {
                 Tool::Zoom => CursorIcon::ZoomIn,
                 Tool::Move => CursorIcon::Move,
                 Tool::Rotate => CursorIcon::Alias,
+                Tool::Text => CursorIcon::Text,
                 _ => CursorIcon::Crosshair,
             };
             ui.ctx().set_cursor_icon(icon);
         }
+        if !self.home && self.show_rulers {
+            self.rulers(&painter, rect);
+        }
+        if !self.home && self.show_navigator && !self.ui_hidden {
+            self.navigator(ui, rect);
+        }
         let _ = resp;
         self.osd_pill(ui, rect);
+    }
+
+    /// Rulers along the top and left edge of the canvas, in document pixels.
+    fn rulers(&self, painter: &egui::Painter, rect: Rect) {
+        let ppp = self.ppp();
+        let doc = self.doc_size();
+        let z = self.view.zoom / ppp;
+        let rw = crate::app::RULER;
+        let bg = Color32::from_rgb(30, 31, 36);
+        let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + rw));
+        let left = Rect::from_min_max(rect.min, pos2(rect.min.x + rw, rect.max.y));
+        painter.rect_filled(top, 0.0, bg);
+        painter.rect_filled(left, 0.0, bg);
+        // Step between numbered ticks: 1, 2 or 5 times a power of ten, at least 60 points apart.
+        let want = 60.0 / z.max(1e-6);
+        let mag = 10f32.powf(want.log10().floor());
+        let step = [1.0, 2.0, 5.0, 10.0].iter().map(|k| k * mag).find(|v| *v >= want).unwrap_or(mag * 10.0);
+        let minor = step / 5.0;
+        let to_screen = |d: [f32; 2]| {
+            let s = self.view.doc_to_screen(d, doc);
+            pos2(s[0] / ppp, s[1] / ppp)
+        };
+        let at = |p: Pos2| self.view.screen_to_doc([p.x * ppp, p.y * ppp], doc);
+        let tick = Stroke::new(1.0, Color32::from_gray(110));
+        let font = FontId::monospace(9.0);
+        // Top: document x under each screen column of the ruler.
+        let (a, b) = (at(top.left_center())[0], at(top.right_center())[0]);
+        let (x0, x1) = (a.min(b), a.max(b));
+        let mut v = (x0 / minor).floor() * minor;
+        let y_mid = at(top.center())[1];
+        while v <= x1 {
+            let sx = to_screen([v, y_mid]).x;
+            if sx > top.min.x + rw && sx < top.max.x {
+                let major = (v / step).round() * step == v || ((v / step) - (v / step).round()).abs() < 1e-3;
+                painter.line_segment([pos2(sx, top.max.y - if major { 10.0 } else { 4.0 }), pos2(sx, top.max.y)], tick);
+                if major {
+                    painter.text(pos2(sx + 2.0, top.min.y + 1.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), TEXT_DIM);
+                }
+            }
+            v += minor;
+        }
+        // Left: document y.
+        let (a, b) = (at(left.center_top())[1], at(left.center_bottom())[1]);
+        let (y0, y1) = (a.min(b), a.max(b));
+        let mut v = (y0 / minor).floor() * minor;
+        let x_mid = at(left.center())[0];
+        while v <= y1 {
+            let sy = to_screen([x_mid, v]).y;
+            if sy > left.min.y + rw && sy < left.max.y {
+                let major = ((v / step) - (v / step).round()).abs() < 1e-3;
+                painter.line_segment([pos2(left.max.x - if major { 10.0 } else { 4.0 }, sy), pos2(left.max.x, sy)], tick);
+                if major {
+                    painter.text(pos2(left.min.x + 1.0, sy + 2.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), TEXT_DIM);
+                }
+            }
+            v += minor;
+        }
+        // Where the pointer is.
+        if let Some(h) = self.hover {
+            let hp = pos2(h[0] / ppp, h[1] / ppp);
+            let mark = Stroke::new(1.0, ACCENT);
+            painter.line_segment([pos2(hp.x, top.min.y), pos2(hp.x, top.max.y)], mark);
+            painter.line_segment([pos2(left.min.x, hp.y), pos2(left.max.x, hp.y)], mark);
+        }
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(rw, rw)), 0.0, bg);
+        painter.line_segment([pos2(top.min.x, top.max.y), pos2(top.max.x, top.max.y)], Stroke::new(1.0, LINE));
+        painter.line_segment([pos2(left.max.x, left.min.y), pos2(left.max.x, left.max.y)], Stroke::new(1.0, LINE));
+    }
+
+    /// Small picture of the whole document with the visible part marked. Click or drag
+    /// on it to look somewhere else.
+    fn navigator(&mut self, ui: &mut Ui, area: Rect) {
+        let Some(t) = self.thumbs.get(&crate::app::NAV_THUMB) else {
+            // The picture is made with the next frame.
+            ui.ctx().request_repaint();
+            return;
+        };
+        let tid = t.id;
+        let [nw, nh] = crate::app::NAV_SIZE;
+        let size = vec2(nw as f32, nh as f32);
+        let at = pos2(area.max.x - size.x - 12.0, area.max.y - size.y - 12.0);
+        // Its own layer above the canvas, so the pen there never paints.
+        egui::Area::new(egui::Id::unique("navigator"))
+            .fixed_pos(at)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                let (r, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                self.navigator_body(ui, r, resp, tid);
+            });
+    }
+
+    fn navigator_body(&mut self, ui: &mut Ui, r: Rect, resp: egui::Response, tid: egui::TextureId) {
+        let size = r.size();
+        let p = ui.painter();
+        p.rect_filled(r.expand(3.0), CornerRadius::same(6), Color32::from_rgba_unmultiplied(20, 21, 25, 230));
+        p.image(tid, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let doc = self.doc_size();
+        let kn = (doc[0] / size.x).max(doc[1] / size.y);
+        let to_nav = |d: [f32; 2]| pos2(r.center().x + (d[0] - doc[0] * 0.5) / kn, r.center().y + (d[1] - doc[1] * 0.5) / kn);
+        let ppp = self.ppp();
+        let c = self.canvas_rect.get();
+        let corners = [c.left_top(), c.right_top(), c.right_bottom(), c.left_bottom()]
+            .map(|q| to_nav(self.view.screen_to_doc([q.x * ppp, q.y * ppp], doc)));
+        let mut ring = corners.to_vec();
+        ring.push(corners[0]);
+        p.add(Shape::line(ring, Stroke::new(1.5, ACCENT)));
+        p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Outside);
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on()) {
+            let d = [(pos.x - r.center().x) * kn + doc[0] * 0.5, (pos.y - r.center().y) * kn + doc[1] * 0.5];
+            let target = self.area_center();
+            self.goal = None;
+            self.view.pin(d, target, doc);
+        }
     }
 
     /// Zoom, rotation or size notice at the top of the canvas, fading out.
@@ -1912,6 +2411,11 @@ impl App {
                     FilterKind::Blur => "Gaussian blur",
                     FilterKind::Posterize => "Posterize",
                     FilterKind::Sharpen => "Sharpen",
+                    FilterKind::MotionBlur => "Motion blur",
+                    FilterKind::Noise => "Add noise",
+                    FilterKind::Unsharp => "Unsharp mask",
+                    FilterKind::Pixelate => "Pixelate",
+                    FilterKind::GradientMap => "Gradient map",
                 };
                 let mut changed = false;
                 let mut apply = false;
@@ -1938,6 +2442,45 @@ impl App {
                             FilterKind::Blur => s(ui, a, 1.0..=100.0, "Radius px"),
                             FilterKind::Posterize => s(ui, a, 2.0..=32.0, "Levels"),
                             FilterKind::Sharpen => s(ui, a, 0.0..=3.0, "Amount"),
+                            FilterKind::MotionBlur => {
+                                s(ui, a, -180.0..=180.0, "Angle °");
+                                s(ui, b, 1.0..=200.0, "Distance px");
+                            }
+                            FilterKind::Noise => {
+                                s(ui, a, 0.0..=100.0, "Amount %");
+                                let mut mono = *b > 0.5;
+                                if ui.checkbox(&mut mono, "Grey noise").changed() {
+                                    *b = mono as u8 as f32;
+                                    changed = true;
+                                }
+                                if ui.button("New pattern").clicked() {
+                                    *c = (*c * 7.31 + 13.0) % 997.0 + 1.0;
+                                    changed = true;
+                                }
+                            }
+                            FilterKind::Unsharp => {
+                                s(ui, a, 1.0..=100.0, "Radius px");
+                                s(ui, b, 0.0..=500.0, "Amount %");
+                                s(ui, c, 0.0..=255.0, "Threshold");
+                            }
+                            FilterKind::Pixelate => s(ui, a, 2.0..=200.0, "Cell size px"),
+                            FilterKind::GradientMap => {
+                                let k = (a.round().max(0.0) as usize).min(crate::app::GRADIENT_MAPS.len() - 1);
+                                egui::ComboBox::from_id_salt("gradient map").selected_text(crate::app::GRADIENT_MAPS[k].0).width(200.0).show_ui(ui, |ui| {
+                                    for (i, (n, _)) in crate::app::GRADIENT_MAPS.iter().enumerate() {
+                                        if ui.selectable_label(i == k, *n).clicked() {
+                                            *a = i as f32;
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                                let mut rev = *b > 0.5;
+                                if ui.checkbox(&mut rev, "Reverse").changed() {
+                                    *b = rev as u8 as f32;
+                                    changed = true;
+                                }
+                                ui.label(egui::RichText::new("Dark parts take the left colour, light parts the right").color(TEXT_DIM).size(11.0));
+                            }
                         }
                         if self.canvas.sel.is_some() {
                             ui.label(egui::RichText::new("Applies inside the selection").color(TEXT_DIM).size(11.0));
@@ -1947,15 +2490,8 @@ impl App {
                             cancel = ui.button("Cancel").clicked();
                         });
                     });
-                let label = title;
                 if apply {
-                    self.canvas.apply_preview(&mut self.gpu, match label {
-                        "Hue / Saturation" => "Hue / Saturation",
-                        "Brightness / Contrast" => "Brightness / Contrast",
-                        "Gaussian blur" => "Gaussian blur",
-                        "Posterize" => "Posterize",
-                        _ => "Sharpen",
-                    });
+                    self.canvas.apply_preview(&mut self.gpu, title);
                     keep = false;
                 } else if cancel {
                     self.canvas.cancel_preview();
@@ -2008,6 +2544,178 @@ impl App {
                     });
                 });
             }
+            Dialog::Preferences { tab } => {
+                let mut open = true;
+                let mut save = false;
+                egui::Window::new("Preferences")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .default_size([520.0, 480.0])
+                    .anchor(Align2::CENTER_TOP, [0.0, 60.0])
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, n) in ["General", "Canvas", "Shortcuts", "Tablet"].iter().enumerate() {
+                                ui.selectable_value(tab, i, *n);
+                            }
+                        });
+                        ui.separator();
+                        match *tab {
+                            0 => {
+                                egui::Grid::new("prefs-general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                                    ui.label("Interface size");
+                                    let r = ui.add(egui::Slider::new(&mut self.ui_scale, 0.75..=1.75).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                                        ctx.set_zoom_factor(self.ui_scale);
+                                        save = true;
+                                    }
+                                    ui.end_row();
+                                    ui.label("Recovery copy every");
+                                    save |= ui.add(egui::DragValue::new(&mut self.autosave_min).range(0.5..=60.0).speed(0.1).suffix(" min")).changed();
+                                    ui.end_row();
+                                    ui.label("Undo memory");
+                                    if ui.add(egui::DragValue::new(&mut self.undo_mb).range(64..=4096).speed(4).suffix(" MB")).changed() {
+                                        self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+                                        save = true;
+                                    }
+                                    ui.end_row();
+                                });
+                                ui.label(egui::RichText::new("Undo memory is the most the history may keep in RAM. Older steps are dropped first.").color(TEXT_DIM).size(11.0));
+                            }
+                            1 => {
+                                egui::Grid::new("prefs-canvas").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                                    ui.label("Grid spacing");
+                                    save |= ui.add(egui::DragValue::new(&mut self.grid_size).range(4.0..=2000.0).speed(1.0).suffix(" px")).changed();
+                                    ui.end_row();
+                                    ui.label("Grid subdivisions");
+                                    save |= ui.add(egui::DragValue::new(&mut self.grid_sub).range(1..=16)).changed();
+                                    ui.end_row();
+                                    ui.label("Show");
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut self.show_grid, "Grid");
+                                        ui.checkbox(&mut self.show_guides, "Guides");
+                                        save |= ui.checkbox(&mut self.show_rulers, "Rulers").changed();
+                                        save |= ui.checkbox(&mut self.show_navigator, "Navigator").changed();
+                                    });
+                                    ui.end_row();
+                                    ui.label("Snapping");
+                                    save |= ui.checkbox(&mut self.snap, "Selections, shapes and moves snap to guides and grid").changed();
+                                    ui.end_row();
+                                    ui.label("Perspective");
+                                    ui.checkbox(&mut self.persp_snap, "Strokes follow the perspective lines");
+                                    ui.end_row();
+                                });
+                                ui.label(egui::RichText::new("Drag from a ruler onto the canvas to make a guide, drag it back to remove it.").color(TEXT_DIM).size(11.0));
+                            }
+                            2 => {
+                                ui.label(egui::RichText::new("Click a key to change it, then press the new combination (Esc cancels).").color(TEXT_DIM).size(11.0));
+                                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                    let mut group = "";
+                                    egui::Grid::new("prefs-keys").num_columns(3).spacing([12.0, 3.0]).striped(true).show(ui, |ui| {
+                                        for i in 0..self.keymap.cmds.len() {
+                                            let (g, label) = (self.keymap.cmds[i].group, self.keymap.cmds[i].label);
+                                            if g != group {
+                                                group = g;
+                                                ui.label(egui::RichText::new(g).strong().color(ACCENT));
+                                                ui.label("");
+                                                ui.label("");
+                                                ui.end_row();
+                                            }
+                                            ui.label(label);
+                                            let waiting = self.key_capture == Some(i);
+                                            let keys = self.keymap.keys(i);
+                                            let text = if waiting { "Press keys...".to_string() } else if keys.is_empty() { "-".to_string() } else { keys.replace("Plus", "+") };
+                                            if ui.add(egui::Button::new(text).selected(waiting).min_size(vec2(150.0, 0.0))).clicked() {
+                                                self.key_capture = if waiting { None } else { Some(i) };
+                                            }
+                                            if ui.small_button("Clear").clicked() {
+                                                self.keymap.clear(i, &mut self.settings);
+                                                save = true;
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                                if ui.button("Reset all shortcuts").clicked() {
+                                    self.keymap.reset_all(&mut self.settings);
+                                    self.key_capture = None;
+                                    save = true;
+                                }
+                            }
+                            _ => {
+                                self.tablet_prefs(ui);
+                            }
+                        }
+                    });
+                if save && self.persist {
+                    self.save_settings();
+                }
+                if !open {
+                    self.key_capture = None;
+                    keep = false;
+                }
+            }
+            Dialog::Text { at, text, layer } => {
+                let (mut place, mut cancel) = (false, false);
+                let fonts = crate::text::fonts();
+                egui::Window::new("Text")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::RIGHT_TOP, [-24.0, 70.0])
+                    .show(ctx, |ui| {
+                        let r = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(300.0).hint_text("Type here"));
+                        if layer.is_none() && text.is_empty() && !r.has_focus() {
+                            r.request_focus();
+                        }
+                        ui.horizontal(|ui| {
+                            let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
+                            egui::ComboBox::from_id_salt("text-font-dlg").selected_text(cur).width(150.0).show_ui(ui, |ui| {
+                                for (k, (n, _)) in fonts.iter().enumerate() {
+                                    ui.selectable_value(&mut self.text_font, k, *n);
+                                }
+                            });
+                            ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.text_align, 0, "Left");
+                            ui.selectable_value(&mut self.text_align, 1, "Centre");
+                            ui.selectable_value(&mut self.text_align, 2, "Right");
+                            let c = self.color;
+                            let (sw, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            ui.painter().rect_filled(sw, 3.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8));
+                            ui.label(egui::RichText::new("foreground colour").color(TEXT_DIM).size(11.0));
+                        });
+                        ui.horizontal(|ui| {
+                            place = ui.add(egui::Button::new(egui::RichText::new("Place").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Ctrl+Enter").clicked();
+                            cancel = ui.button("Cancel").clicked();
+                        });
+                        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
+                            place = true;
+                        }
+                    });
+                // Draw again only when something that changes the picture changed.
+                let font = fonts.get(self.text_font).map(|f| f.1.clone());
+                let sig = format!("{text}\u{1}{:?}\u{1}{}\u{1}{:?}\u{1}{}", font, self.text_size, self.color, self.text_align);
+                if !cancel && sig != self.ui.text_sig {
+                    self.ui.text_sig = sig;
+                    let r = font.as_ref().and_then(|f| crate::text::render(f, text, self.text_size, self.color, self.text_align));
+                    match r {
+                        Some(r) => {
+                            let id = *layer.get_or_insert_with(|| self.canvas.add_temp_layer(&self.gpu, "Text"));
+                            let (x, y) = (at[0] - r.origin[0], at[1] - r.origin[1]);
+                            self.canvas.put_pixels(&self.gpu, id, [x.round() as i32, y.round() as i32], r.w, r.h, &r.rgba);
+                        }
+                        None => {
+                            if let Some(id) = layer.take() {
+                                self.canvas.drop_temp_layer(id);
+                            }
+                        }
+                    }
+                }
+                if place || cancel {
+                    self.finish_text(place, layer.take());
+                    keep = false;
+                }
+            }
             Dialog::Shortcuts => {
                 let mut open = true;
                 egui::Window::new("Shortcuts and tablet setup").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
@@ -2049,6 +2757,8 @@ impl App {
                             ("Tab", "Canvas only, hide every panel"),
                             ("Ctrl+W", "Close, back to the start screen"),
                             ("Middle mouse", "Pan"),
+                            ("T", "Text, click where it should start"),
+                            ("Ctrl+K", "Preferences: change any of these keys"),
                         ] {
                             ui.label(egui::RichText::new(k).strong());
                             ui.label(v);
@@ -2068,6 +2778,21 @@ impl App {
         }
         if keep && matches!(self.dialog, Dialog::None) {
             self.dialog = d;
+        }
+    }
+
+    /// Ends the text tool: keeps its layer as one undo step, or throws it away.
+    pub(crate) fn finish_text(&mut self, place: bool, layer: Option<u64>) {
+        self.ui.text_sig.clear();
+        let Some(id) = layer else { return };
+        if place {
+            self.canvas.commit_temp_layer(id, "Text");
+            self.say("Text placed on its own layer");
+            if self.persist {
+                self.save_settings();
+            }
+        } else {
+            self.canvas.drop_temp_layer(id);
         }
     }
 
@@ -2379,6 +3104,11 @@ fn draw_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
                 p.rect_filled(Rect::from_min_max(pos2(x0, b.min.y), pos2(x0 + b.width() / n as f32 + 0.4, b.max.y)), 0.0, col.gamma_multiply(a));
             }
             p.rect_stroke(b, CornerRadius::same(2), s, StrokeKind::Middle);
+        }
+        Tool::Text => {
+            p.line_segment([at(0.15, 0.14), at(0.85, 0.14)], Stroke::new(2.2, col));
+            p.line_segment([at(0.5, 0.14), at(0.5, 0.9)], Stroke::new(2.2, col));
+            p.line_segment([at(0.36, 0.9), at(0.64, 0.9)], s);
         }
         Tool::Picker => {
             p.line_segment([at(0.12, 0.88), at(0.62, 0.38)], Stroke::new(2.0, col));

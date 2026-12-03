@@ -59,6 +59,12 @@ fn hsl2rgb(h: vec3<f32>) -> vec3<f32> {
     return vec3(hue2rgb(p, q, h.x + 1.0 / 3.0), hue2rgb(p, q, h.x), hue2rgb(p, q, h.x - 1.0 / 3.0));
 }
 
+fn nhash(q: vec2<f32>) -> f32 {
+    let r = fract(q * vec2(0.1031, 0.1030));
+    let s = r + dot(r, r.yx + 33.33);
+    return fract((s.x + s.y) * s.x);
+}
+
 fn load_clamped(t: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
     let d = vec2<i32>(textureDimensions(t)) - vec2(1);
     return textureLoad(t, clamp(p, vec2(0), d), 0);
@@ -133,6 +139,56 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (c.a > 0.0) {
                 let i = vec3<i32>(round(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)) * 255.0));
                 let rgb = vec3(textureLoad(lut, vec2(i.r, 0), 0).r, textureLoad(lut, vec2(i.g, 0), 0).g, textureLoad(lut, vec2(i.b, 0), 0).b);
+                out = vec4(rgb * c.a, c.a);
+            }
+        }
+        case 10u: { // motion blur: params.xy direction (unit), params.z length in px
+            let n = clamp(i32(f.params.z), 1, 96);
+            let step = f.params.z / f32(n);
+            var acc = vec4(0.0);
+            for (var i = -n; i <= n; i = i + 1) {
+                let q = vec2<f32>(p) + f.params.xy * (f32(i) * step * 0.5);
+                acc = acc + load_clamped(src, vec2<i32>(round(q)));
+            }
+            out = acc / f32(2 * n + 1);
+        }
+        case 11u: { // noise: params.x amount, params.y 1 for grey noise, params.z seed
+            if (c.a > 0.0) {
+                let h = vec3(nhash(vec2<f32>(p) + f.params.z), nhash(vec2<f32>(p) + f.params.z + 17.31), nhash(vec2<f32>(p) + f.params.z + 41.7));
+                var n = h - 0.5;
+                if (f.params.y > 0.5) { n = vec3(n.x); }
+                let rgb = clamp(c.rgb / c.a + n * f.params.x, vec3(0.0), vec3(1.0));
+                out = vec4(rgb * c.a, c.a);
+            }
+        }
+        case 12u: { // unsharp mask: src is the blurred layer, orig the layer itself
+            let o = textureLoad(orig, p, 0);
+            let d = o - c;
+            let lum = abs(dot(d.rgb, vec3(0.299, 0.587, 0.114)));
+            if (lum * 255.0 >= f.params.z) {
+                out = clamp(o + d * f.params.y, vec4(0.0), vec4(1.0));
+                out = vec4(min(out.rgb, vec3(out.a)), out.a);
+            } else {
+                out = o;
+            }
+        }
+        case 13u: { // pixelate: average of each params.x sized cell
+            let size = max(i32(f.params.x), 1);
+            let cell = (p / size) * size;
+            let k = min(size, 12);
+            var acc = vec4(0.0);
+            for (var y = 0; y < k; y = y + 1) {
+                for (var x = 0; x < k; x = x + 1) {
+                    let q = cell + vec2((x * size) / k, (y * size) / k);
+                    acc = acc + load_clamped(src, q);
+                }
+            }
+            out = acc / f32(k * k);
+        }
+        case 14u: { // gradient map: brightness picks a colour from the table
+            if (c.a > 0.0) {
+                let y = dot(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)), vec3(0.299, 0.587, 0.114));
+                let rgb = textureLoad(lut, vec2(i32(round(y * 255.0)), 0), 0).rgb;
                 out = vec4(rgb * c.a, c.a);
             }
         }

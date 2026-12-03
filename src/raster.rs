@@ -489,6 +489,55 @@ pub fn pack_lut(master: &[f32; 256], chans: [&[f32; 256]; 3]) -> Vec<u8> {
     out
 }
 
+/// Bilinear resize of a one byte per pixel image (layer masks).
+pub fn resample_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    let mut out = vec![0u8; dw * dh];
+    if sw == 0 || sh == 0 {
+        return out;
+    }
+    let (kx, ky) = (sw as f32 / dw as f32, sh as f32 / dh as f32);
+    for y in 0..dh {
+        let fy = ((y as f32 + 0.5) * ky - 0.5).clamp(0.0, (sh - 1) as f32);
+        let (y0, ty) = (fy as usize, fy.fract());
+        let y1 = (y0 + 1).min(sh - 1);
+        for x in 0..dw {
+            let fx = ((x as f32 + 0.5) * kx - 0.5).clamp(0.0, (sw - 1) as f32);
+            let (x0, tx) = (fx as usize, fx.fract());
+            let x1 = (x0 + 1).min(sw - 1);
+            let g = |xx: usize, yy: usize| src[yy * sw + xx] as f32;
+            let a = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * tx;
+            let b = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * tx;
+            out[y * dw + x] = (a + (b - a) * ty).round() as u8;
+        }
+    }
+    out
+}
+
+/// Gradient map table: brightness 0..255 to a colour between the stops.
+pub fn gradient_table(stops: &[(f32, [f32; 3])], reverse: bool) -> Vec<u8> {
+    let mut out = vec![255u8; 256 * 4];
+    for i in 0..256 {
+        let mut t = i as f32 / 255.0;
+        if reverse {
+            t = 1.0 - t;
+        }
+        let c = match stops.iter().position(|s| s.0 >= t) {
+            None => stops.last().map_or([t; 3], |s| s.1),
+            Some(0) => stops[0].1,
+            Some(k) => {
+                let (a, b) = (stops[k - 1], stops[k]);
+                let f = ((t - a.0) / (b.0 - a.0).max(1e-6)).clamp(0.0, 1.0);
+                [a.1[0] + (b.1[0] - a.1[0]) * f, a.1[1] + (b.1[1] - a.1[1]) * f, a.1[2] + (b.1[2] - a.1[2]) * f]
+            }
+        };
+        for k in 0..3 {
+            out[i * 4 + k] = (c[k].clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
 /// Luminance histogram of premultiplied RGBA, ignoring empty pixels.
 pub fn histogram(rgba: &[u8]) -> Vec<u32> {
     let mut h = vec![0u32; 256];

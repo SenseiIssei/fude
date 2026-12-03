@@ -17,6 +17,7 @@ pub struct Tex {
     pub view: wgpu::TextureView,
     pub w: u32,
     pub h: u32,
+    pub format: wgpu::TextureFormat,
 }
 
 impl Tex {
@@ -39,7 +40,27 @@ impl Tex {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { texture, view, w: w.max(1), h: h.max(1) }
+        Self { texture, view, w: w.max(1), h: h.max(1), format }
+    }
+
+    /// A texture like a layer's or a layer mask's (`format`), of any size.
+    pub fn editable(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> Self {
+        Self::new(
+            device,
+            label,
+            w,
+            h,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+        )
+    }
+
+    /// Layer mask: one byte per pixel, white shows the layer.
+    pub fn mask(device: &wgpu::Device, label: &str, w: u32, h: u32) -> Self {
+        Self::editable(device, label, w, h, SEL_FORMAT)
     }
 
     pub fn layer(device: &wgpu::Device, label: &str, w: u32, h: u32) -> Self {
@@ -57,7 +78,8 @@ impl Tex {
     }
 
     pub fn bytes(&self) -> u64 {
-        self.w as u64 * self.h as u64 * 4
+        let px = if self.format == SEL_FORMAT { 1 } else { 4 };
+        self.w as u64 * self.h as u64 * px
     }
 }
 
@@ -108,9 +130,14 @@ pub struct Gpu {
     pub stamp_pipeline: wgpu::RenderPipeline,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
+    /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
+    pub tip_tex: Tex,
+    pub paper_tex: Tex,
 
     pub comp_tlayout: wgpu::BindGroupLayout,
     pub comp_pipeline: wgpu::RenderPipeline,
+    /// The same pass writing one channel: bakes strokes into a layer mask.
+    pub comp_pipeline_r8: wgpu::RenderPipeline,
     pub comp_ubind: wgpu::BindGroup,
 
     pub view_layout: wgpu::BindGroupLayout,
@@ -208,7 +235,17 @@ pub struct StampGlobals {
     pub doc_size: [f32; 2],
     pub grain_scale: f32,
     pub grain: f32,
+    /// 0: round tip from hardness, 1: the tip texture.
+    pub tip: u32,
+    /// 0: built-in noise grain, 1: the paper texture.
+    pub paper: u32,
+    pub pad: [u32; 2],
 }
+
+/// Size of the brush tip texture (square, one byte per pixel).
+pub const TIP_SIZE: u32 = 128;
+/// Size of the paper texture tile.
+pub const PAPER_SIZE: u32 = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -220,6 +257,9 @@ pub struct CompUniform {
     pub flags: u32,
     pub offset: [i32; 2],
     pub origin: [i32; 2],
+    /// Document position of the clipping base's texture (a layer kept small).
+    pub clip_off: [i32; 2],
+    pub pad: [i32; 2],
 }
 
 pub mod cflag {
@@ -232,6 +272,10 @@ pub mod cflag {
     pub const MASK_FULL: u32 = 64;
     /// Multiply the layer by the clipping base's alpha (binding 4).
     pub const CLIP: u32 = 256;
+    /// Multiply the layer by its layer mask (binding 5).
+    pub const LMASK: u32 = 512;
+    /// The live stroke paints on the layer mask, not on the pixels.
+    pub const STROKE_MASK: u32 = 1024;
 }
 
 #[repr(C)]
@@ -263,7 +307,20 @@ pub struct XformUniform {
     pub center: [f32; 2],
     pub size: [f32; 2],
     pub has_base: u32,
-    pub pad: [u32; 3],
+    /// 0 free, 1 perspective, 2 warp.
+    pub mode: u32,
+    pub pad: [u32; 2],
+    /// Inverse homography rows (document point to the unit square).
+    pub hinv: [[f32; 4]; 3],
+    /// Warp control points, two per entry, row by row.
+    pub mesh: [[f32; 4]; 8],
+}
+
+impl XformUniform {
+    /// Scale and rotate only (image size, free transform).
+    pub fn affine(inv: [f32; 4], center: [f32; 2], size: [f32; 2], has_base: bool) -> Self {
+        Self { inv, center, size, has_base: has_base as u32, mode: 0, pad: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
+    }
 }
 
 #[repr(C)]
@@ -403,7 +460,27 @@ impl Gpu {
         });
         let stamp_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stamp"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
+                tex_entry(1, true),
+                tex_entry(2, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let tip_tex = Tex::mask(&device, "brush tip", TIP_SIZE, TIP_SIZE);
+        let paper_tex = Tex::mask(&device, "paper texture", PAPER_SIZE, PAPER_SIZE);
+        let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("repeat"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
         });
         let stamp_globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stamp globals"),
@@ -414,7 +491,12 @@ impl Gpu {
         let stamp_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("stamp"),
             layout: &stamp_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: stamp_globals.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: stamp_globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tip_tex.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&paper_tex.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&repeat) },
+            ],
         });
         let stamp_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("stamp"),
@@ -473,7 +555,7 @@ impl Gpu {
         });
         let comp_tlayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite textures"),
-            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false)],
+            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false)],
         });
         let comp_pipeline = fullscreen_pipeline(
             &device,
@@ -481,6 +563,14 @@ impl Gpu {
             &comp_module,
             &[Some(&comp_ulayout), Some(&comp_tlayout)],
             LAYER_FORMAT,
+            None,
+        );
+        let comp_pipeline_r8 = fullscreen_pipeline(
+            &device,
+            "composite r8",
+            &comp_module,
+            &[Some(&comp_ulayout), Some(&comp_tlayout)],
+            SEL_FORMAT,
             None,
         );
         let comp_ubind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -589,8 +679,11 @@ impl Gpu {
             stamp_pipeline,
             stamp_globals,
             stamp_bind,
+            tip_tex,
+            paper_tex,
             comp_tlayout,
             comp_pipeline,
+            comp_pipeline_r8,
             comp_ubind,
             view_layout,
             view_pipeline,
@@ -645,7 +738,16 @@ impl Gpu {
 
     /// Reads a region of an RGBA8 texture back to the CPU (blocking, tightly packed rows).
     pub fn read_rgba(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
-        let row = w * 4;
+        self.read_bytes(tex, x, y, w, h, 4)
+    }
+
+    /// Same for a one byte per pixel texture (layer masks).
+    pub fn read_r8(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+        self.read_bytes(tex, x, y, w, h, 1)
+    }
+
+    fn read_bytes(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, bpp: u32) -> Vec<u8> {
+        let row = w * bpp;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),

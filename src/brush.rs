@@ -37,6 +37,25 @@ pub struct Brush {
     /// Smudge instead of paint: drags the layer's own pixels along the stroke.
     /// Opacity is then the strength of the pull.
     pub smudge: bool,
+    /// Tip shape: one of `TIPS`, or `TIP_IMAGE` for a picture tip (`tip_file`).
+    pub tip: u32,
+    /// Paper texture the grain uses: one of `TEXTURES`, or `TEX_IMAGE` (`texture_file`).
+    pub texture: u32,
+    /// File name inside the tips folder, for a picture tip.
+    pub tip_file: String,
+    pub texture_file: String,
+}
+
+/// Built-in tip shapes, drawn in the stamp shader.
+pub const TIPS: [&str; 5] = ["Round", "Square", "Bristles", "Splatter", "Rake"];
+pub const TIP_IMAGE: u32 = 100;
+/// Built-in paper textures for the grain.
+pub const TEXTURES: [&str; 4] = ["Noise", "Canvas", "Paper fibres", "Sponge"];
+pub const TEX_IMAGE: u32 = 100;
+
+/// Folder for picture tips and textures made from a selection.
+pub fn tips_dir() -> std::path::PathBuf {
+    crate::settings::dir("APPDATA").join("tips")
 }
 
 impl Brush {
@@ -60,8 +79,108 @@ impl Brush {
             angle_jitter: 0.0,
             smoothing: 0.3,
             smudge: false,
+            tip: 0,
+            texture: 0,
+            tip_file: String::new(),
+            texture_file: String::new(),
         }
     }
+
+    /// One line of text for the presets file: name, then every setting.
+    pub fn to_line(&self) -> String {
+        let name: String = self.name.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let f = [
+            self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
+            self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
+            self.angle_jitter, self.smoothing,
+        ];
+        let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
+        let mode = match self.angle_mode {
+            AngleMode::Fixed => 0,
+            AngleMode::Direction => 1,
+            AngleMode::Tilt => 2,
+        };
+        format!("{name}\t{}\t{mode}\t{}\t{}\t{}\t{}\t{}", nums.join(","), self.smudge as u8, self.tip, self.texture, self.tip_file, self.texture_file)
+    }
+
+    /// Reads a line written by `to_line`; None for a broken line.
+    pub fn from_line(line: &str) -> Option<Brush> {
+        let p: Vec<&str> = line.split('\t').collect();
+        if p.len() < 4 {
+            return None;
+        }
+        let f: Vec<f32> = p[1].split(',').filter_map(|s| s.parse().ok()).filter(|v: &f32| v.is_finite()).collect();
+        if f.len() < 15 {
+            return None;
+        }
+        let num = |k: usize| p.get(k).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let txt = |k: usize| p.get(k).map(|s| s.to_string()).unwrap_or_default();
+        Some(Brush {
+            name: p[0].to_string(),
+            size: f[0].clamp(1.0, 2000.0),
+            opacity: f[1].clamp(0.0, 1.0),
+            flow: f[2].clamp(0.0, 1.0),
+            hardness: f[3].clamp(0.0, 1.0),
+            spacing: f[4].clamp(0.01, 2.0),
+            roundness: f[5].clamp(0.05, 1.0),
+            angle: f[6],
+            size_pressure: f[7].clamp(0.0, 1.0),
+            flow_pressure: f[8].clamp(0.0, 1.0),
+            grain: f[9].clamp(0.0, 1.0),
+            grain_scale: f[10].clamp(0.5, 20.0),
+            scatter: f[11].clamp(0.0, 10.0),
+            size_jitter: f[12].clamp(0.0, 1.0),
+            angle_jitter: f[13].clamp(0.0, 1.0),
+            smoothing: f[14].clamp(0.0, 1.0),
+            angle_mode: match num(2) {
+                1 => AngleMode::Direction,
+                2 => AngleMode::Tilt,
+                _ => AngleMode::Fixed,
+            },
+            smudge: num(3) == 1,
+            tip: num(4),
+            texture: num(5),
+            tip_file: txt(6),
+            texture_file: txt(7),
+        })
+    }
+}
+
+/// Saved preset lists: `brushes` then `erasers`, None when there is no file yet.
+pub fn load_presets() -> Option<(Vec<Brush>, Vec<Brush>)> {
+    let text = std::fs::read_to_string(presets_path()).ok()?;
+    let (mut b, mut e) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("B\t") {
+            b.extend(Brush::from_line(rest));
+        } else if let Some(rest) = line.strip_prefix("E\t") {
+            e.extend(Brush::from_line(rest));
+        }
+    }
+    (!b.is_empty() && !e.is_empty()).then_some((b, e))
+}
+
+pub fn save_presets(brushes: &[Brush], erasers: &[Brush]) -> Result<(), String> {
+    let mut text = String::new();
+    for b in brushes {
+        text.push_str("B\t");
+        text.push_str(&b.to_line());
+        text.push('\n');
+    }
+    for b in erasers {
+        text.push_str("E\t");
+        text.push_str(&b.to_line());
+        text.push('\n');
+    }
+    let p = presets_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::write(p, text).map_err(|e| e.to_string())
+}
+
+fn presets_path() -> std::path::PathBuf {
+    crate::settings::dir("APPDATA").join("brushes.txt")
 }
 
 pub fn presets() -> Vec<Brush> {
@@ -324,5 +443,26 @@ impl StrokeEngine {
                 out.push(StampInstance { pos: [2.0 * ax - x, 2.0 * ay - y], angle: angle + std::f32::consts::PI, ..base });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_survive_the_file_format() {
+        for b in presets().into_iter().chain(eraser_presets()) {
+            let back = Brush::from_line(&b.to_line()).expect("line reads back");
+            assert_eq!(back.to_line(), b.to_line(), "{}", b.name);
+        }
+        let mut b = presets()[0].clone();
+        b.tip = TIP_IMAGE;
+        b.tip_file = "tip-1.png".into();
+        b.texture = 2;
+        b.name = "With\ttab".into();
+        let back = Brush::from_line(&b.to_line()).unwrap();
+        assert_eq!((back.tip, back.tip_file.as_str(), back.texture, back.name.as_str()), (TIP_IMAGE, "tip-1.png", 2, "Withtab"));
+        assert!(Brush::from_line("broken").is_none());
     }
 }

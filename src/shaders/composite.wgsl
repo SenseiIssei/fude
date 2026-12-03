@@ -10,6 +10,9 @@ struct U {
     offset: vec2<i32>,
     // Document position of the render target's top left corner (small commit targets).
     origin: vec2<i32>,
+    // Document position of the clipping base's texture.
+    clip_off: vec2<i32>,
+    pad: vec2<i32>,
 };
 
 const HAS_BELOW: u32 = 1u;
@@ -21,6 +24,8 @@ const OUT_LAYER: u32 = 32u;
 const MASK_FULL: u32 = 64u;
 const HIDDEN: u32 = 128u;
 const CLIP: u32 = 256u;
+const LMASK: u32 = 512u;
+const STROKE_MASK: u32 = 1024u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -28,6 +33,7 @@ const CLIP: u32 = 256u;
 @group(1) @binding(2) var mask_tex: texture_2d<f32>;
 @group(1) @binding(3) var sel_tex: texture_2d<f32>;
 @group(1) @binding(4) var clip_tex: texture_2d<f32>;
+@group(1) @binding(5) var lmask_tex: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -92,10 +98,33 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(layer_tex));
     let lp = p - u.offset;
     var l = vec4(0.0);
-    if (all(lp >= vec2(0)) && all(lp < dims)) {
+    let inside = all(lp >= vec2(0)) && all(lp < dims);
+    if (inside) {
         l = textureLoad(layer_tex, lp, 0);
     }
-    if ((u.flags & STROKE) != 0u) {
+    var mv = 1.0;
+    if ((u.flags & LMASK) != 0u) {
+        mv = 0.0;
+        if (inside) {
+            mv = textureLoad(lmask_tex, lp, 0).r;
+        }
+    }
+    if ((u.flags & STROKE_MASK) != 0u) {
+        // Painting on the layer mask: the stroke changes the mask value, grey from the colour.
+        var m = textureLoad(mask_tex, p, 0).r;
+        if ((u.flags & MASK_FULL) != 0u) {
+            m = 1.0;
+        }
+        if ((u.flags & HAS_SEL) != 0u) {
+            m = m * textureLoad(sel_tex, p, 0).r;
+        }
+        let a = clamp(m, 0.0, 1.0) * u.stroke_opacity;
+        if ((u.flags & ERASE) != 0u) {
+            mv = mv * (1.0 - a);
+        } else {
+            mv = u.color.r * a + mv * (1.0 - a);
+        }
+    } else if ((u.flags & STROKE) != 0u) {
         var m = 1.0;
         if ((u.flags & MASK_FULL) == 0u) {
             m = textureLoad(mask_tex, p, 0).r;
@@ -113,10 +142,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     if ((u.flags & OUT_LAYER) != 0u) {
+        if ((u.flags & STROKE_MASK) != 0u) {
+            return vec4(mv, 0.0, 0.0, 1.0);
+        }
         return l;
     }
+    l = l * mv;
     if ((u.flags & CLIP) != 0u) {
-        l = l * textureLoad(clip_tex, p, 0).a;
+        let cp = p - u.clip_off;
+        var ca = 0.0;
+        if (all(cp >= vec2(0)) && all(cp < vec2<i32>(textureDimensions(clip_tex)))) {
+            ca = textureLoad(clip_tex, cp, 0).a;
+        }
+        l = l * ca;
     }
     let as_ = l.a * u.layer_opacity;
     if (as_ <= 0.0) {

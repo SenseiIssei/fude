@@ -13,7 +13,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::Window;
 
 use crate::brush::{self, Brush, PressureCurve, Sample, StrokeEngine};
-use crate::canvas::{Canvas, Filter, StrokeStyle};
+use crate::canvas::{Canvas, Filter, StrokeStyle, XMode};
 use crate::gpu::{self, Gpu, StampInstance, Tex, ViewUniform};
 use crate::io;
 use crate::pen::{self, PenEvent, PenPhase};
@@ -36,9 +36,10 @@ pub enum Tool {
     Hand,
     Zoom,
     Rotate,
+    Text,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 13] = [
+pub const TOOLS: [(Tool, &str, &str); 14] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Fill, "Fill", "G"),
@@ -50,6 +51,7 @@ pub const TOOLS: [(Tool, &str, &str); 13] = [
     (Tool::EllipseSel, "Ellipse select", "Shift+M"),
     (Tool::Lasso, "Lasso", "L"),
     (Tool::Wand, "Magic wand", "W  (select by colour)"),
+    (Tool::Text, "Text", "T  (click to place, Enter for a new line)"),
     (Tool::Hand, "Hand", "H  (or hold Space)"),
     (Tool::Zoom, "Zoom", "Z  (drag left/right)"),
 ];
@@ -90,12 +92,16 @@ enum Drag {
     Pick,
     Move { start: [f32; 2], id: u64 },
     /// Free transform handle drag; the box as it was when the drag began.
-    Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32 },
+    Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32, pts0: [[f32; 2]; 16] },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
     Gradient { a: [f32; 2] },
     /// Line or shape tool: drawn from `a` to `b`.
     Draw { a: [f32; 2], b: [f32; 2] },
+    /// A guide being placed or moved (index into `guides`).
+    Guide { k: usize },
+    /// A perspective vanishing point being moved.
+    Vp { k: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,6 +120,8 @@ pub enum Grab {
     Corner(usize),
     /// Top, right, bottom, left.
     Edge(usize),
+    /// A perspective corner or warp point.
+    Point(usize),
 }
 
 impl Grab {
@@ -190,6 +198,15 @@ static IDENTITY_TABLE: [f32; 256] = {
     }
     t
 };
+/// Width of the rulers in points.
+pub const RULER: f32 = 18.0;
+/// Thumbnail key bit for a layer's mask (layer ids never come near it).
+pub const MASK_THUMB: u64 = 1 << 62;
+/// Thumbnail key of the navigator's picture of the whole document.
+pub const NAV_THUMB: u64 = u64::MAX;
+/// Size of the navigator picture.
+pub const NAV_SIZE: [u32; 2] = [240, 170];
+const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hides, white shows)";
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -199,6 +216,28 @@ pub enum FilterKind {
     Blur,
     Posterize,
     Sharpen,
+    MotionBlur,
+    Noise,
+    Unsharp,
+    Pixelate,
+    GradientMap,
+}
+
+/// Gradient map presets: name and colour stops (position, colour).
+pub const GRADIENT_MAPS: [(&str, &[(f32, [f32; 3])]); 6] = [
+    ("Foreground to background", &[]),
+    ("Sepia", &[(0.0, [0.12, 0.07, 0.04]), (0.55, [0.62, 0.45, 0.3]), (1.0, [1.0, 0.95, 0.85])]),
+    ("Sunset", &[(0.0, [0.1, 0.03, 0.2]), (0.4, [0.75, 0.2, 0.35]), (0.75, [0.98, 0.6, 0.3]), (1.0, [1.0, 0.95, 0.7])]),
+    ("Night", &[(0.0, [0.02, 0.03, 0.08]), (0.5, [0.15, 0.3, 0.55]), (1.0, [0.85, 0.95, 1.0])]),
+    ("Forest", &[(0.0, [0.03, 0.08, 0.05]), (0.5, [0.3, 0.5, 0.25]), (1.0, [0.95, 0.97, 0.8])]),
+    ("Black and white", &[(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])]),
+];
+
+/// A saved palette: a name and its colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    pub name: String,
+    pub colors: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -226,6 +265,10 @@ pub enum Dialog {
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
     /// being dragged.
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
+    /// Preferences window and its open tab.
+    Preferences { tab: usize },
+    /// Text being typed at a document point, shown live on its own new layer.
+    Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,6 +339,26 @@ pub enum Action {
     Quit,
     RestoreRecovery,
     DiscardRecovery,
+    Preferences,
+    /// Layer masks: add (from the selection when there is one), delete, apply to the
+    /// pixels, invert, and paint on the mask (true) or the pixels (false).
+    AddMask,
+    DeleteMask,
+    ApplyMask,
+    InvertMask,
+    EditMask(bool),
+    ToggleGrid,
+    ToggleGuides,
+    ToggleRulers,
+    ToggleNavigator,
+    ClearGuides,
+    /// Perspective guide: 0 off, 1 one vanishing point, 2 two, 3 three.
+    Perspective(u8),
+    /// The selected part of the picture becomes the brush tip / the paper texture.
+    DefineTip,
+    DefineTexture,
+    SavePalette,
+    ImportPalette,
 }
 
 pub struct Thumb {
@@ -390,13 +453,53 @@ pub struct App {
     last_copy: Option<crate::canvas::IRect>,
     /// The self test copies here instead of the system clipboard.
     pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
+    /// Shortcuts, and the command waiting for a new key in the preferences.
+    pub keymap: crate::keys::Keymap,
+    pub key_capture: Option<usize>,
+    pub palettes: Vec<Palette>,
+    /// Palette shown under the colour picker: None for the recent colours.
+    pub palette_sel: Option<usize>,
+    /// Grid, guides, rulers and navigator.
+    pub show_grid: bool,
+    pub grid_size: f32,
+    pub grid_sub: u32,
+    pub show_guides: bool,
+    /// Guides: vertical (x) or horizontal (y) and their document position.
+    pub guides: Vec<(bool, f32)>,
+    pub snap: bool,
+    pub show_rulers: bool,
+    pub show_navigator: bool,
+    /// Perspective guide: how many vanishing points (0 off), where they are, and whether
+    /// strokes snap to it.
+    pub persp: u8,
+    pub vps: [[f32; 2]; 3],
+    pub persp_snap: bool,
+    /// Perspective stroke: where it started and, once the direction is clear, the line
+    /// it follows.
+    persp_start: Option<[f32; 2]>,
+    persp_dir: Option<[f32; 2]>,
+    /// Preferences.
+    pub autosave_min: f32,
+    pub undo_mb: u32,
+    pub ui_scale: f32,
+    /// Text tool: font (index into `text::fonts()`), size in px, bold-ish outline.
+    pub text_font: usize,
+    pub text_size: f32,
+    pub text_align: u8,
+    /// Which tip and paper texture sit in video memory now, and whether they are used.
+    /// Read the pen through Wintab (full pressure range) instead of Windows Ink.
+    pub wintab: bool,
+    tip_loaded: Option<(u32, String)>,
+    tip_on: bool,
+    paper_loaded: Option<(u32, String)>,
+    paper_on: bool,
 
     engine: StrokeEngine,
     stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
     drag: Drag,
     drag_src: Option<Src>,
-    last_end: Option<Sample>,
+    pub(crate) last_end: Option<Sample>,
     mouse: [f32; 2],
     mods: winit::keyboard::ModifiersState,
     space: bool,
@@ -405,6 +508,8 @@ pub struct App {
     save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
+    /// Last input or command; idle layers are shrunk only a while after it.
+    last_busy: Instant,
     title: String,
     needs_fit: bool,
 }
@@ -424,6 +529,72 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
         4 => [t, p, v],
         _ => [v, p, q],
     }
+}
+
+fn palettes_path() -> PathBuf {
+    settings::dir("APPDATA").join("palettes.txt")
+}
+
+pub fn hex(c: [f32; 3]) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("{:02X}{:02X}{:02X}", b(c[0]), b(c[1]), b(c[2]))
+}
+
+pub fn parse_hex(s: &str) -> Option<[f32; 3]> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some([((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0])
+}
+
+/// Palettes file: one palette per line, name and colours as hex.
+pub fn load_palettes() -> Vec<Palette> {
+    let Ok(text) = std::fs::read_to_string(palettes_path()) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let (name, cols) = l.split_once('\t')?;
+            let colors: Vec<[f32; 3]> = cols.split(',').filter_map(parse_hex).collect();
+            Some(Palette { name: name.to_string(), colors })
+        })
+        .collect()
+}
+
+pub fn save_palettes(p: &[Palette]) {
+    let text: String = p
+        .iter()
+        .map(|p| {
+            let name: String = p.name.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+            format!("{name}\t{}\n", p.colors.iter().map(|&c| hex(c)).collect::<Vec<_>>().join(","))
+        })
+        .collect();
+    let path = palettes_path();
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(path, text);
+}
+
+/// Reads a GIMP / Krita / Inkscape `.gpl` palette.
+pub fn parse_gpl(text: &str, fallback: &str) -> Option<Palette> {
+    let mut name = fallback.to_string();
+    let mut colors = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(n) = l.strip_prefix("Name:") {
+            name = n.trim().to_string();
+            continue;
+        }
+        if l.is_empty() || l.starts_with('#') || l.starts_with("GIMP") || l.starts_with("Columns:") {
+            continue;
+        }
+        let nums: Vec<u8> = l.split_whitespace().take(3).filter_map(|s| s.parse().ok()).collect();
+        if nums.len() == 3 {
+            colors.push([nums[0] as f32 / 255.0, nums[1] as f32 / 255.0, nums[2] as f32 / 255.0]);
+        }
+    }
+    (!colors.is_empty()).then_some(Palette { name, colors })
 }
 
 pub fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
@@ -462,8 +633,13 @@ impl App {
             .filter(|s| !s.trim().is_empty())
             .map(|s| PathBuf::from(s.trim()))
             .collect();
-        let brushes = brush::presets();
-        let erasers = brush::eraser_presets();
+        let (brushes, erasers) = brush::load_presets().unwrap_or_else(|| (brush::presets(), brush::eraser_presets()));
+        let keymap = crate::keys::Keymap::new(&settings);
+        let palettes = load_palettes();
+        let ui_scale = settings.f32("ui_scale", 1.0).clamp(0.75, 2.0);
+        if (ui_scale - 1.0).abs() > 0.01 {
+            ctx.set_zoom_factor(ui_scale);
+        }
         let brush_idx = settings.usize("brush", 1).min(brushes.len() - 1);
         let eraser_idx = settings.usize("eraser", 0).min(erasers.len() - 1);
         let mut brush = brushes[brush_idx].clone();
@@ -539,7 +715,6 @@ impl App {
             exit: false,
             pending_open: None,
             saved_revision: 0,
-            settings,
             ui: Default::default(),
             goal: None,
             last_tick: Instant::now(),
@@ -561,6 +736,38 @@ impl App {
             wand_tolerance: 24,
             wand_contiguous: true,
             wand_merged: false,
+            key_capture: None,
+            palette_sel: settings.text("palette").parse().ok().filter(|&i: &usize| i < palettes.len()),
+            palettes,
+            show_grid: false,
+            grid_size: settings.f32("grid_size", 64.0).clamp(4.0, 2000.0),
+            grid_sub: settings.usize("grid_sub", 4).clamp(1, 16) as u32,
+            show_guides: true,
+            guides: Vec::new(),
+            snap: settings.usize("snap", 1) == 1,
+            show_rulers: settings.usize("rulers", 0) == 1,
+            show_navigator: settings.usize("navigator", 0) == 1,
+            persp: 0,
+            vps: [[0.0; 2]; 3],
+            persp_snap: true,
+            persp_start: None,
+            persp_dir: None,
+            autosave_min: settings.f32("autosave_min", 2.0).clamp(0.5, 60.0),
+            undo_mb: settings.usize("undo_mb", 320).clamp(64, 4096) as u32,
+            ui_scale,
+            text_font: settings.usize("text_font", 0),
+            text_size: settings.f32("text_size", 48.0).clamp(4.0, 1000.0),
+            text_align: 0,
+            wintab: {
+                let on = settings.usize("wintab", 1) == 1;
+                pen::set_wintab(on);
+                on
+            },
+            tip_loaded: None,
+            tip_on: false,
+            paper_loaded: None,
+            paper_on: false,
+            keymap,
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
             pen_buf: Vec::with_capacity(256),
@@ -575,8 +782,10 @@ impl App {
             save_rx,
             saving: false,
             last_autosave: Instant::now(),
+            last_busy: Instant::now(),
             title: String::new(),
             needs_fit: true,
+            settings,
             gpu,
         }
     }
@@ -645,7 +854,7 @@ impl App {
         self.view = View { zoom: z.max(0.01), rot: 0.0, flip: false, pan: [r.center().x * ppp, r.center().y * ppp] };
     }
 
-    fn area_center(&self) -> [f32; 2] {
+    pub(crate) fn area_center(&self) -> [f32; 2] {
         let r = self.canvas_rect.get();
         let ppp = self.ppp();
         [r.center().x * ppp, r.center().y * ppp]
@@ -833,6 +1042,13 @@ impl App {
             let s = self.view.doc_to_screen(d, doc);
             (s[0] - at[0]).hypot(s[1] - at[1]) <= reach
         };
+        if x.mode != XMode::Free {
+            // Perspective and warp: points can be dragged, anywhere else moves it all.
+            return match x.points().iter().position(|q| near(*q)) {
+                Some(k) => Grab::Point(k),
+                None => Grab::Move,
+            };
+        }
         let [w, h] = x.size();
         for k in 0..4 {
             let [gx, gy] = Grab::Corner(k).signs();
@@ -883,6 +1099,136 @@ impl App {
         }
     }
 
+    /// Pulls a document point onto a guide or grid line when it is within a few screen
+    /// pixels of it (and snapping is on).
+    pub(crate) fn snap_point(&self, d: [f32; 2]) -> [f32; 2] {
+        if !self.snap {
+            return d;
+        }
+        let tol = 8.0 * self.ppp() / self.view.zoom.max(1e-6);
+        let mut out = d;
+        // Guides first (they were put there on purpose), then the grid, then the edges;
+        // an axis that found something keeps it.
+        let mut done = [false; 2];
+        let mut pass = |cands: &mut dyn Iterator<Item = (usize, f32)>, done: &mut [bool; 2]| {
+            let mut best = [(tol, None); 2];
+            for (axis, v) in cands {
+                let e = (d[axis] - v).abs();
+                if !done[axis] && e <= best[axis].0 {
+                    best[axis] = (e, Some(v));
+                }
+            }
+            for axis in 0..2 {
+                if let Some(v) = best[axis].1 {
+                    out[axis] = v;
+                    done[axis] = true;
+                }
+            }
+        };
+        if self.show_guides {
+            pass(&mut self.guides.iter().map(|&(vertical, at)| (if vertical { 0 } else { 1 }, at)), &mut done);
+        }
+        if self.show_grid {
+            let step = (self.grid_size / self.grid_sub.max(1) as f32).max(1.0);
+            pass(&mut (0..2).map(|axis| (axis, (d[axis] / step).round() * step)), &mut done);
+        }
+        let doc = self.doc_size();
+        pass(&mut [(0, 0.0), (0, doc[0]), (1, 0.0), (1, doc[1])].into_iter(), &mut done);
+        out
+    }
+
+    fn vp_hit(&self, at: [f32; 2]) -> Option<usize> {
+        if self.persp == 0 {
+            return None;
+        }
+        let doc = self.doc_size();
+        let reach = 9.0 * self.ppp();
+        (0..self.persp as usize).find(|&k| {
+            let s = self.view.doc_to_screen(self.vps[k], doc);
+            (s[0] - at[0]).hypot(s[1] - at[1]) <= reach
+        })
+    }
+
+    fn guide_hit(&self, at: [f32; 2]) -> Option<usize> {
+        if !self.show_guides {
+            return None;
+        }
+        let doc = self.doc_size();
+        let d = self.view.screen_to_doc(at, doc);
+        let tol = 5.0 * self.ppp() / self.view.zoom.max(1e-6);
+        self.guides.iter().position(|&(vertical, v)| (if vertical { d[0] } else { d[1] } - v).abs() <= tol)
+    }
+
+    /// The perspective line a stroke from `o` heading along `dir` should follow: toward one
+    /// of the vanishing points, or level and upright where the guide has no point for them.
+    fn persp_direction(&self, o: [f32; 2], dir: [f32; 2]) -> [f32; 2] {
+        let mut cands: Vec<[f32; 2]> = Vec::with_capacity(5);
+        for vp in &self.vps[..self.persp as usize] {
+            let v = [vp[0] - o[0], vp[1] - o[1]];
+            let l = v[0].hypot(v[1]);
+            if l > 1e-3 {
+                cands.push([v[0] / l, v[1] / l]);
+            }
+        }
+        if self.persp < 3 {
+            cands.push([0.0, 1.0]);
+        }
+        if self.persp < 2 {
+            cands.push([1.0, 0.0]);
+        }
+        cands.into_iter().max_by(|a, b| {
+            let da = (a[0] * dir[0] + a[1] * dir[1]).abs();
+            let db = (b[0] * dir[0] + b[1] * dir[1]).abs();
+            da.total_cmp(&db)
+        }).unwrap_or(dir)
+    }
+
+    /// Writes the brush and eraser presets to disk (not in the self test).
+    pub(crate) fn store_presets(&mut self) {
+        if !self.persist {
+            return;
+        }
+        if let Err(e) = brush::save_presets(&self.brushes, &self.erasers) {
+            self.say(format!("Could not save the presets: {e}"));
+        }
+    }
+
+    /// The stroke settings for a brush. Loads its tip and paper texture into video memory
+    /// when they differ from the ones there (only when the brush changes).
+    pub(crate) fn brush_style(&mut self, b: &Brush, erase: bool) -> StrokeStyle {
+        let tk = (b.tip, b.tip_file.clone());
+        if self.tip_loaded.as_ref() != Some(&tk) {
+            self.tip_on = match crate::tips::tip_pixels(b.tip, &b.tip_file) {
+                Some(px) => {
+                    self.gpu.write_rgba(&self.gpu.tip_tex.texture, 0, 0, gpu::TIP_SIZE, gpu::TIP_SIZE, &px, 1);
+                    true
+                }
+                None => false,
+            };
+            self.tip_loaded = Some(tk);
+        }
+        let pk = (b.texture, b.texture_file.clone());
+        if self.paper_loaded.as_ref() != Some(&pk) {
+            self.paper_on = match crate::tips::paper_pixels(b.texture, &b.texture_file) {
+                Some(px) => {
+                    self.gpu.write_rgba(&self.gpu.paper_tex.texture, 0, 0, gpu::PAPER_SIZE, gpu::PAPER_SIZE, &px, 1);
+                    true
+                }
+                None => false,
+            };
+            self.paper_loaded = Some(pk);
+        }
+        StrokeStyle {
+            color: self.color,
+            opacity: b.opacity,
+            erase,
+            grain: b.grain,
+            grain_scale: b.grain_scale,
+            tip: self.tip_on,
+            paper: self.paper_on,
+        }
+    }
+
     /// Strokes the shape with the current brush as a live, not yet committed stroke.
     fn preview_shape(&mut self, a: [f32; 2], b: [f32; 2]) {
         self.canvas.cancel_stroke();
@@ -890,7 +1236,7 @@ impl App {
             return;
         }
         let brush = Brush { smoothing: 0.0, ..self.brush.clone() };
-        let style = StrokeStyle { color: self.color, opacity: brush.opacity, erase: false, grain: brush.grain, grain_scale: brush.grain_scale };
+        let style = self.brush_style(&brush, false);
         if !self.canvas.begin_stroke(&self.gpu, style) {
             return;
         }
@@ -976,6 +1322,7 @@ impl App {
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
+        self.last_busy = Instant::now();
         let filter_preview = self.canvas.preview.is_some() && self.canvas.xform.is_none();
         if !matches!(self.drag, Drag::None) || filter_preview || !matches!(self.dialog, Dialog::None) || self.home {
             return;
@@ -1005,11 +1352,48 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if plain && self.canvas.xform.is_none() {
+            // Rulers: a press there pulls out a new guide.
+            if self.show_rulers {
+                let r = self.canvas_rect.get();
+                let (x, y) = (p.pos[0] / ppp, p.pos[1] / ppp);
+                let (in_top, in_left) = (y < r.min.y + RULER, x < r.min.x + RULER);
+                if in_top || in_left {
+                    if in_top != in_left {
+                        self.guides.push((in_left, if in_left { d[0].round() } else { d[1].round() }));
+                        self.show_guides = true;
+                        self.drag = Drag::Guide { k: self.guides.len() - 1 };
+                    } else {
+                        self.drag_src = None;
+                    }
+                    self.window.request_redraw();
+                    return;
+                }
+            }
+            if let Some(k) = self.vp_hit(p.pos) {
+                self.drag = Drag::Vp { k };
+                self.window.request_redraw();
+                return;
+            }
+            if tool == Tool::Move {
+                if let Some(k) = self.guide_hit(p.pos) {
+                    self.drag = Drag::Guide { k };
+                    self.window.request_redraw();
+                    return;
+                }
+            }
+        }
+        // Snap the starting point of selections and shapes.
+        let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Gradient) { self.snap_point(d) } else { d };
         // While transforming, every editing tool works the box; view tools stay view tools.
         if let Some(x) = &self.canvas.xform {
             if !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
                 let grab = self.xform_hit(p.pos);
-                self.drag = Drag::Xform { grab, start: d, center0: x.center, sx0: x.sx, sy0: x.sy, rot0: x.rot };
+                let mut pts0 = [[0.0; 2]; 16];
+                for (k, q) in x.points().iter().enumerate() {
+                    pts0[k] = *q;
+                }
+                self.drag = Drag::Xform { grab, start: d, center0: x.center, sx0: x.sx, sy0: x.sy, rot0: x.rot, pts0 };
                 self.window.request_redraw();
                 return;
             }
@@ -1021,15 +1405,26 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
+            self.say(MASK_NO_TOOL);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         match tool {
             t @ (Tool::Brush | Tool::Eraser) => {
                 let erase = t == Tool::Eraser;
                 let b = if erase { self.eraser.clone() } else { self.brush.clone() };
                 let smudge = !erase && b.smudge;
+                if smudge && self.canvas.painting_mask() {
+                    self.say(MASK_NO_TOOL);
+                    self.drag_src = None;
+                    return;
+                }
                 let ok = if smudge {
                     self.canvas.begin_smudge(&self.gpu, b.opacity)
                 } else {
-                    let style = StrokeStyle { color: self.color, opacity: b.opacity, erase, grain: b.grain, grain_scale: b.grain_scale };
+                    let style = self.brush_style(&b, erase);
                     self.canvas.begin_stroke(&self.gpu, style)
                 };
                 if !ok {
@@ -1052,7 +1447,19 @@ impl App {
                 }
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
+                self.persp_dir = None;
+                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
+            }
+            Tool::Text => {
+                self.drag_src = None;
+                if self.canvas.active_is_group() || self.canvas.layers.is_empty() {
+                    self.say(GROUP_NO_PIXELS);
+                    return;
+                }
+                if !matches!(self.dialog, Dialog::Text { .. }) {
+                    self.dialog = Dialog::Text { at: d, text: String::new(), layer: None };
+                }
             }
             Tool::Fill => {
                 self.drag_src = None;
@@ -1115,24 +1522,56 @@ impl App {
 
     pub(crate) fn pointer_move(&mut self, p: Pointer) {
         let doc = self.doc_size();
+        // Snapped position for the drags that use it (selections, shapes, guides).
+        let snapped = if matches!(self.drag, Drag::Shape { .. } | Drag::Draw { .. }) { self.snap_point(self.view.screen_to_doc(p.pos, doc)) } else { [0.0; 2] };
         match &mut self.drag {
             Drag::None => {}
             Drag::Stroke { erase } => {
                 let erase = *erase;
-                let s = self.sample(&p);
+                let mut s = self.sample(&p);
+                if let Some(o) = self.persp_start {
+                    // Perspective: once the pen has moved a little, the stroke keeps to the
+                    // guide line closest to its direction.
+                    if self.persp_dir.is_none() {
+                        let v = [s.x - o[0], s.y - o[1]];
+                        let len = v[0].hypot(v[1]);
+                        // Wait for 24 screen pixels so a shaky start does not pick the wrong line.
+                        if len * self.view.zoom < 24.0 * self.ppp() {
+                            self.window.request_redraw();
+                            return;
+                        }
+                        self.persp_dir = Some(self.persp_direction(o, [v[0] / len, v[1] / len]));
+                    }
+                    if let Some(dir) = self.persp_dir {
+                        let t = (s.x - o[0]) * dir[0] + (s.y - o[1]) * dir[1];
+                        s.x = o[0] + dir[0] * t;
+                        s.y = o[1] + dir[1] * t;
+                    }
+                }
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
                 self.engine.add(s, b, &mut self.stamps);
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
             }
-            Drag::Xform { grab, start, center0, sx0, sy0, rot0 } => {
-                let (grab, start, center0, sx0, sy0, rot0) = (*grab, *start, *center0, *sx0, *sy0, *rot0);
+            Drag::Xform { grab, start, center0, sx0, sy0, rot0, pts0 } => {
+                let (grab, start, center0, sx0, sy0, rot0, pts0) = (*grab, *start, *center0, *sx0, *sy0, *rot0, *pts0);
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let shift = self.mods.shift_key();
                 if let Some(x) = self.canvas.xform.as_mut() {
                     let [w, h] = x.size();
+                    let dv = [d[0] - start[0], d[1] - start[1]];
                     match grab {
+                        Grab::Move if x.mode != XMode::Free => {
+                            for (k, q) in x.points_mut().iter_mut().enumerate() {
+                                *q = [pts0[k][0] + dv[0], pts0[k][1] + dv[1]];
+                            }
+                        }
+                        Grab::Point(k) => {
+                            if let Some(q) = x.points_mut().get_mut(k) {
+                                *q = [pts0[k][0] + dv[0], pts0[k][1] + dv[1]];
+                            }
+                        }
                         Grab::Move => x.center = [center0[0] + d[0] - start[0], center0[1] + d[1] - start[1]],
                         Grab::Rotate => {
                             let a0 = (start[1] - center0[1]).atan2(start[0] - center0[0]);
@@ -1176,7 +1615,7 @@ impl App {
                         }
                     }
                     let label = match grab {
-                        Grab::Move => None,
+                        Grab::Move | Grab::Point(_) => None,
                         Grab::Rotate => Some(format!("{:.1}°", x.rot.to_degrees())),
                         _ => Some(format!("{:.0}% × {:.0}%", x.sx * 100.0, x.sy * 100.0)),
                     };
@@ -1228,7 +1667,7 @@ impl App {
                 self.canvas.mark_all_dirty();
             }
             Drag::Shape { a, b, .. } => {
-                let mut d = self.view.screen_to_doc(p.pos, doc);
+                let mut d = snapped;
                 if self.mods.shift_key() {
                     // Square / circle
                     let s = (d[0] - a[0]).abs().max((d[1] - a[1]).abs());
@@ -1238,7 +1677,7 @@ impl App {
             }
             Drag::Draw { a, .. } => {
                 let a = *a;
-                let nb = self.shape_end(a, self.view.screen_to_doc(p.pos, doc));
+                let nb = self.shape_end(a, snapped);
                 self.drag = Drag::Draw { a, b: nb };
                 if !self.shape_fill {
                     self.preview_shape(a, nb);
@@ -1259,6 +1698,17 @@ impl App {
                     self.canvas.set_gradient(&self.gpu, g);
                 }
             }
+            Drag::Guide { k } => {
+                let k = *k;
+                let d = self.view.screen_to_doc(p.pos, doc);
+                if let Some(g) = self.guides.get_mut(k) {
+                    g.1 = if g.0 { d[0].round() } else { d[1].round() };
+                }
+            }
+            Drag::Vp { k } => {
+                let k = *k;
+                self.vps[k] = self.view.screen_to_doc(p.pos, doc);
+            }
             Drag::Lasso { pts, .. } => {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let last = *pts.last().unwrap();
@@ -1271,10 +1721,22 @@ impl App {
         self.window.request_redraw();
     }
 
-    pub(crate) fn pointer_up(&mut self, _p: Pointer) {
+    pub(crate) fn pointer_up(&mut self, p: Pointer) {
+        self.last_busy = Instant::now();
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.drag_src = None;
+        self.persp_start = None;
         match drag {
+            Drag::Guide { k } => {
+                // Dropped back on a ruler or outside the canvas: the guide goes away.
+                let r = self.canvas_rect.get();
+                let ppp = self.ppp();
+                let (x, y) = (p.pos[0] / ppp, p.pos[1] / ppp);
+                let off = !r.contains(egui::pos2(x, y)) || (self.show_rulers && (x < r.min.x + RULER || y < r.min.y + RULER));
+                if off && k < self.guides.len() {
+                    self.guides.remove(k);
+                }
+            }
             Drag::Stroke { erase } => {
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
@@ -1304,7 +1766,7 @@ impl App {
                             for y in r.y0 as usize..r.y1 as usize {
                                 cov.extend(mask[y * w + r.x0 as usize..y * w + r.x1 as usize].iter().map(|&m| m as f32 / 255.0));
                             }
-                            let style = StrokeStyle { color: self.color, opacity: self.brush.opacity, erase: false, grain: 0.0, grain_scale: 1.0 };
+                            let style = StrokeStyle::plain(self.color, self.brush.opacity, false);
                             self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Shape");
                             self.remember_color();
                         }
@@ -1385,7 +1847,7 @@ impl App {
         let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_expand, sel);
         drop(pixels);
         if let Some((r, cov)) = res {
-            let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
+            let style = StrokeStyle::plain(self.color, 1.0, false);
             self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Fill");
             self.remember_color();
         }
@@ -1588,14 +2050,89 @@ impl App {
         }
     }
 
+    /// The key as the keymap names it, None for keys that cannot be bound.
+    fn key_name(key: &Key) -> Option<String> {
+        Some(match key {
+            Key::Character(c) => c.to_string(),
+            Key::Named(n) => match n {
+                NamedKey::Delete => "Delete".into(),
+                NamedKey::Backspace => "Backspace".into(),
+                NamedKey::Tab => "Tab".into(),
+                NamedKey::Insert => "Insert".into(),
+                NamedKey::Home => "Home".into(),
+                NamedKey::End => "End".into(),
+                NamedKey::PageUp => "PageUp".into(),
+                NamedKey::PageDown => "PageDown".into(),
+                NamedKey::F1 => "F1".into(),
+                NamedKey::F2 => "F2".into(),
+                NamedKey::F3 => "F3".into(),
+                NamedKey::F4 => "F4".into(),
+                NamedKey::F5 => "F5".into(),
+                NamedKey::F6 => "F6".into(),
+                NamedKey::F7 => "F7".into(),
+                NamedKey::F8 => "F8".into(),
+                NamedKey::F9 => "F9".into(),
+                NamedKey::F10 => "F10".into(),
+                NamedKey::F11 => "F11".into(),
+                NamedKey::F12 => "F12".into(),
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// Runs a keymap command.
+    pub fn run_command(&mut self, t: crate::keys::Target) {
+        use crate::keys::Target;
+        match t {
+            Target::Act(a) => self.actions.push(a),
+            Target::Tool(tool) => self.tool = tool,
+            Target::SwapColors => {
+                std::mem::swap(&mut self.color, &mut self.bg);
+                let c = self.color;
+                self.set_color(c);
+            }
+            Target::ResetColors => {
+                self.set_color([0.0, 0.0, 0.0]);
+                self.bg = [1.0, 1.0, 1.0];
+            }
+        }
+    }
+
     fn shortcut(&mut self, key: &Key, repeat: bool) {
         let ctrl = self.mods.control_key();
         let shift = self.mods.shift_key();
         let alt = self.mods.alt_key();
+        // Waiting for a key in the preferences: this press becomes the binding.
+        if let Some(i) = self.key_capture {
+            if let Key::Named(NamedKey::Escape) = key {
+                self.key_capture = None;
+            } else if let Some(k) = Self::key_name(key) {
+                let combo = crate::keys::combo(ctrl, shift, alt, &k);
+                if let Some(lost) = self.keymap.assign(i, combo.clone(), &mut self.settings) {
+                    self.say(format!("{combo} was taken from \"{lost}\""));
+                }
+                self.key_capture = None;
+                if self.persist {
+                    self.settings.save();
+                }
+            }
+            self.window.request_redraw();
+            return;
+        }
+        if let Some(k) = Self::key_name(key) {
+            let combo = crate::keys::combo(ctrl, shift, alt, &k);
+            if let Some(t) = self.keymap.find(&combo).map(|c| c.target.clone()) {
+                let is_tool = matches!(t, crate::keys::Target::Tool(_) | crate::keys::Target::SwapColors | crate::keys::Target::ResetColors);
+                if !(repeat && (is_tool || matches!(t, crate::keys::Target::Act(Action::ToggleUi | Action::FlipView)))) {
+                    self.run_command(t);
+                }
+                self.window.request_redraw();
+                return;
+            }
+        }
         let a = match key {
-            Key::Named(NamedKey::Tab) if !repeat => Some(Action::ToggleUi),
-            Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if alt => Some(Action::FillFg),
-            Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => Some(Action::ClearLayer),
+            Key::Named(NamedKey::Enter) if matches!(self.dialog, Dialog::Text { .. }) && !repeat => None,
             Key::Named(NamedKey::Enter) if self.canvas.xform.is_some() && !repeat => Some(Action::TransformApply),
             Key::Named(NamedKey::Escape) => {
                 if self.palette.is_some() {
@@ -1624,69 +2161,9 @@ impl App {
             Key::Character(c) => {
                 let c = c.to_ascii_lowercase();
                 match (ctrl, c.as_str()) {
-                    (true, "z") if shift => Some(Action::Redo),
-                    (true, "z") => Some(Action::Undo),
-                    (true, "y") => Some(Action::Redo),
-                    (true, "s") if shift => Some(Action::SaveAs),
-                    (true, "s") => Some(Action::Save),
-                    (true, "o") => Some(Action::Open),
-                    (true, "n") if shift => Some(Action::NewLayer),
-                    (true, "n") => Some(Action::New),
-                    (true, "e") if shift => Some(Action::ExportPng),
-                    (true, "e") => Some(Action::MergeDown),
-                    (true, "j") => Some(Action::DuplicateLayer),
-                    (true, "g") if alt => Some(Action::ToggleClip),
-                    (true, "g") if shift => Some(Action::Ungroup),
-                    (true, "g") => Some(Action::GroupLayer),
-                    (true, "c") if alt => Some(Action::CanvasSizeDialog),
-                    (true, "i") if alt => Some(Action::ImageSizeDialog),
-                    (true, "c") if shift => Some(Action::CopyMerged),
-                    (true, "c") => Some(Action::Copy),
-                    (true, "x") => Some(Action::Cut),
-                    (true, "v") => Some(Action::Paste),
-                    (true, "t") => Some(Action::Transform),
-                    (true, "a") => Some(Action::SelectAll),
-                    (true, "d") => Some(Action::Deselect),
-                    (true, "i") if shift => Some(Action::InvertSel),
-                    (true, "i") => Some(Action::Invert),
-                    (true, "u") => Some(Action::Filter(FilterKind::HueSat)),
-                    (true, "l") => Some(Action::LevelsDialog),
-                    (true, "m") => Some(Action::CurvesDialog),
-                    (true, "0") => Some(Action::Fit),
-                    (true, "1") => Some(Action::ActualSize),
-                    (true, "+") | (true, "=") => Some(Action::ZoomIn),
-                    (true, "-") => Some(Action::ZoomOut),
-                    (true, "w") => Some(Action::Close),
-                    (true, "[") => Some(Action::RotateBy(-15.0)),
-                    (true, "]") => Some(Action::RotateBy(15.0)),
                     (true, _) => None,
                     (false, k) => {
-                        if !repeat {
-                            match k {
-                                "b" => self.tool = Tool::Brush,
-                                "e" => self.tool = Tool::Eraser,
-                                "g" => self.tool = if shift { Tool::Gradient } else { Tool::Fill },
-                                "i" => self.tool = Tool::Picker,
-                                "v" => self.tool = Tool::Move,
-                                "m" => self.tool = if shift { Tool::EllipseSel } else { Tool::RectSel },
-                                "l" => self.tool = Tool::Lasso,
-                                "w" => self.tool = Tool::Wand,
-                                "u" => self.tool = Tool::Shape,
-                                "h" => self.tool = Tool::Hand,
-                                "z" => self.tool = Tool::Zoom,
-                                "x" => {
-                                    std::mem::swap(&mut self.color, &mut self.bg);
-                                    let c = self.color;
-                                    self.set_color(c);
-                                }
-                                "d" => {
-                                    self.set_color([0.0, 0.0, 0.0]);
-                                    self.bg = [1.0, 1.0, 1.0];
-                                }
-                                "f" => self.actions.push(Action::FlipView),
-                                _ => {}
-                            }
-                        }
+                        let _ = alt;
                         match k {
                             "[" if shift => {
                                 let b = self.current_brush_mut();
@@ -1734,6 +2211,7 @@ impl App {
     }
 
     fn run_action(&mut self, a: Action) {
+        self.last_busy = Instant::now();
         if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
             return;
         }
@@ -1741,7 +2219,7 @@ impl App {
         if self.home
             && !matches!(
                 a,
-                Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery
+                Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery | Action::Preferences
             )
         {
             return;
@@ -1767,7 +2245,13 @@ impl App {
                 | Action::ResetRotation
                 | Action::RotateBy(_)
                 | Action::FlipView
-                | Action::ToggleUi => {}
+                | Action::ToggleUi
+                | Action::ToggleGrid
+                | Action::ToggleGuides
+                | Action::ToggleRulers
+                | Action::ToggleNavigator
+                | Action::Perspective(_)
+                | Action::Preferences => {}
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
         }
@@ -1788,9 +2272,19 @@ impl App {
                     | Action::ToggleClip
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::AddMask
+                    | Action::ApplyMask
+                    | Action::InvertMask
             )
         {
             self.say(GROUP_NO_PIXELS);
+            return;
+        }
+        // Filters and colour changes work on pixels, not on a mask being painted.
+        if self.canvas.painting_mask()
+            && matches!(a, Action::Filter(_) | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg)
+        {
+            self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
         }
         match a {
@@ -1862,8 +2356,9 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "png", "jpg", "jpeg"])
+                    .add_filter("Images", &["fude", "psd", "png", "jpg", "jpeg"])
                     .add_filter("Fude", &["fude"])
+                    .add_filter("Photoshop", &["psd"])
                     .pick_file();
                 if let Some(p) = file {
                     self.open_path(p);
@@ -1987,7 +2482,7 @@ impl App {
             }
             Action::ClearLayer => self.canvas.clear_layer(&mut self.gpu),
             Action::FillFg => {
-                let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
+                let style = StrokeStyle::plain(self.color, 1.0, false);
                 self.canvas.apply_full(&mut self.gpu, style, "Fill");
             }
             Action::SelectAll => {
@@ -2010,6 +2505,15 @@ impl App {
                     FilterKind::Blur => (4.0, 0.0, 0.0),
                     FilterKind::Posterize => (6.0, 0.0, 0.0),
                     FilterKind::Sharpen => (0.5, 0.0, 0.0),
+                    // Angle in degrees, distance in px.
+                    FilterKind::MotionBlur => (0.0, 20.0, 0.0),
+                    // Amount in %, 1 = grey noise, seed.
+                    FilterKind::Noise => (15.0, 1.0, (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1) % 997) as f32 + 1.0),
+                    // Radius px, amount %, threshold (0..255).
+                    FilterKind::Unsharp => (2.0, 100.0, 0.0),
+                    FilterKind::Pixelate => (8.0, 0.0, 0.0),
+                    // Preset index, reversed (1).
+                    FilterKind::GradientMap => (0.0, 0.0, 0.0),
                     _ => (0.0, 0.0, 0.0),
                 };
                 self.dialog = Dialog::Filter { kind, a, b, c };
@@ -2083,6 +2587,126 @@ impl App {
                 let _ = std::fs::remove_file(settings::recovery_path());
                 self.dialog = Dialog::None;
             }
+            Action::Preferences => self.dialog = Dialog::Preferences { tab: 0 },
+            Action::AddMask => {
+                if self.canvas.add_mask(&self.gpu) {
+                    self.say("Mask added: black hides, white shows. Click the layer thumbnail to paint pixels again");
+                } else {
+                    self.say("This layer already has a mask");
+                }
+            }
+            Action::DeleteMask => {
+                if self.canvas.delete_mask() {
+                    self.say("Mask deleted");
+                }
+            }
+            Action::ApplyMask => {
+                if self.canvas.apply_layer_mask(&mut self.gpu) {
+                    self.say("Mask applied to the pixels");
+                }
+            }
+            Action::InvertMask => {
+                if self.canvas.invert_mask(&self.gpu) {
+                    self.say("Mask inverted");
+                }
+            }
+            Action::EditMask(on) => {
+                let has = self.canvas.paint_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
+                self.canvas.edit_mask = on && has;
+            }
+            Action::ToggleGrid => self.show_grid = !self.show_grid,
+            Action::ToggleGuides => self.show_guides = !self.show_guides,
+            Action::ToggleRulers => {
+                self.show_rulers = !self.show_rulers;
+                if self.persist {
+                    self.save_settings();
+                }
+            }
+            Action::ToggleNavigator => {
+                self.show_navigator = !self.show_navigator;
+                if self.persist {
+                    self.save_settings();
+                }
+            }
+            Action::ClearGuides => {
+                self.guides.clear();
+                self.say("Guides cleared");
+            }
+            Action::Perspective(n) => {
+                let n = n.min(3);
+                if n != self.persp {
+                    let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+                    let horizon = h * 0.4;
+                    self.vps = match n {
+                        1 => [[w * 0.5, horizon], [0.0; 2], [0.0; 2]],
+                        2 => [[-w * 0.25, horizon], [w * 1.25, horizon], [0.0; 2]],
+                        _ => [[-w * 0.25, horizon], [w * 1.25, horizon], [w * 0.5, h * 2.2]],
+                    };
+                }
+                self.persp = n;
+                if n > 0 {
+                    self.say("Drag the vanishing points. Strokes follow the nearest guide line while Snap is on");
+                }
+            }
+            Action::DefineTip | Action::DefineTexture => {
+                let tip = a == Action::DefineTip;
+                if self.canvas.sel.is_none() {
+                    self.say("Select the part of the picture to use first");
+                } else if let Some((r, px)) = self.canvas.copy_pixels(&mut self.gpu, true) {
+                    match crate::tips::save_from_pixels(&px, r.w(), r.h(), tip) {
+                        Ok(name) => {
+                            let b = self.current_brush_mut();
+                            if tip {
+                                b.tip = brush::TIP_IMAGE;
+                                b.tip_file = name;
+                            } else {
+                                b.texture = brush::TEX_IMAGE;
+                                b.texture_file = name;
+                                if b.grain < 0.3 {
+                                    b.grain = 0.6;
+                                }
+                            }
+                            self.say(if tip { "The selection is now the brush tip" } else { "The selection is now the paper texture" });
+                        }
+                        Err(e) => self.say(format!("Could not save it: {e}")),
+                    }
+                } else {
+                    self.say("The selection is empty");
+                }
+            }
+            Action::SavePalette => {
+                if self.recent.is_empty() {
+                    self.say("Paint with a few colours first, they become the palette");
+                } else {
+                    let name = format!("Palette {}", self.palettes.len() + 1);
+                    self.palettes.push(Palette { name: name.clone(), colors: self.recent.clone() });
+                    self.palette_sel = Some(self.palettes.len() - 1);
+                    if self.persist {
+                        save_palettes(&self.palettes);
+                        self.save_settings();
+                    }
+                    self.say(format!("Saved as {name}"));
+                }
+            }
+            Action::ImportPalette => {
+                let file = rfd::FileDialog::new().add_filter("GIMP / Krita palette", &["gpl"]).pick_file();
+                if let Some(f) = file {
+                    let stem = io::file_stem(&f);
+                    match std::fs::read_to_string(&f).ok().and_then(|t| parse_gpl(&t, &stem)) {
+                        Some(p) => {
+                            let n = p.colors.len();
+                            self.palettes.push(p);
+                            self.palette_sel = Some(self.palettes.len() - 1);
+                            if self.persist {
+                                save_palettes(&self.palettes);
+                                self.save_settings();
+                            }
+                            self.say(format!("Imported {n} colours"));
+                        }
+                        None => self.say("No colours found in that file"),
+                    }
+                }
+            }
         }
         self.window.request_redraw();
     }
@@ -2104,8 +2728,24 @@ impl App {
             self.canvas.preview_filter(&mut self.gpu, Filter::Lut);
             return;
         }
+        if let Dialog::Filter { kind: FilterKind::GradientMap, a, b, .. } = self.dialog {
+            let k = (a.round().max(0.0) as usize).min(GRADIENT_MAPS.len() - 1);
+            let stops: Vec<(f32, [f32; 3])> = match GRADIENT_MAPS[k].1 {
+                [] => vec![(0.0, self.color), (1.0, self.bg)],
+                s => s.to_vec(),
+            };
+            let lut = raster::gradient_table(&stops, b > 0.5);
+            self.canvas.set_lut(&self.gpu, &lut);
+            self.canvas.preview_filter(&mut self.gpu, Filter::GradientMap);
+            return;
+        }
         if let Dialog::Filter { kind, a, b, c } = self.dialog {
             let f = match kind {
+                FilterKind::MotionBlur => Filter::MotionBlur { angle: a.to_radians(), distance: b.max(1.0) },
+                FilterKind::Noise => Filter::Noise { amount: a / 100.0, mono: b > 0.5, seed: c },
+                FilterKind::Unsharp => Filter::Unsharp { radius: a.round().max(1.0) as i32, amount: b / 100.0, threshold: c / 255.0 },
+                FilterKind::Pixelate => Filter::Pixelate { size: a.round().max(2.0) },
+                FilterKind::GradientMap => return,
                 FilterKind::HueSat => Filter::HueSat { hue: a / 360.0, sat: b / 100.0, light: c / 100.0 },
                 FilterKind::BrightContrast => Filter::BrightContrast { bright: a / 100.0, contrast: b / 100.0 },
                 FilterKind::Blur => Filter::Blur { radius: a.round().max(1.0) as i32 },
@@ -2122,6 +2762,7 @@ impl App {
             self.renderer.free_texture(&t.id);
         }
         self.canvas = c;
+        self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         self.goal = None;
         self.palette = None;
         self.drag = Drag::None;
@@ -2229,6 +2870,9 @@ impl App {
             } else {
                 let i = c.push_layer_raw(&self.gpu, &l.name);
                 c.upload_layer(&self.gpu, i, &l.rgba);
+                if let Some(m) = &l.mask {
+                    c.put_mask_raw(&self.gpu, i, m, l.mask_on);
+                }
                 i
             };
             let layer = &mut c.layers[i];
@@ -2257,7 +2901,20 @@ impl App {
 
     pub fn open_path(&mut self, p: PathBuf) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if ext == "fude" {
+        if ext == "psd" {
+            match io::load_psd(&p) {
+                Ok(doc) => {
+                    let n = doc.layers.len();
+                    self.load_doc(doc);
+                    // Saving goes to a .fude file next to it, never over the PSD.
+                    self.path = None;
+                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again", p.display()));
+                    self.add_recent(&p);
+                    self.thumb_due = Some(p);
+                }
+                Err(e) => self.say(format!("Could not open: {e}")),
+            }
+        } else if ext == "fude" {
             match io::load_fude(&p) {
                 Ok(doc) => {
                     self.load_doc(doc);
@@ -2302,7 +2959,7 @@ impl App {
         }
         self.last_copy = Some(r);
         if cut {
-            let style = StrokeStyle { color: [0.0; 3], opacity: 1.0, erase: true, grain: 0.0, grain_scale: 1.0 };
+            let style = StrokeStyle::plain([0.0; 3], 1.0, true);
             self.canvas.apply_full(&mut self.gpu, style, "Cut");
             self.say(format!("Cut {w} x {h} px"));
         } else {
@@ -2366,6 +3023,8 @@ impl App {
                     open: l.open,
                     parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
                     rgba: if l.group { Vec::new() } else { self.canvas.read_layer(&self.gpu, i) },
+                    mask: self.canvas.read_mask(&self.gpu, i),
+                    mask_on: l.mask_on,
                 }
             })
             .collect();
@@ -2447,16 +3106,35 @@ impl App {
         }
     }
 
+    /// Shrinks idle layers to their paint, one per wake-up, once nothing has happened for
+    /// a moment. Returns when to look again, None when there is nothing left to shrink.
+    pub fn compact_due(&mut self) -> Option<Instant> {
+        if self.home || !self.canvas.shrink_pending() {
+            return None;
+        }
+        let at = self.last_busy + Duration::from_millis(1500);
+        let now = Instant::now();
+        if now < at {
+            return Some(at);
+        }
+        if !matches!(self.drag, Drag::None) || !matches!(self.dialog, Dialog::None) || self.saving {
+            return Some(now + Duration::from_millis(500));
+        }
+        self.canvas.compact_idle(&self.gpu);
+        self.canvas.shrink_pending().then(|| now + Duration::from_millis(30))
+    }
+
     /// Writes a recovery copy every few minutes while there are unsaved changes.
     pub fn autosave_due(&mut self) -> Option<Instant> {
         if !self.is_dirty() || self.saved_revision == u64::MAX && self.canvas.revision == 0 {
             return None;
         }
-        let due = self.last_autosave + Duration::from_secs(180);
+        let every = Duration::from_secs_f32(self.autosave_min * 60.0);
+        let due = self.last_autosave + every;
         if Instant::now() >= due && matches!(self.drag, Drag::None) && !self.saving {
             self.last_autosave = Instant::now();
             self.save_to(settings::recovery_path(), true);
-            return Some(self.last_autosave + Duration::from_secs(180));
+            return Some(self.last_autosave + every);
         }
         Some(due)
     }
@@ -2484,6 +3162,21 @@ impl App {
         s.set("recent_files", files.join("|"));
         let flat: Vec<f32> = self.recent.iter().flatten().copied().collect();
         s.set_floats("recent", &flat);
+        s.set("grid_size", self.grid_size);
+        s.set("grid_sub", self.grid_sub);
+        s.set("snap", self.snap as u8);
+        s.set("rulers", self.show_rulers as u8);
+        s.set("navigator", self.show_navigator as u8);
+        s.set("autosave_min", self.autosave_min);
+        s.set("undo_mb", self.undo_mb);
+        s.set("ui_scale", self.ui_scale);
+        s.set("wintab", self.wintab as u8);
+        s.set("text_font", self.text_font);
+        s.set("text_size", self.text_size);
+        match self.palette_sel {
+            Some(i) => s.set("palette", i),
+            None => s.remove("palette"),
+        }
         s.save();
     }
 
@@ -2558,7 +3251,11 @@ impl App {
     }
 
     fn update_thumbs(&mut self, enc: &mut wgpu::CommandEncoder) {
-        let ids: Vec<u64> = self.canvas.layers.iter().map(|l| l.id).collect();
+        let mut ids: Vec<u64> = self.canvas.layers.iter().map(|l| l.id).collect();
+        ids.extend(self.canvas.layers.iter().filter(|l| l.mask.is_some()).map(|l| l.id ^ MASK_THUMB));
+        if self.show_navigator && !self.ui_hidden {
+            ids.push(NAV_THUMB);
+        }
         let stale: Vec<u64> = self.thumbs.keys().filter(|k| !ids.contains(k)).copied().collect();
         for k in stale {
             if let Some(t) = self.thumbs.remove(&k) {
@@ -2591,11 +3288,14 @@ impl App {
                 let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
                 self.thumbs.insert(l.id, Thumb { tex, id, rev: 0 });
             }
+            // A layer kept small is drawn from its own corner, transparent around it.
+            let full = self.canvas.is_full(i);
+            let (o, size) = if full { ([0.0, 0.0], [w, h]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
             let u = ViewUniform {
                 m: [k, 0.0, 0.0, k],
-                t: [w * 0.5 - k * tw as f32 * 0.5, h * 0.5 - k * th as f32 * 0.5],
-                doc_size: [w, h],
-                paste: [0.16, 0.165, 0.18, 1.0],
+                t: [w * 0.5 - k * tw as f32 * 0.5 - o[0], h * 0.5 - k * th as f32 * 0.5 - o[1]],
+                doc_size: size,
+                paste: [0.16, 0.165, 0.18, if full { 1.0 } else { 0.0 }],
                 target_size: [tw as f32, th as f32],
                 scale: k,
                 checker: 4.0,
@@ -2605,6 +3305,76 @@ impl App {
             let t = self.thumbs.get_mut(&l.id).unwrap();
             t.rev = l.rev;
             let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
+            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            pass.set_bind_group(0, &bind, &[off]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            // The mask next to it, grey, square.
+            if let Some(m) = &l.mask {
+                let key = l.id ^ MASK_THUMB;
+                if !self.thumbs.contains_key(&key) {
+                    let tex = Tex::new(
+                        &self.gpu.device,
+                        "mask thumb",
+                        th,
+                        th,
+                        gpu::THUMB_FORMAT,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    );
+                    let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
+                    self.thumbs.insert(key, Thumb { tex, id, rev: 0 });
+                }
+                let km = (w / th as f32).max(h / th as f32);
+                let u = ViewUniform {
+                    m: [km, 0.0, 0.0, km],
+                    t: [w * 0.5 - km * th as f32 * 0.5, h * 0.5 - km * th as f32 * 0.5],
+                    doc_size: [w, h],
+                    paste: [0.0, 0.0, 0.0, 1.0],
+                    target_size: [th as f32, th as f32],
+                    scale: km,
+                    checker: -1.0,
+                };
+                let off = self.gpu.arena.push(&u);
+                let bind = self.gpu.view_bind(&m.view);
+                let t = self.thumbs.get_mut(&key).unwrap();
+                t.rev = l.rev;
+                let mut pass = gpu::load_pass(enc, &t.tex.view, "mask thumb");
+                pass.set_pipeline(&self.gpu.thumb_pipeline);
+                pass.set_bind_group(0, &bind, &[off]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        // Navigator: the whole picture, redrawn after each change (not during a stroke).
+        let rev = self.canvas.revision;
+        if ids.last() == Some(&NAV_THUMB) && self.thumbs.get(&NAV_THUMB).is_none_or(|t| t.rev != rev.wrapping_add(1)) && stroke_layer.is_none() {
+            let [nw, nh] = NAV_SIZE;
+            if !self.thumbs.contains_key(&NAV_THUMB) {
+                let tex = Tex::new(
+                    &self.gpu.device,
+                    "navigator",
+                    nw,
+                    nh,
+                    gpu::THUMB_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
+                self.thumbs.insert(NAV_THUMB, Thumb { tex, id, rev: 0 });
+            }
+            let kn = (w / nw as f32).max(h / nh as f32);
+            let u = ViewUniform {
+                m: [kn, 0.0, 0.0, kn],
+                t: [w * 0.5 - kn * nw as f32 * 0.5, h * 0.5 - kn * nh as f32 * 0.5],
+                doc_size: [w, h],
+                paste: [0.106, 0.11, 0.122, 1.0],
+                target_size: [nw as f32, nh as f32],
+                scale: kn,
+                checker: 5.0,
+            };
+            let off = self.gpu.arena.push(&u);
+            let bind = self.gpu.view_bind(&self.canvas.final_tex().view);
+            let t = self.thumbs.get_mut(&NAV_THUMB).unwrap();
+            t.rev = rev.wrapping_add(1);
+            let mut pass = gpu::load_pass(enc, &t.tex.view, "navigator");
             pass.set_pipeline(&self.gpu.thumb_pipeline);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);

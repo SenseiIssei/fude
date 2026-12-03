@@ -57,6 +57,14 @@ impl Settings {
         self.map.insert(k.into(), v.to_string());
     }
 
+    pub fn has(&self, k: &str) -> bool {
+        self.map.contains_key(k)
+    }
+
+    pub fn remove(&mut self, k: &str) {
+        self.map.remove(k);
+    }
+
     pub fn f32(&self, k: &str, d: f32) -> f32 {
         self.map.get(k).and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()).unwrap_or(d)
     }

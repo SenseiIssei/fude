@@ -31,14 +31,17 @@ fn to_doc(s: vec2<f32>) -> vec2<f32> {
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let d = to_doc(pos.xy);
-    if (d.x < 0.0 || d.y < 0.0 || d.x >= v.doc_size.x || d.y >= v.doc_size.y) {
+    let outside = d.x < 0.0 || d.y < 0.0 || d.x >= v.doc_size.x || d.y >= v.doc_size.y;
+    if (outside && v.paste.a > 0.5) {
         // Soft shadow just outside the page.
         let out = max(max(-d.x, d.x - v.doc_size.x), max(-d.y, d.y - v.doc_size.y)) / max(v.scale, 0.001);
         let sh = (1.0 - smoothstep(0.0, 14.0, out)) * 0.35;
         return vec4(v.paste.rgb * (1.0 - sh), 1.0);
     }
     var c = vec4(0.0);
-    if (v.scale <= 0.25 && abs(v.m.y) < 1e-6) {
+    if (outside) {
+        // A layer kept small: transparent around its paint.
+    } else if (v.scale <= 0.25 && abs(v.m.y) < 1e-6) {
         // Strongly magnified and not rotated: crisp pixels.
         c = textureLoad(doc_tex, vec2<i32>(d), 0);
     } else if (v.scale <= 1.0) {
@@ -56,6 +59,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         c = c / f32(n * n);
+    }
+    if (v.checker < 0.0) {
+        // A layer mask (one channel): show it as grey.
+        return vec4(vec3(c.r), 1.0);
     }
     let cs = max(v.checker, 1.0);
     let cell = vec2<i32>(floor(pos.xy / cs));

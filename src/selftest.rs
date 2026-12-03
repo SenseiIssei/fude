@@ -158,6 +158,19 @@ impl App {
         // Never touch the user's settings, recent list or preview cache from here.
         self.persist = false;
         self.recent_files.clear();
+        // The built-in presets and keys, whatever the user changed.
+        self.brushes = crate::brush::presets();
+        self.erasers = crate::brush::eraser_presets();
+        self.brush_idx = 0;
+        self.eraser_idx = 0;
+        self.brush = self.brushes[0].clone();
+        self.eraser = self.erasers[0].clone();
+        self.keymap = crate::keys::Keymap::new(&crate::settings::Settings::default());
+        let _ = writeln!(
+            r,
+            "wintab: {}",
+            crate::pen::wintab_info().map(|(n, l)| format!("{n}, {l} pressure levels, in use: {}", self.wintab)).unwrap_or_else(|| "not available".into())
+        );
 
         self.test_frame();
         check(&mut r, self.home && self.canvas.w == 16, "starts on the start screen with only a 16 x 16 placeholder canvas");
@@ -860,6 +873,8 @@ impl App {
             self.test_frame();
         }
 
+        self.new_features(dir, &mut r, &mut check);
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
@@ -931,9 +946,10 @@ impl App {
             Ok(doc) => {
                 let same = doc.layers.len() == original.layers.len()
                     && doc.layers.iter().zip(&original.layers).all(|(a, b)| {
-                        a.rgba == b.rgba && a.name == b.name && a.blend == b.blend && a.clip == b.clip && a.group == b.group && a.parent == b.parent && a.opacity == b.opacity
+                        a.rgba == b.rgba && a.name == b.name && a.blend == b.blend && a.clip == b.clip && a.group == b.group && a.parent == b.parent && a.opacity == b.opacity && a.mask == b.mask && a.mask_on == b.mask_on
                     })
                     && doc.layers.iter().any(|l| l.clip)
+                    && doc.layers.iter().any(|l| l.mask.is_some())
                     && doc.layers.iter().filter(|l| l.group).count() == 2;
                 let kb = std::fs::metadata(&fude).map(|m| m.len() / 1024).unwrap_or(0);
                 check(&mut r, same, &format!("save + load round trip is lossless ({} layers, {kb} KB)", doc.layers.len()));
@@ -990,9 +1006,334 @@ impl App {
         self.actions.push(Action::OpenPath(fude.clone()));
         self.test_frame();
         check(&mut r, !self.home && self.canvas.layers.len() == layers && self.path.as_deref() == Some(fude.as_path()), "opening from the start screen restores the document");
+        // The exported PSD opens as layers again.
+        let psd = dir.join("export.psd");
+        let t0 = Instant::now();
+        self.actions.push(Action::OpenPath(psd.clone()));
+        self.test_frame();
+        let psd_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let pixel_layers = self.canvas.layers.iter().filter(|l| !l.group).count();
+        check(
+            &mut r,
+            !self.home && (self.canvas.w, self.canvas.h) == (2400, 1500) && pixel_layers > 3 && self.canvas.layers.iter().any(|l| l.group) && self.path.is_none(),
+            &format!("PSD opens with its layers and groups ({} layers, {psd_ms:.0} ms), saving will not overwrite it", self.canvas.layers.len()),
+        );
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
         r
+    }
+
+    /// Layer masks, the new filters, perspective and warp, text, tips and textures,
+    /// palettes, keys, guides, perspective strokes, the navigator and shrunk layers.
+    fn new_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let settle = |app: &mut App| {
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                app.test_frame();
+            }
+        };
+        self.tool = Tool::Brush;
+        let paper = self.comp_px(2300, 1450);
+
+        // ---- Layer mask: paint black on it to hide, undo, switch off, invert, apply.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let mi = self.canvas.active;
+        self.fill_rect([300.0, 1100.0], [520.0, 1300.0], [0.85, 0.15, 0.1]);
+        let red = self.comp_px(410, 1200);
+        self.actions.push(Action::AddMask);
+        self.test_frame();
+        let added = self.canvas.layers[mi].mask.is_some() && self.canvas.painting_mask();
+        self.brush_idx = 3;
+        self.brush = self.brushes[3].clone();
+        self.brush.size = 60.0;
+        self.brush.size_pressure = 0.0;
+        self.set_color([0.0, 0.0, 0.0]);
+        self.test_stroke(1200.0, 280.0, 540.0, 0.0);
+        let hidden = self.comp_px(410, 1200);
+        let still = self.layer_px(410, 1200);
+        check(r, added && hidden != red && still[3] == 255 && still[0] > 200, &format!("painting black on the mask hides the layer, its pixels stay ({red:?} -> {hidden:?})"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = self.comp_px(410, 1200);
+        self.actions.push(Action::Redo);
+        self.test_frame();
+        self.canvas.toggle_mask_on();
+        let off = self.comp_px(410, 1200);
+        self.canvas.toggle_mask_on();
+        check(r, undone == red && off == red && self.comp_px(410, 1200) == hidden, "undo brings it back, switching the mask off shows the layer");
+        self.actions.push(Action::InvertMask);
+        self.test_frame();
+        let inv = (self.comp_px(410, 1200), self.comp_px(330, 1120));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(r, inv.0 == red && inv.1 != red, "invert mask swaps what shows");
+        self.actions.push(Action::ApplyMask);
+        self.test_frame();
+        let applied = (self.canvas.layers[mi].mask.is_none(), self.layer_px(410, 1200)[3], self.comp_px(410, 1200));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(r, applied.0 && applied.1 == 0 && applied.2 == hidden && self.canvas.layers[mi].mask.is_some(), "apply mask bakes it into the pixels, undo gives the mask back");
+        self.actions.push(Action::EditMask(true));
+        self.actions.push(Action::Filter(crate::app::FilterKind::Blur));
+        self.test_frame();
+        let asked = matches!(self.dialog, crate::app::Dialog::None) && self.status.starts_with("Switch");
+        if !asked {
+            self.canvas.cancel_preview();
+            self.dialog = crate::app::Dialog::None;
+        }
+        check(r, asked, "filters ask to switch from the mask to the pixels");
+        self.actions.push(Action::EditMask(false));
+        self.test_frame();
+        let _ = self.shot(&dir.join("mask.png"));
+
+        // ---- New filters on a grey block next to a darker one.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let fi = self.canvas.active;
+        self.fill_rect([1000.0, 1100.0], [1100.0, 1300.0], [0.5, 0.5, 0.5]);
+        self.fill_rect([1100.0, 1100.0], [1200.0, 1300.0], [0.3, 0.3, 0.3]);
+        let run = |app: &mut App, kind: crate::app::FilterKind, a: f32, b: f32, c: f32| {
+            app.actions.push(Action::Filter(kind));
+            app.test_frame();
+            if let crate::app::Dialog::Filter { a: x, b: y, c: z, .. } = &mut app.dialog {
+                *x = a;
+                *y = b;
+                *z = c;
+            }
+            app.update_filter_preview();
+            app.test_frame();
+            app.canvas.apply_preview(&mut app.gpu, "Filter");
+            app.dialog = crate::app::Dialog::None;
+            app.test_frame();
+        };
+        let undo = |app: &mut App| {
+            app.actions.push(Action::Undo);
+            app.test_frame();
+        };
+        let base = self.layer_px(1050, 1200);
+        use crate::app::FilterKind as K;
+        let t0 = Instant::now();
+        run(self, K::MotionBlur, 0.0, 30.0, 0.0);
+        let mb = (self.layer_px(1210, 1200)[3], self.layer_px(1150, 1305)[3]);
+        undo(self);
+        check(r, mb.0 > 0 && mb.0 < 255 && mb.1 == 0, &format!("motion blur smears sideways only (alpha {} beside, {} below, {:.0} ms)", mb.0, mb.1, t0.elapsed().as_secs_f32() * 1000.0));
+        run(self, K::Noise, 40.0, 1.0, 7.0);
+        let nz = [self.layer_px(1050, 1200), self.layer_px(1051, 1200), self.layer_px(1052, 1200)];
+        undo(self);
+        check(r, nz[0] != nz[1] || nz[1] != nz[2], &format!("noise varies neighbouring pixels ({:?})", nz.map(|p| p[0])));
+        run(self, K::Unsharp, 4.0, 200.0, 0.0);
+        let us = (self.layer_px(1099, 1200)[0], self.layer_px(1101, 1200)[0]);
+        undo(self);
+        check(r, us.0 > base[0] + 8 && us.1 + 8 < 77, &format!("unsharp mask lifts the edge contrast ({} | {})", us.0, us.1));
+        run(self, K::Pixelate, 24.0, 0.0, 0.0);
+        let px = self.layer_px(1100, 1200);
+        undo(self);
+        check(r, px[0] > 80 && px[0] < 125, &format!("pixelate averages each cell ({})", px[0]));
+        run(self, K::GradientMap, 1.0, 0.0, 0.0);
+        let gm = self.layer_px(1050, 1200);
+        check(r, gm[0] > gm[2] + 30, &format!("gradient map sepia tints grey warm ({gm:?})"));
+        self.actions.push(Action::Filter(K::GradientMap));
+        self.test_frame();
+        self.update_filter_preview();
+        settle(self);
+        let _ = self.shot(&dir.join("gradient-map.png"));
+        self.canvas.cancel_preview();
+        self.dialog = crate::app::Dialog::None;
+        undo(self);
+        check(r, self.layer_px(1050, 1200) == base, "every filter undoes cleanly");
+
+        // ---- Perspective transform: the selection follows the pixels.
+        self.canvas.active = fi;
+        self.apply_selection(crate::raster::rect_poly([1000.0, 1100.0], [1100.0, 1300.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::Transform);
+        self.test_frame();
+        if let Some(x) = self.canvas.xform.as_mut() {
+            x.set_mode(crate::canvas::XMode::Perspective);
+            x.quad[1][0] += 150.0;
+            x.quad[2][0] += 60.0;
+        }
+        self.canvas.update_transform();
+        self.test_frame();
+        let _ = self.shot(&dir.join("perspective.png"));
+        self.actions.push(Action::TransformApply);
+        self.test_frame();
+        let sb = self.canvas.sel.as_ref().map(|s| s.bounds);
+        let top_right = self.layer_px(1230, 1105);
+        check(
+            r,
+            sb.is_some_and(|b| b.x1 > 1200 && b.x0 <= 1001) && top_right[3] > 0 && self.canvas.undo.last().map(|e| e.label) == Some("Transform"),
+            &format!("perspective moves the corner and the selection follows ({sb:?})"),
+        );
+        undo(self);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        // Warp: pull the middle of the grid down.
+        self.actions.push(Action::Transform);
+        self.test_frame();
+        if let Some(x) = self.canvas.xform.as_mut() {
+            x.set_mode(crate::canvas::XMode::Warp);
+            for k in [5, 6, 9, 10] {
+                x.mesh[k][1] += 60.0;
+            }
+            x.mesh[13][1] += 60.0;
+            x.mesh[14][1] += 60.0;
+        }
+        self.canvas.update_transform();
+        self.test_frame();
+        let _ = self.shot(&dir.join("warp.png"));
+        self.actions.push(Action::TransformApply);
+        self.test_frame();
+        let warped = (self.layer_px(1100, 1340)[3], self.layer_px(1002, 1102)[3]);
+        undo(self);
+        check(r, warped.0 > 0 && warped.1 > 0, &format!("warp bends the middle down and keeps the corners (below {}, corner {})", warped.0, warped.1));
+
+        // ---- Text tool: a click opens the box, typing draws on a new layer, place keeps it.
+        let n = self.canvas.layers.len();
+        self.set_color([0.1, 0.2, 0.6]);
+        self.tool = Tool::Text;
+        self.text_size = 90.0;
+        self.pointer_down(self.pen([1400.0, 1250.0], 1.0));
+        self.pointer_up(self.pen([1400.0, 1250.0], 1.0));
+        if let crate::app::Dialog::Text { text, .. } = &mut self.dialog {
+            *text = "Fude 筆".into();
+        }
+        settle(self);
+        let _ = self.shot(&dir.join("text.png"));
+        let tl = self.canvas.active;
+        let tpx = self.canvas.read_layer(&self.gpu, tl);
+        let inked = tpx.chunks_exact(4).filter(|p| p[3] > 128).count();
+        let layer = match std::mem::replace(&mut self.dialog, crate::app::Dialog::None) {
+            crate::app::Dialog::Text { layer, .. } => layer,
+            _ => None,
+        };
+        self.finish_text(true, layer);
+        self.test_frame();
+        check(
+            r,
+            self.canvas.layers.len() == n + 1 && inked > 500 && self.canvas.layers[tl].name == "Text" && self.canvas.undo.last().map(|e| e.label) == Some("Text"),
+            &format!("text tool draws on its own layer as one step ({inked} px, font {:?})", crate::text::fonts().get(self.text_font).map(|f| f.0)),
+        );
+        undo(self);
+        check(r, self.canvas.layers.len() == n, "undo removes the text layer");
+        self.tool = Tool::Brush;
+
+        // ---- Brush tips and paper textures.
+        self.canvas.active = fi;
+        self.brush_idx = 3;
+        self.brush = self.brushes[3].clone();
+        self.brush.size = 70.0;
+        self.brush.tip = 2;
+        self.brush.texture = 1;
+        self.brush.grain = 0.8;
+        self.brush.grain_scale = 2.0;
+        self.set_color([0.6, 0.2, 0.5]);
+        self.test_stroke(1380.0, 300.0, 1500.0, 0.0);
+        // Across the stroke: the bristles leave streaks.
+        let row: Vec<u8> = (1355..1405).map(|y| self.layer_px(900, y)[3]).collect();
+        let (lo, hi) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+        check(r, hi > 150 && lo < hi / 2, &format!("bristle tip with canvas texture leaves broken, textured paint (alpha {lo}..{hi})"));
+        self.brush = self.brushes[3].clone();
+
+        // ---- Palettes and keys.
+        let pals = self.palettes.len();
+        self.actions.push(Action::SavePalette);
+        self.test_frame();
+        let saved = self.palettes.len() == pals + 1 && self.palette_sel == Some(pals) && !self.palettes[pals].colors.is_empty();
+        let gpl = crate::app::parse_gpl("GIMP Palette\nName: Test\nColumns: 4\n# c\n255 0 0 Red\n  0 128 255\tBlue\n", "x");
+        check(r, saved && gpl.as_ref().is_some_and(|p| p.name == "Test" && p.colors.len() == 2), "recent colours become a palette, .gpl files are read");
+        self.palettes.truncate(pals);
+        self.palette_sel = None;
+        let prefs = self.keymap.cmds.iter().position(|c| matches!(c.target, crate::keys::Target::Act(Action::Preferences))).unwrap_or(0);
+        let before = self.keymap.find("Ctrl+K").map(|c| c.label);
+        let mut fake = crate::settings::Settings::default();
+        self.keymap.assign(prefs, "F9".into(), &mut fake);
+        let moved = (self.keymap.find("F9").map(|c| c.label), self.keymap.find("Ctrl+K").is_none());
+        self.keymap.reset_all(&mut fake);
+        check(r, before == Some("Preferences") && moved == (Some("Preferences"), true) && self.keymap.label_for(&Action::Undo) == Some("Ctrl+Z"), "shortcuts can be moved to another key and reset");
+        self.dialog = crate::app::Dialog::Preferences { tab: 2 };
+        settle(self);
+        let _ = self.shot(&dir.join("preferences.png"));
+        self.dialog = crate::app::Dialog::None;
+
+        // ---- Guides, grid and snapping; perspective strokes.
+        self.fit_view();
+        self.show_grid = true;
+        self.guides = vec![(true, 1000.0), (false, 600.0)];
+        let tol = 8.0 * self.ppp() / self.view.zoom;
+        let snapped = self.snap_point([1000.0 + tol * 0.6, 600.0 - tol * 0.6]);
+        let free = self.snap_point([1000.0 + tol * 3.0, 603.0 + tol * 3.0]);
+        check(r, snapped == [1000.0, 600.0] && free[0] != 1000.0, &format!("points snap to guides within {tol:.0} px only"));
+        self.actions.push(Action::Perspective(2));
+        self.test_frame();
+        self.canvas.active = fi;
+        self.brush = self.brushes[1].clone();
+        self.set_color([0.2, 0.2, 0.25]);
+        // Toward the right vanishing point, drawn a little off on purpose.
+        let vp = self.vps[1];
+        let o = [1300.0, 1200.0];
+        let (dx, dy) = (vp[0] - o[0], vp[1] - o[1]);
+        let l = dx.hypot(dy);
+        self.pointer_down(self.pen(o, 0.6));
+        for i in 1..=40 {
+            let t = i as f32 * 10.0;
+            let wobble = (i as f32 * 0.7).sin() * 12.0;
+            self.pointer_move(self.pen([o[0] + dx / l * t - dy / l * wobble, o[1] + dy / l * t + dx / l * wobble], 0.6));
+        }
+        self.test_frame();
+        let end = self.last_end.map(|s| [s.x, s.y]).unwrap_or([0.0; 2]);
+        self.pointer_up(self.pen(end, 0.6));
+        self.test_frame();
+        let d = [vp[0] - o[0], vp[1] - o[1]];
+        let len = d[0].hypot(d[1]);
+        let off_line = ((end[0] - o[0]) * d[1] - (end[1] - o[1]) * d[0]).abs() / len;
+        check(r, off_line < 1.5 && end[0] > 1600.0, &format!("a wobbly stroke follows the line to the vanishing point ({off_line:.2} px off)"));
+        self.show_rulers = true;
+        self.show_navigator = true;
+        settle(self);
+        let _ = self.shot(&dir.join("guides-navigator.png"));
+        check(r, self.thumbs.contains_key(&crate::app::NAV_THUMB), "navigator shows the whole picture");
+        self.show_rulers = false;
+        self.show_navigator = false;
+        self.show_grid = false;
+        self.guides.clear();
+        self.actions.push(Action::Perspective(0));
+        self.test_frame();
+
+        // ---- Idle layers shrink to their paint and come back whole when edited.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let si = self.canvas.active;
+        self.fill_rect([1800.0, 200.0], [1900.0, 260.0], [0.2, 0.7, 0.3]);
+        let look = self.comp_px(1850, 230);
+        let pixels = self.canvas.read_layer(&self.gpu, si);
+        let vram = |app: &App| app.canvas.layers.iter().map(|l| l.tex.bytes()).sum::<u64>();
+        let before = vram(self);
+        self.canvas.active = mi;
+        let t0 = Instant::now();
+        let mut n = 0;
+        while self.canvas.compact_idle(&self.gpu) && n < 100 {
+            n += 1;
+        }
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.canvas.mark_all_dirty();
+        self.test_frame();
+        let after = vram(self);
+        let small = (self.canvas.layers[si].tex.w, self.canvas.layers[si].tex.h, self.canvas.layers[si].origin);
+        check(
+            r,
+            small == (100, 60, [1800, 200]) && self.comp_px(1850, 230) == look && self.canvas.read_layer(&self.gpu, si) == pixels,
+            &format!("an idle layer shrinks to its paint and looks the same ({small:?})"),
+        );
+        let _ = writeln!(r, "layer video memory: {} MB -> {} MB ({n} layers looked at in {ms:.0} ms)", before >> 20, after >> 20);
+        self.canvas.active = si;
+        self.brush = self.brushes[3].clone();
+        self.test_stroke(400.0, 1700.0, 2000.0, 10.0);
+        check(r, self.canvas.is_full(si) && self.comp_px(1850, 230) == look, "painting on it makes it whole again first");
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        self.canvas.active = 0;
+        let _ = paper;
     }
 }
