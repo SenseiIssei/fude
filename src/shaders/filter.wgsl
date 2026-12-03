@@ -15,6 +15,7 @@ const HAS_SEL: u32 = 1u;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var orig: texture_2d<f32>;
 @group(0) @binding(3) var sel_tex: texture_2d<f32>;
+@group(0) @binding(4) var lut: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -127,6 +128,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 + load_clamped(src, p + vec2(-1, 0)) + load_clamped(src, p + vec2(1, 0));
             out = clamp(c + (c * 4.0 - n) * f.params.x, vec4(0.0), vec4(1.0));
             out = vec4(min(out.rgb, vec3(out.a)), out.a);
+        }
+        case 9u: { // levels and curves: one table lookup per channel
+            if (c.a > 0.0) {
+                let i = vec3<i32>(round(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)) * 255.0));
+                let rgb = vec3(textureLoad(lut, vec2(i.r, 0), 0).r, textureLoad(lut, vec2(i.g, 0), 0).g, textureLoad(lut, vec2(i.b, 0), 0).b);
+                out = vec4(rgb * c.a, c.a);
+            }
         }
         default: {}
     }

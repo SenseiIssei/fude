@@ -531,6 +531,8 @@ impl Gpu {
                 tex_entry(1, false),
                 tex_entry(2, false),
                 tex_entry(3, false),
+                // 256 x 1 lookup table for levels and curves.
+                tex_entry(4, false),
             ],
         });
         let filter_pipeline =

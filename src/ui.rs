@@ -26,6 +26,12 @@ pub struct UiState {
     pub hex_for: [u8; 3],
     pub wheel_zone: u8,
     pub palette_zone: u8,
+    /// Colour panel: 0 wheel, 1 sliders.
+    pub color_mode: u8,
+    /// Lower side panel: 0 layers, 1 history.
+    pub lower_tab: u8,
+    pub brush_window: bool,
+    pub pen_window: bool,
     /// Start screen cards: preview texture and "3 days ago", loaded once per visit.
     pub home_cache: HashMap<PathBuf, HomeEntry>,
 }
@@ -36,7 +42,24 @@ pub struct HomeEntry {
     pub exists: bool,
 }
 
+/// The Windows UI font when it is there (one file, read once), egui's own as fallback
+/// for symbols it lacks.
+fn setup_fonts(ctx: &egui::Context) {
+    let windir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let Ok(bytes) = std::fs::read(windir.join("Fonts").join("segoeui.ttf")) else { return };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("segoe".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&fam) {
+            let at = if fam == egui::FontFamily::Proportional { 0 } else { list.len() };
+            list.insert(at, "segoe".into());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn setup_style(ctx: &egui::Context) {
+    setup_fonts(ctx);
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
     v.window_fill = Color32::from_rgb(36, 37, 42);
@@ -57,13 +80,27 @@ pub fn setup_style(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 54, 61);
     v.widgets.active.bg_fill = ACCENT.linear_multiply(0.8);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    // Thin rails with a small round knob, like Photoshop and Krita, not chunky bars.
     v.slider_trailing_fill = true;
+    v.selection.bg_fill = Color32::from_rgb(196, 92, 72);
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 216, 222));
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(52, 54, 61));
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(78, 80, 90));
+    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
+    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(130) };
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = vec2(6.0, 5.0);
-        s.spacing.button_padding = vec2(8.0, 4.0);
+        s.spacing.button_padding = vec2(9.0, 4.0);
         s.spacing.slider_width = 120.0;
+        s.spacing.slider_rail_height = 4.0;
         s.spacing.interact_size.y = 22.0;
+        s.spacing.menu_margin = egui::Margin::same(6);
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
     });
 }
 
@@ -116,6 +153,9 @@ impl App {
                 .show(ui, |ui| self.side_panel(ui));
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
+        if !self.ui_hidden {
+            self.side_windows(&ctx);
+        }
         self.popup_palette(&ctx);
         self.dialogs(&ctx);
         self.pen_cursor(&ctx);
@@ -218,7 +258,17 @@ impl App {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
+            ui.menu_button("Rotate image", |ui| {
+                self.item(ui, "90° clockwise", "", Action::Reorient(1));
+                self.item(ui, "90° counter-clockwise", "", Action::Reorient(3));
+                self.item(ui, "180°", "", Action::Reorient(2));
+                ui.separator();
+                self.item(ui, "Flip image horizontally", "", Action::Reorient(4));
+                self.item(ui, "Flip image vertically", "", Action::Reorient(5));
+            });
             ui.separator();
+            self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
+            self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
             self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
             self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
             self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
@@ -237,6 +287,8 @@ impl App {
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
             self.item(ui, if group { "Flatten group" } else { "Merge down" }, "Ctrl+E", Action::MergeDown);
+            self.item(ui, "Merge visible", "", Action::MergeVisible);
+            self.item(ui, "Flatten image", "", Action::FlattenImage);
             ui.separator();
             self.item(ui, "Group", "Ctrl+G", Action::GroupLayer);
             if group {
@@ -250,6 +302,7 @@ impl App {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
+            self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
@@ -452,35 +505,168 @@ impl App {
 
     fn side_panel(&mut self, ui: &mut Ui) {
         let total = ui.available_height();
-        let top_h = (total * 0.6).max(260.0);
+        let top_h = (total * 0.58).max(300.0);
         egui::ScrollArea::vertical().id_salt("side-top").max_height(top_h).auto_shrink([false, true]).show(ui, |ui| {
-            section(ui, "Colour");
+            ui.horizontal(|ui| {
+                section(ui, "Colour");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (k, name) in [(1u8, "Sliders"), (0u8, "Wheel")] {
+                        let on = self.ui.color_mode == k;
+                        let t = egui::RichText::new(name).size(11.0).color(if on { Color32::WHITE } else { TEXT_DIM });
+                        if ui.add(egui::Button::new(t).selected(on).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).clicked() {
+                            self.ui.color_mode = k;
+                        }
+                    }
+                });
+            });
             self.color_panel(ui);
-            ui.add_space(6.0);
-            section(ui, if self.tool == Tool::Eraser { "Erasers" } else { "Brushes" });
-            self.brush_panel(ui);
-            ui.add_space(4.0);
-            egui::CollapsingHeader::new("Brush settings").default_open(false).show(ui, |ui| self.brush_settings(ui));
-            egui::CollapsingHeader::new("Pen and pressure").default_open(false).show(ui, |ui| self.pen_panel(ui));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                section(ui, if self.tool == Tool::Eraser { "Erasers" } else { "Brushes" });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let pen = egui::RichText::new("Pen").size(11.0);
+                    if ui.add(egui::Button::new(pen).selected(self.ui.pen_window).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).on_hover_text("Pressure curve, pen button, left-handed mode").clicked() {
+                        self.ui.pen_window = !self.ui.pen_window;
+                    }
+                    let set = egui::RichText::new("Settings").size(11.0);
+                    if ui.add(egui::Button::new(set).selected(self.ui.brush_window).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).on_hover_text("Everything about the current brush").clicked() {
+                        self.ui.brush_window = !self.ui.brush_window;
+                    }
+                });
+            });
+            // Whole rows only: a tile cut in half looks broken.
+            let used = ui.min_rect().height();
+            let row = 50.0;
+            let rows = (((top_h - used - 4.0) / row).floor()).max(2.0);
+            egui::ScrollArea::vertical().id_salt("brush-list").max_height(rows * row - 6.0).auto_shrink([false, true]).show(ui, |ui| self.brush_panel(ui));
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let r = ui.available_rect_before_wrap();
         ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
         ui.add_space(6.0);
-        section(ui, "Layers");
-        self.layers_panel(ui);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (k, name) in [(0u8, "LAYERS"), (1u8, "HISTORY")] {
+                let on = self.ui.lower_tab == k;
+                let t = egui::RichText::new(name).size(10.5).strong().color(if on { Color32::WHITE } else { TEXT_DIM });
+                let resp = ui.add(egui::Button::new(t).frame_when_inactive(false).min_size(vec2(0.0, 18.0)));
+                if on {
+                    let b = resp.rect;
+                    ui.painter().hline(b.x_range().shrink(6.0), b.bottom() + 1.0, Stroke::new(2.0, ACCENT));
+                }
+                if resp.clicked() {
+                    self.ui.lower_tab = k;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        if self.ui.lower_tab == 1 {
+            self.history_panel(ui);
+        } else {
+            self.layers_panel(ui);
+        }
+    }
+
+    /// Every step that can be undone, oldest at the top; a click goes back or forward to it.
+    fn history_panel(&mut self, ui: &mut Ui) {
+        let done: Vec<&'static str> = self.canvas.undo.iter().map(|e| e.label).collect();
+        let undone: Vec<&'static str> = self.canvas.redo.iter().rev().map(|e| e.label).collect();
+        let mut target: Option<isize> = None;
+        egui::ScrollArea::vertical().id_salt("history").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            let row = |ui: &mut Ui, text: &str, state: u8| -> bool {
+                // state: 0 done, 1 current, 2 undone
+                let w = ui.available_width();
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                let p = ui.painter();
+                let bg = if state == 1 {
+                    Color32::from_rgb(60, 47, 45)
+                } else if resp.hovered() {
+                    Color32::from_rgb(42, 44, 50)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                p.rect_filled(r, CornerRadius::same(5), bg);
+                let col = if state == 2 { Color32::from_rgb(96, 98, 106) } else { Color32::from_rgb(220, 222, 228) };
+                p.circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, if state == 1 { ACCENT } else { col.linear_multiply(0.6) });
+                p.text(pos2(r.min.x + 24.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), col);
+                resp.clicked()
+            };
+            let n = done.len() as isize;
+            if row(ui, "Opened or created", if n == 0 { 1 } else { 0 }) {
+                target = Some(0);
+            }
+            for (k, l) in done.iter().enumerate() {
+                let state = if k as isize == n - 1 { 1 } else { 0 };
+                if row(ui, l, state) {
+                    target = Some(k as isize + 1);
+                }
+            }
+            for (k, l) in undone.iter().enumerate() {
+                if row(ui, l, 2) {
+                    target = Some(n + k as isize + 1);
+                }
+            }
+        });
+        if let Some(t) = target {
+            let n = done.len() as isize;
+            if t < n {
+                for _ in 0..(n - t) {
+                    self.actions.push(Action::Undo);
+                }
+            } else {
+                for _ in 0..(t - n) {
+                    self.actions.push(Action::Redo);
+                }
+            }
+        }
+    }
+
+    /// Brush settings and pen settings float in their own small windows.
+    fn side_windows(&mut self, ctx: &egui::Context) {
+        let anchor = self.canvas_rect.get().right_top() + vec2(-12.0, 12.0);
+        if self.ui.brush_window {
+            let mut open = true;
+            egui::Window::new("Brush settings")
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .default_pos(anchor - vec2(330.0, 0.0))
+                .show(ctx, |ui| self.brush_settings(ui));
+            self.ui.brush_window = open;
+        }
+        if self.ui.pen_window {
+            let mut open = true;
+            egui::Window::new("Pen and pressure")
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .default_pos(anchor - vec2(330.0, -40.0))
+                .show(ctx, |ui| {
+                    ui.set_max_width(300.0);
+                    self.pen_panel(ui)
+                });
+            self.ui.pen_window = open;
+        }
     }
 
     fn color_panel(&mut self, ui: &mut Ui) {
-        let size = ui.available_width().min(212.0);
-        ui.vertical_centered(|ui| {
-            if color_wheel(ui, &mut self.hsv, size, &mut self.ui.wheel_zone) {
-                self.color = hsv_to_rgb(self.hsv[0], self.hsv[1], self.hsv[2]);
-            }
-        });
+        if self.ui.color_mode == 0 {
+            let size = ui.available_width().min(212.0);
+            ui.vertical_centered(|ui| {
+                if color_wheel(ui, &mut self.hsv, size, &mut self.ui.wheel_zone) {
+                    self.color = hsv_to_rgb(self.hsv[0], self.hsv[1], self.hsv[2]);
+                }
+            });
+        } else {
+            self.color_sliders(ui);
+        }
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(5), c32(self.color));
+            ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, Color32::from_white_alpha(30)), StrokeKind::Inside);
             let rgb = [(self.color[0] * 255.0).round() as u8, (self.color[1] * 255.0).round() as u8, (self.color[2] * 255.0).round() as u8];
             if rgb != self.ui.hex_for {
                 self.ui.hex = format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
@@ -498,28 +684,56 @@ impl App {
             let hsv = rgb_to_hsv(self.color);
             ui.label(egui::RichText::new(format!("H{:.0} S{:.0} V{:.0}", self.hsv[0] * 360.0, hsv[1] * 100.0, hsv[2] * 100.0)).color(TEXT_DIM).size(11.0));
         });
-        ui.add_space(2.0);
-        // Recent colours
-        let cell = 18.0;
-        let cols = ((ui.available_width() + 3.0) / (cell + 3.0)).floor().max(1.0) as usize;
+        ui.add_space(4.0);
+        // Recent colours: an even grid across the panel, two rows at most, each swatch
+        // with a faint rim so black and near black still show on the dark panel.
+        let gap = 4.0;
+        let avail = ui.available_width();
+        let cols = ((avail + gap) / (20.0 + gap)).floor().max(1.0) as usize;
+        let cell = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+        let shown = self.recent.len().min(cols * 2);
+        let rows = shown.div_ceil(cols);
+        let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * (cell.min(22.0) + gap) - gap), Sense::hover());
+        let h = cell.min(22.0);
         let mut pick = None;
-        for row in self.recent.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for c in row {
-                    let (r, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
-                    ui.painter().rect_filled(r, CornerRadius::same(4), c32(*c));
-                    if resp.hovered() {
-                        ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-                    }
-                    if resp.clicked() {
-                        pick = Some(*c);
-                    }
-                }
-            });
+        for (k, c) in self.recent.iter().take(shown).enumerate() {
+            let (row, col) = (k / cols, k % cols);
+            let r = Rect::from_min_size(area.min + vec2(col as f32 * (cell + gap), row as f32 * (h + gap)), vec2(cell, h));
+            let resp = ui.interact(r, ui.scope_id().with(("swatch", k)), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, CornerRadius::same(4), c32(*c));
+            let rim = if resp.hovered() { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, Color32::from_white_alpha(26)) };
+            p.rect_stroke(r, CornerRadius::same(4), rim, StrokeKind::Inside);
+            if resp.on_hover_text(format!("#{:02X}{:02X}{:02X}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)).clicked() {
+                pick = Some(*c);
+            }
         }
         if let Some(c) = pick {
             self.set_color(c);
+        }
+    }
+
+    /// HSV and RGB sliders, each rail showing the colours it leads to.
+    fn color_sliders(&mut self, ui: &mut Ui) {
+        let [h, s, v] = self.hsv;
+        let mut hsv = self.hsv;
+        let mut changed = false;
+        changed |= gradient_slider(ui, "H", &mut hsv[0], 360.0, |t| hsv_to_rgb(t, 1.0, 1.0));
+        changed |= gradient_slider(ui, "S", &mut hsv[1], 100.0, |t| hsv_to_rgb(h, t, v.max(0.15)));
+        changed |= gradient_slider(ui, "V", &mut hsv[2], 100.0, |t| hsv_to_rgb(h, s, t));
+        if changed {
+            self.hsv = hsv;
+            self.color = hsv_to_rgb(hsv[0], hsv[1], hsv[2]);
+        }
+        ui.add_space(4.0);
+        let mut rgb = self.color;
+        let c = self.color;
+        let mut rgb_changed = false;
+        rgb_changed |= gradient_slider(ui, "R", &mut rgb[0], 255.0, |t| [t, c[1], c[2]]);
+        rgb_changed |= gradient_slider(ui, "G", &mut rgb[1], 255.0, |t| [c[0], t, c[2]]);
+        rgb_changed |= gradient_slider(ui, "B", &mut rgb[2], 255.0, |t| [c[0], c[1], t]);
+        if rgb_changed {
+            self.set_color(rgb);
         }
     }
 
@@ -929,6 +1143,10 @@ impl App {
                 }
                 if resp.clicked() && !eye_resp.hovered() && !arrow_hovered {
                     self.canvas.active = i;
+                    // Ctrl+click loads the layer's pixels as a selection, as in Photoshop.
+                    if ui.input(|inp| inp.modifiers.command) && !group {
+                        self.actions.push(Action::SelectLayerPixels);
+                    }
                 }
                 if resp.double_clicked() {
                     self.ui.rename = Some((id, name.clone()));
@@ -1601,6 +1819,92 @@ impl App {
                     });
                 });
             }
+            Dialog::Levels { v, hist } => {
+                let mut changed = false;
+                let (mut apply, mut cancel) = (false, false);
+                egui::Window::new("Levels").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(280.0, 110.0), Sense::hover());
+                    draw_histogram(ui.painter(), r, hist);
+                    let p = ui.painter();
+                    for (x, col) in [(v[0], Color32::BLACK), (v[1], Color32::WHITE)] {
+                        let px = r.min.x + x / 255.0 * r.width();
+                        p.add(Shape::convex_polygon(vec![pos2(px, r.max.y), pos2(px - 5.0, r.max.y + 8.0), pos2(px + 5.0, r.max.y + 8.0)], col, Stroke::new(1.0, TEXT_DIM)));
+                    }
+                    ui.add_space(10.0);
+                    ui.spacing_mut().slider_width = 200.0;
+                    changed |= ui.add(egui::Slider::new(&mut v[0], 0.0..=253.0).text("Black point").max_decimals(0)).changed();
+                    changed |= ui.add(egui::Slider::new(&mut v[2], 0.1..=9.99).logarithmic(true).text("Midtones").max_decimals(2)).changed();
+                    changed |= ui.add(egui::Slider::new(&mut v[1], 2.0..=255.0).text("White point").max_decimals(0)).changed();
+                    ui.add_space(4.0);
+                    changed |= ui.add(egui::Slider::new(&mut v[3], 0.0..=255.0).text("Output black").max_decimals(0)).changed();
+                    changed |= ui.add(egui::Slider::new(&mut v[4], 0.0..=255.0).text("Output white").max_decimals(0)).changed();
+                    if v[1] <= v[0] + 2.0 {
+                        v[1] = v[0] + 2.0;
+                    }
+                    if self.canvas.sel.is_some() {
+                        ui.label(egui::RichText::new("Applies inside the selection").color(TEXT_DIM).size(11.0));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Auto").on_hover_text("Stretch the darkest and lightest 0.1% to black and white").clicked() {
+                            let total: u64 = hist.iter().map(|&c| c as u64).sum();
+                            let cut = (total / 1000).max(1);
+                            let mut acc = 0;
+                            let lo = hist.iter().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
+                            acc = 0;
+                            let hi = 255 - hist.iter().rev().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
+                            *v = [lo as f32, (hi as f32).max(lo as f32 + 2.0), 1.0, 0.0, 255.0];
+                            changed = true;
+                        }
+                        apply = ui.button("Apply").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+                if apply {
+                    self.canvas.apply_preview(&mut self.gpu, "Levels");
+                    keep = false;
+                } else if cancel {
+                    self.canvas.cancel_preview();
+                    keep = false;
+                } else if changed {
+                    self.dialog = std::mem::replace(&mut d, Dialog::None);
+                    self.update_filter_preview();
+                    return;
+                }
+            }
+            Dialog::Curves { pts, ch, drag, hist } => {
+                let mut changed = false;
+                let (mut apply, mut cancel) = (false, false);
+                egui::Window::new("Curves").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        for (k, name) in ["RGB", "Red", "Green", "Blue"].iter().enumerate() {
+                            if ui.selectable_label(*ch == k, *name).clicked() {
+                                *ch = k;
+                            }
+                        }
+                    });
+                    changed |= curves_editor(ui, &mut pts[*ch], *ch, drag, hist);
+                    ui.label(egui::RichText::new("Click to add a point, drag it off the side to remove it").color(TEXT_DIM).size(11.0));
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset channel").clicked() {
+                            pts[*ch] = vec![[0.0, 0.0], [1.0, 1.0]];
+                            changed = true;
+                        }
+                        apply = ui.button("Apply").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+                if apply {
+                    self.canvas.apply_preview(&mut self.gpu, "Curves");
+                    keep = false;
+                } else if cancel {
+                    self.canvas.cancel_preview();
+                    keep = false;
+                } else if changed {
+                    self.dialog = std::mem::replace(&mut d, Dialog::None);
+                    self.update_filter_preview();
+                    return;
+                }
+            }
             Dialog::Filter { kind, a, b, c } => {
                 let title = match kind {
                     FilterKind::HueSat => "Hue / Saturation",
@@ -1738,6 +2042,8 @@ impl App {
                             ("W", "Magic wand, Shift adds, Alt subtracts"),
                             ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
                             ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
+                            ("Ctrl + click layer", "Select the layer's pixels"),
+                            ("Ctrl+L / Ctrl+M / Ctrl+U", "Levels / curves / hue and saturation"),
                             ("Del / Alt+Del", "Clear / fill selection"),
                             ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
                             ("Tab", "Canvas only, hide every panel"),
@@ -2145,20 +2451,26 @@ fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f32; 3], zon
     let half = r_in * 0.68;
     let sq = Rect::from_center_size(c, vec2(half * 2.0, half * 2.0));
     let p = ui.painter_at(rect);
-
+    // Meshes get no anti-aliasing from egui, so the ring fades out over one screen pixel
+    // on both edges itself.
+    let feather = 0.5 / ui.ctx().pixels_per_point();
     let mut mesh = egui::Mesh::default();
-    let n = 120;
+    let n = 180;
     for i in 0..=n {
         let t = i as f32 / n as f32;
         let a = t * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         let col = c32(hsv_to_rgb(t, 1.0, 1.0));
         let (s, co) = a.sin_cos();
-        mesh.colored_vertex(pos2(c.x + co * r_in, c.y + s * r_in), col);
-        mesh.colored_vertex(pos2(c.x + co * r_out, c.y + s * r_out), col);
+        for (r, k) in [(r_in - feather, Color32::TRANSPARENT), (r_in + feather, col), (r_out - feather, col), (r_out + feather, Color32::TRANSPARENT)] {
+            mesh.colored_vertex(pos2(c.x + co * r, c.y + s * r), k);
+        }
         if i > 0 {
-            let b = (i * 2) as u32;
-            mesh.add_triangle(b - 2, b - 1, b);
-            mesh.add_triangle(b - 1, b + 1, b);
+            let b = (i * 4) as u32;
+            for k in 0..3 {
+                let (a0, a1, b0, b1) = (b - 4 + k, b - 3 + k, b + k, b + 1 + k);
+                mesh.add_triangle(a0, a1, b0);
+                mesh.add_triangle(a1, b1, b0);
+            }
         }
     }
     p.add(Shape::mesh(mesh));
@@ -2183,6 +2495,7 @@ fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f32; 3], zon
         }
     }
     p.add(Shape::mesh(mesh));
+    p.rect_stroke(sq, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_black_alpha(90)), StrokeKind::Outside);
 
     let mut changed = false;
     if let Some(pos) = resp.interact_pointer_pos() {
@@ -2217,11 +2530,133 @@ fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f32; 3], zon
 
     let a = hsv[0] * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
     let hm = pos2(c.x + a.cos() * (r_in + r_out) * 0.5, c.y + a.sin() * (r_in + r_out) * 0.5);
-    p.circle_stroke(hm, (r_out - r_in) * 0.42, Stroke::new(2.0, Color32::WHITE));
-    p.circle_stroke(hm, (r_out - r_in) * 0.42 + 1.5, Stroke::new(1.0, Color32::BLACK));
+    let hr = (r_out - r_in) * 0.5;
+    p.circle_filled(hm, hr, c32(hsv_to_rgb(hsv[0], 1.0, 1.0)));
+    p.circle_stroke(hm, hr, Stroke::new(2.0, Color32::WHITE));
+    p.circle_stroke(hm, hr + 1.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
     let sm = pos2(sq.min.x + hsv[1] * sq.width(), sq.min.y + (1.0 - hsv[2]) * sq.height());
-    p.circle_stroke(sm, 6.0, Stroke::new(2.0, Color32::WHITE));
-    p.circle_stroke(sm, 7.5, Stroke::new(1.0, Color32::BLACK));
+    p.circle_filled(sm, 6.5, c32(hsv_to_rgb(hsv[0], hsv[1], hsv[2])));
+    p.circle_stroke(sm, 6.5, Stroke::new(2.0, Color32::WHITE));
+    p.circle_stroke(sm, 8.0, Stroke::new(1.0, Color32::from_black_alpha(160)));
+    changed
+}
+
+fn draw_histogram(p: &egui::Painter, r: Rect, hist: &[u32]) {
+    p.rect_filled(r, CornerRadius::same(4), PANEL_DARK);
+    let peak = hist.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let bw = r.width() / 256.0;
+    for (i, &c) in hist.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        // Square root keeps small counts visible next to a tall peak.
+        let h = (c as f32 / peak).sqrt() * (r.height() - 4.0);
+        let x = r.min.x + i as f32 * bw;
+        p.rect_filled(Rect::from_min_max(pos2(x, r.max.y - h), pos2(x + bw.max(1.0), r.max.y)), CornerRadius::ZERO, Color32::from_gray(92));
+    }
+}
+
+/// Curve editor: points in 0..1, endpoints stay at the left and right edges.
+fn curves_editor(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, ch: usize, drag: &mut Option<usize>, hist: &[u32]) -> bool {
+    let size = 260.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
+    let p = ui.painter_at(r.expand(8.0));
+    draw_histogram(&p, r, hist);
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        p.line_segment([pos2(r.min.x + t * size, r.min.y), pos2(r.min.x + t * size, r.max.y)], Stroke::new(1.0, LINE));
+        p.line_segment([pos2(r.min.x, r.min.y + t * size), pos2(r.max.x, r.min.y + t * size)], Stroke::new(1.0, LINE));
+    }
+    p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, Color32::from_gray(70)));
+    let to_s = |q: [f32; 2]| pos2(r.min.x + q[0] * size, r.max.y - q[1] * size);
+    let to_q = |s: Pos2| [((s.x - r.min.x) / size).clamp(0.0, 1.0), ((r.max.y - s.y) / size).clamp(0.0, 1.0)];
+    let mut changed = false;
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.drag_started() || resp.clicked() {
+            *drag = pts.iter().position(|q| to_s(*q).distance(pos) < 9.0);
+            if drag.is_none() {
+                pts.push(to_q(pos));
+                pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                *drag = pts.iter().position(|q| to_s(*q).distance(pos) < 1.0);
+                changed = true;
+            }
+        }
+        if let Some(i) = *drag {
+            if resp.dragged() && i < pts.len() {
+                let q = to_q(pos);
+                let last = pts.len() - 1;
+                let off = pos.x < r.min.x - 16.0 || pos.x > r.max.x + 16.0 || pos.y < r.min.y - 16.0 || pos.y > r.max.y + 16.0;
+                if off && i != 0 && i != last {
+                    pts.remove(i);
+                    *drag = None;
+                } else {
+                    // Keep the order: a point stays between its neighbours.
+                    let lo = if i == 0 { 0.0 } else { pts[i - 1][0] + 0.01 };
+                    let hi = if i == last { 1.0 } else { pts[i + 1][0] - 0.01 };
+                    pts[i] = [q[0].clamp(lo, hi.max(lo)), q[1]];
+                }
+                changed = true;
+            }
+        }
+    }
+    if !resp.dragged() && !resp.is_pointer_button_down_on() {
+        *drag = None;
+    }
+    let col = [Color32::from_gray(235), Color32::from_rgb(235, 90, 80), Color32::from_rgb(110, 210, 120), Color32::from_rgb(100, 150, 245)][ch];
+    let table = crate::raster::curve_table(pts);
+    let line: Vec<Pos2> = table.iter().enumerate().map(|(i, &y)| to_s([i as f32 / 255.0, y])).collect();
+    p.add(Shape::line(line, Stroke::new(2.0, col)));
+    for q in pts.iter() {
+        let s = to_s(*q);
+        p.circle_filled(s, 4.5, PANEL_DARK);
+        p.circle_stroke(s, 4.5, Stroke::new(1.5, col));
+    }
+    changed
+}
+
+/// A labelled colour rail:`value` is 0..1, shown as 0..`scale`; `col(t)` paints the rail.
+fn gradient_slider(ui: &mut Ui, label: &str, value: &mut f32, scale: f32, col: impl Fn(f32) -> [f32; 3]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(12.0, 18.0), egui::Label::new(egui::RichText::new(label).color(TEXT_DIM).size(11.5)));
+        let w = (ui.available_width() - 52.0).max(60.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
+        let rail = rect.shrink2(vec2(0.0, 4.0));
+        let p = ui.painter();
+        let mut mesh = egui::Mesh::default();
+        let n = 32;
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let c = c32(col(t));
+            let x = rail.min.x + t * rail.width();
+            mesh.colored_vertex(pos2(x, rail.min.y), c);
+            mesh.colored_vertex(pos2(x, rail.max.y), c);
+            if i > 0 {
+                let b = (i * 2) as u32;
+                mesh.add_triangle(b - 2, b - 1, b);
+                mesh.add_triangle(b - 1, b + 1, b);
+            }
+        }
+        p.add(Shape::mesh(mesh));
+        p.rect_stroke(rail, CornerRadius::same(2), Stroke::new(1.0, Color32::from_black_alpha(120)), StrokeKind::Outside);
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - rail.min.x) / rail.width()).clamp(0.0, 1.0);
+            if (t - *value).abs() > 1e-5 {
+                *value = t;
+                changed = true;
+            }
+        }
+        let kx = rail.min.x + value.clamp(0.0, 1.0) * rail.width();
+        let knob = Rect::from_center_size(pos2(kx, rect.center().y), vec2(6.0, 16.0));
+        p.rect_filled(knob, CornerRadius::same(2), c32(col(*value)));
+        p.rect_stroke(knob, CornerRadius::same(2), Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+        let mut shown = (*value * scale).round();
+        let r = ui.add(egui::DragValue::new(&mut shown).range(0.0..=scale).speed(1.0).max_decimals(0));
+        if r.changed() {
+            *value = (shown / scale).clamp(0.0, 1.0);
+            changed = true;
+        }
+    });
     changed
 }
 

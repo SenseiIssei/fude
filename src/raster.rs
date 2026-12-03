@@ -410,3 +410,95 @@ pub fn combine(base: Option<&[u8]>, new: Vec<u8>, mode: SelMode) -> Vec<u8> {
         (SelMode::Intersect, Some(b)) => b.iter().zip(new).map(|(a, n)| (*a).min(n)).collect(),
     }
 }
+
+/// A smooth curve through control points (0..1 both ways), sampled at 256 inputs.
+/// Monotone cubic (Fritsch-Carlson), so it never overshoots between points.
+pub fn curve_table(pts: &[[f32; 2]]) -> [f32; 256] {
+    let mut p: Vec<[f32; 2]> = pts.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    p.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4);
+    let mut out = [0.0f32; 256];
+    if p.len() < 2 {
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = i as f32 / 255.0;
+        }
+        return out;
+    }
+    let n = p.len();
+    let d: Vec<f32> = (0..n - 1).map(|i| (p[i + 1][1] - p[i][1]) / (p[i + 1][0] - p[i][0])).collect();
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        m[i] = if d[i - 1] * d[i] <= 0.0 { 0.0 } else { (d[i - 1] + d[i]) * 0.5 };
+    }
+    for i in 0..n - 1 {
+        if d[i] == 0.0 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let (a, b) = (m[i] / d[i], m[i + 1] / d[i]);
+            let s = a * a + b * b;
+            if s > 9.0 {
+                let t = 3.0 / s.sqrt();
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
+            }
+        }
+    }
+    for (k, o) in out.iter_mut().enumerate() {
+        let x = k as f32 / 255.0;
+        let y = if x <= p[0][0] {
+            p[0][1]
+        } else if x >= p[n - 1][0] {
+            p[n - 1][1]
+        } else {
+            let i = p.windows(2).position(|w| x <= w[1][0]).unwrap_or(n - 2);
+            let h = p[i + 1][0] - p[i][0];
+            let t = (x - p[i][0]) / h;
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * p[i][1] + (t3 - 2.0 * t2 + t) * h * m[i] + (-2.0 * t3 + 3.0 * t2) * p[i + 1][1] + (t3 - t2) * h * m[i + 1]
+        };
+        *o = y.clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// Levels: input black and white point, gamma, output black and white (0..255, gamma 0.1..10).
+pub fn levels_table(v: [f32; 5]) -> [f32; 256] {
+    let [lo, hi, gamma, olo, ohi] = v;
+    let mut out = [0.0f32; 256];
+    for (k, o) in out.iter_mut().enumerate() {
+        let t = ((k as f32 - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0);
+        let t = t.powf(1.0 / gamma.max(0.01));
+        *o = ((olo + t * (ohi - olo)) / 255.0).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// Packs per channel tables (master applied after each channel) into 256 RGBA texels.
+pub fn pack_lut(master: &[f32; 256], chans: [&[f32; 256]; 3]) -> Vec<u8> {
+    let mut out = vec![255u8; 256 * 4];
+    for i in 0..256 {
+        for c in 0..3 {
+            let v = chans[c][i];
+            let j = (v * 255.0).round() as usize;
+            out[i * 4 + c] = (master[j.min(255)] * 255.0).round() as u8;
+        }
+    }
+    out
+}
+
+/// Luminance histogram of premultiplied RGBA, ignoring empty pixels.
+pub fn histogram(rgba: &[u8]) -> Vec<u32> {
+    let mut h = vec![0u32; 256];
+    for p in rgba.chunks_exact(4) {
+        let a = p[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        let y = (p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8;
+        h[((y * 255 + a / 2) / a).min(255) as usize] += 1;
+    }
+    h
+}

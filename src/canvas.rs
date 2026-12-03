@@ -246,6 +246,8 @@ pub enum Filter {
     FlipV,
     Posterize { levels: f32 },
     Sharpen { amount: f32 },
+    /// Per channel table set with `set_lut` (levels, curves).
+    Lut,
 }
 
 /// One reversible step. Applying an op returns the op that undoes it.
@@ -293,6 +295,7 @@ pub struct Canvas {
     /// Full size scratch, only alive while a filter preview is shown.
     scratch: Option<Tex>,
     tmp: Option<Tex>,
+    lut: Option<Tex>,
     mask: Tex,
     pub sel: Option<Selection>,
     stroke: Option<ActiveStroke>,
@@ -345,6 +348,7 @@ impl Canvas {
             comp_n: usize::MAX,
             scratch: None,
             tmp: None,
+            lut: None,
             mask: Tex::new(
                 d,
                 "stroke mask",
@@ -734,6 +738,115 @@ impl Canvas {
         }
         self.set_size(gpu, w, h);
         self.push_history(label, vec![Op::Resize { w: ow, h: oh, texs: old }]);
+    }
+
+    /// Turns or mirrors the whole picture, every layer, as one history step.
+    /// `how`: 1 quarter turn clockwise, 2 half turn, 3 quarter turn anticlockwise,
+    /// 4 mirror left to right, 5 mirror top to bottom.
+    pub fn reorient(&mut self, gpu: &mut Gpu, how: u8, label: &'static str) {
+        let (ow, oh) = (self.w as usize, self.h as usize);
+        let (nw, nh) = if how == 1 || how == 3 { (oh, ow) } else { (ow, oh) };
+        let mut old = Vec::with_capacity(self.layers.len());
+        // One layer at a time on the CPU: exact, and only one layer's pixels held at once.
+        let mut out = vec![0u8; nw * nh * 4];
+        for i in 0..self.layers.len() {
+            if self.layers[i].group {
+                continue;
+            }
+            let px = self.read_layer(gpu, i);
+            for y in 0..oh {
+                let row = &px[y * ow * 4..(y + 1) * ow * 4];
+                for x in 0..ow {
+                    let (nx, ny) = match how {
+                        1 => (oh - 1 - y, x),
+                        2 => (ow - 1 - x, oh - 1 - y),
+                        3 => (y, ow - 1 - x),
+                        4 => (ow - 1 - x, y),
+                        _ => (x, oh - 1 - y),
+                    };
+                    let d = (ny * nw + nx) * 4;
+                    out[d..d + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+                }
+            }
+            let tex = Tex::layer(&gpu.device, "layer", nw as u32, nh as u32);
+            gpu.write_rgba(&tex.texture, 0, 0, nw as u32, nh as u32, &out, 4);
+            let l = &mut self.layers[i];
+            old.push((l.id, std::mem::replace(&mut l.tex, tex)));
+            l.rev += 1;
+        }
+        self.set_size(gpu, nw as u32, nh as u32);
+        self.push_history(label, vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old }]);
+    }
+
+    /// Selection mask from the active layer's alpha (Ctrl+click on a thumbnail).
+    pub fn alpha_mask(&self, gpu: &Gpu, i: usize) -> Vec<u8> {
+        let px = self.read_layer(gpu, i);
+        px.chunks_exact(4).map(|p| p[3]).collect()
+    }
+
+    /// Merges every shown layer into one at the bottom; hidden layers stay as they are.
+    pub fn merge_visible(&mut self, gpu: &mut Gpu) -> bool {
+        let shown: Vec<usize> = (0..self.layers.len()).filter(|&i| !self.layers[i].group && self.shows(i)).collect();
+        if shown.len() < 2 {
+            return false;
+        }
+        self.flatten_where(gpu, |c, i| !c.layers[i].group && c.shows(i), "Merge visible", "Merged")
+    }
+
+    /// One layer holding the whole picture; hidden layers and groups are dropped.
+    pub fn flatten_image(&mut self, gpu: &mut Gpu) -> bool {
+        if self.layers.len() < 2 {
+            return false;
+        }
+        self.flatten_where(gpu, |_, _| true, "Flatten image", "Background")
+    }
+
+    /// Replaces the layers `take` picks with one layer holding the current picture of the
+    /// shown ones, placed where the lowest of them was.
+    fn flatten_where(&mut self, gpu: &mut Gpu, take: impl Fn(&Canvas, usize) -> bool, label: &'static str, name: &str) -> bool {
+        self.settle(gpu);
+        let picked: Vec<usize> = (0..self.layers.len()).filter(|&i| take(self, i)).collect();
+        let Some(&low) = picked.first() else { return false };
+        // The picture of what is shown among the picked layers: hide the rest for one pass.
+        let keep: Vec<(usize, bool)> = (0..self.layers.len()).filter(|i| !picked.contains(i)).map(|i| (i, self.layers[i].visible)).collect();
+        for &(i, _) in &keep {
+            if !self.layers[i].group {
+                self.layers[i].visible = false;
+            }
+        }
+        self.full_dirty = true;
+        self.settle(gpu);
+        let layer = self.create_layer(gpu, name, None);
+        let mut enc = gpu.encoder("flatten");
+        gpu::copy_region(&mut enc, &self.comp[self.final_idx].texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+        gpu.submit(enc);
+        for (i, v) in keep {
+            self.layers[i].visible = v;
+        }
+        // The result already holds every group's opacity and blend, so it goes to the top
+        // level: below the top level item the lowest picked layer belongs to.
+        let mut top = low;
+        while let Some(p) = self.index_of(self.layers[top].parent).filter(|_| self.layers[top].parent != 0) {
+            top = p;
+        }
+        let top_id = self.layers[top].id;
+        let id = layer.id;
+        let mut ops = Vec::with_capacity(picked.len() + 1);
+        for &j in picked.iter().rev() {
+            let l = self.layers.remove(j);
+            ops.push(Op::Insert { index: j, layer: Box::new(l) });
+        }
+        // Groups whose layers were merged stay, empty, like Photoshop keeps them.
+        let at = match self.index_of(top_id) {
+            Some(t) => self.block_start(t),
+            None => low.min(self.layers.len()),
+        };
+        self.layers.insert(at, layer);
+        ops.push(Op::Remove { id });
+        self.active = at;
+        self.full_dirty = true;
+        self.push_history(label, ops);
+        true
     }
 
     pub fn undo(&mut self, gpu: &Gpu) -> Option<&'static str> {
@@ -1688,6 +1801,7 @@ impl Canvas {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(orig) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sel) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(self.lut.as_ref().map(|t| &t.view).unwrap_or(&gpu.white.view)) },
             ],
         });
         let mut pass = gpu::load_pass(enc, dst, "filter");
@@ -1729,6 +1843,7 @@ impl Canvas {
                     Filter::FlipV => FilterUniform { mode: 6, ..base },
                     Filter::Posterize { levels } => FilterUniform { mode: 7, params: [levels, 0.0, 0.0, 0.0], ..base },
                     Filter::Sharpen { amount } => FilterUniform { mode: 8, params: [amount, 0.0, 0.0, 0.0], ..base },
+                    Filter::Lut => FilterUniform { mode: 9, ..base },
                     Filter::Blur { .. } => unreachable!(),
                 };
                 self.filter_pass(gpu, &mut enc, u, lv, lv, scratch);
@@ -1742,6 +1857,7 @@ impl Canvas {
     pub fn apply_preview(&mut self, gpu: &mut Gpu, label: &'static str) {
         let Some(id) = self.preview.take() else { return };
         self.tmp = None;
+        self.lut = None;
         let Some(scratch) = self.scratch.take() else { return };
         let Some(i) = self.index_of(id) else { return };
         let full = self.full();
@@ -1756,10 +1872,21 @@ impl Canvas {
     }
 
     pub fn cancel_preview(&mut self) {
+        self.lut = None;
         if self.preview.take().is_some() {
             self.tmp = None;
             self.scratch = None;
             self.full_dirty = true;
+        }
+    }
+
+    /// Sets the 256 entry RGBA table that `Filter::Lut` applies (1 KB on the GPU).
+    pub fn set_lut(&mut self, gpu: &Gpu, rgba: &[u8]) {
+        if self.lut.is_none() {
+            self.lut = Some(Tex::layer(&gpu.device, "lut", 256, 1));
+        }
+        if let Some(t) = &self.lut {
+            gpu.write_rgba(&t.texture, 0, 0, 256, 1, rgba, 4);
         }
     }
 

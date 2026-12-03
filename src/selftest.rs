@@ -774,6 +774,92 @@ impl App {
         self.test_frame();
         let _ = self.shot(&dir.join("groups.png"));
 
+        // Levels and curves: one table per channel, previewed, applied, undone.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let li = self.canvas.active;
+        let lid = self.canvas.layers[li].id;
+        self.fill_rect([100.0, 100.0], [200.0, 200.0], [0.5, 0.5, 0.5]);
+        let grey = self.layer_px(150, 150);
+        self.actions.push(Action::LevelsDialog);
+        self.test_frame();
+        if let crate::app::Dialog::Levels { v, .. } = &mut self.dialog {
+            *v = [0.0, 128.0, 1.0, 0.0, 255.0];
+        }
+        self.update_filter_preview();
+        self.test_frame();
+        self.canvas.apply_preview(&mut self.gpu, "Levels");
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
+        let lv = self.layer_px(150, 150);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, lv[0] > 240 && lv[3] == 255 && self.layer_px(150, 150) == grey, &format!("levels white point 128 lifts grey to white, undo restores ({grey:?} -> {lv:?})"));
+        self.actions.push(Action::CurvesDialog);
+        self.test_frame();
+        if let crate::app::Dialog::Curves { pts, .. } = &mut self.dialog {
+            pts[0] = vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]];
+            pts[3] = vec![[0.0, 0.0], [1.0, 0.0]];
+        }
+        self.update_filter_preview();
+        self.test_frame();
+        self.canvas.apply_preview(&mut self.gpu, "Curves");
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
+        let cv = self.layer_px(150, 150);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, (185..=220).contains(&cv[0]) && cv[1] == cv[0] && cv[2] == 0 && self.layer_px(150, 150) == grey, &format!("curves bend the master and zero the blue channel ({cv:?})"));
+        // Select the layer's pixels.
+        self.actions.push(Action::SelectLayerPixels);
+        self.test_frame();
+        let lb = self.canvas.sel.as_ref().map(|s| s.bounds);
+        check(&mut r, lb == Some(crate::canvas::IRect::new(100, 100, 200, 200)), &format!("select layer pixels takes the painted area ({lb:?})"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        // Rotate the whole image a quarter turn and back.
+        let t0 = Instant::now();
+        self.actions.push(Action::Reorient(1));
+        self.test_frame();
+        let rot_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let (rw, rh) = (self.canvas.w, self.canvas.h);
+        let turned = self.layer_px(1349, 150);
+        let empty = self.layer_px(150, 150);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, (rw, rh) == (1500, 2400) && turned == grey && empty[3] == 0 && (self.canvas.w, self.canvas.h) == (2400, 1500) && self.layer_px(150, 150) == grey, &format!("rotate image 90° turns every layer, undo turns it back ({rot_ms:.0} ms)"));
+        self.actions.push(Action::Reorient(4));
+        self.test_frame();
+        let fl = self.layer_px(2249, 150);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, fl == grey && self.layer_px(150, 150) == grey, "flip image horizontally and back");
+        // Merge visible and flatten keep the look and undo brings every layer back.
+        let spots = [(150, 150), (1050, 1300), (1710, 950), (400, 375)];
+        let look = |app: &mut App| spots.map(|(x, y)| app.comp_px(x, y));
+        let before = look(self);
+        let n_before = self.canvas.layers.len();
+        let groups = self.canvas.layers.iter().filter(|l| l.group).count();
+        self.actions.push(Action::MergeVisible);
+        self.test_frame();
+        let mv = (self.canvas.layers.len(), look(self));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let mv_back = self.canvas.layers.len() == n_before && look(self) == before;
+        check(&mut r, mv.0 < n_before && mv.1 == before && mv_back, &format!("merge visible keeps the picture ({n_before} -> {} layers), undo restores", mv.0));
+        self.actions.push(Action::FlattenImage);
+        self.test_frame();
+        let fi = (self.canvas.layers.len(), look(self));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let fi_back = self.canvas.layers.len() == n_before && self.canvas.layers.iter().filter(|l| l.group).count() == groups && look(self) == before;
+        check(&mut r, fi.0 == 1 && fi.1 == before && fi_back, &format!("flatten image gives one layer that looks the same ({:?} vs {:?}), undo restores", fi.1, before));
+        if let Some(i) = self.canvas.layers.iter().position(|l| l.id == lid) {
+            self.canvas.active = i;
+            self.actions.push(Action::DeleteLayer);
+            self.test_frame();
+        }
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
@@ -782,6 +868,38 @@ impl App {
             Ok(()) => check(&mut r, true, &format!("screenshot {}", shot.display())),
             Err(e) => check(&mut r, false, &format!("screenshot: {e}")),
         }
+        // The two tone dialogs, on the layer with the most going on.
+        if let Some(i) = self.canvas.layers.iter().position(|l| !l.group && l.visible) {
+            self.canvas.active = i;
+        }
+        // Windows fade in over a few frames.
+        let settle = |app: &mut App| {
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                app.test_frame();
+            }
+        };
+        self.actions.push(Action::LevelsDialog);
+        self.test_frame();
+        if let crate::app::Dialog::Levels { v, .. } = &mut self.dialog {
+            *v = [20.0, 230.0, 1.3, 0.0, 255.0];
+        }
+        self.update_filter_preview();
+        settle(self);
+        let _ = self.shot(&dir.join("levels.png"));
+        self.canvas.cancel_preview();
+        self.dialog = crate::app::Dialog::None;
+        self.actions.push(Action::CurvesDialog);
+        self.test_frame();
+        if let crate::app::Dialog::Curves { pts, .. } = &mut self.dialog {
+            pts[0] = vec![[0.0, 0.0], [0.3, 0.2], [0.7, 0.85], [1.0, 1.0]];
+        }
+        self.update_filter_preview();
+        settle(self);
+        let _ = self.shot(&dir.join("curves.png"));
+        self.canvas.cancel_preview();
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
         self.view.zoom = 2.5;
         self.view.rot = 0.4;
         self.view.flip = true;

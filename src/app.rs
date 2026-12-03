@@ -180,7 +180,17 @@ pub const MIN_ZOOM: f32 = 0.01;
 pub const MAX_ZOOM: f32 = 64.0;
 /// Time constant of the view easing. About 3 of these until the change is done.
 const EASE: f32 = 0.05;
-const GROUP_NO_PIXELS: &str = "A group holds layers but has no pixels. Pick a layer inside it";
+/// Output equals input: the channel tables levels leaves alone.
+static IDENTITY_TABLE: [f32; 256] = {
+    let mut t = [0.0f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    t
+};
+const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
@@ -211,6 +221,11 @@ pub enum Dialog {
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
     Shortcuts,
+    /// Input black, input white, gamma, output black, output white; histogram of the layer.
+    Levels { v: [f32; 5], hist: Vec<u32> },
+    /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
+    /// being dragged.
+    Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,6 +252,13 @@ pub enum Action {
     Ungroup,
     MoveLayerUp,
     MoveLayerDown,
+    /// 1 turn right, 2 half turn, 3 turn left, 4 mirror left-right, 5 mirror top-bottom.
+    Reorient(u8),
+    SelectLayerPixels,
+    MergeVisible,
+    FlattenImage,
+    LevelsDialog,
+    CurvesDialog,
     ToggleClip,
     Copy,
     CopyMerged,
@@ -1628,6 +1650,8 @@ impl App {
                     (true, "i") if shift => Some(Action::InvertSel),
                     (true, "i") => Some(Action::Invert),
                     (true, "u") => Some(Action::Filter(FilterKind::HueSat)),
+                    (true, "l") => Some(Action::LevelsDialog),
+                    (true, "m") => Some(Action::CurvesDialog),
                     (true, "0") => Some(Action::Fit),
                     (true, "1") => Some(Action::ActualSize),
                     (true, "+") | (true, "=") => Some(Action::ZoomIn),
@@ -1762,6 +1786,8 @@ impl App {
                     | Action::FlipLayerH
                     | Action::FlipLayerV
                     | Action::ToggleClip
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
             )
         {
             self.say(GROUP_NO_PIXELS);
@@ -1909,6 +1935,56 @@ impl App {
             }
             Action::MoveLayerUp => self.canvas.move_up(),
             Action::MoveLayerDown => self.canvas.move_down(),
+            Action::Reorient(how) => {
+                let label = match how {
+                    1 => "Rotate 90° right",
+                    2 => "Rotate 180°",
+                    3 => "Rotate 90° left",
+                    4 => "Flip image horizontally",
+                    _ => "Flip image vertically",
+                };
+                self.canvas.reorient(&mut self.gpu, how, label);
+                if how == 1 || how == 3 {
+                    self.fit_view();
+                }
+                self.say(label);
+            }
+            Action::SelectLayerPixels => {
+                let i = self.canvas.active;
+                if self.canvas.active_is_group() {
+                    self.say(GROUP_NO_PIXELS);
+                } else {
+                    let mask = self.canvas.alpha_mask(&self.gpu, i);
+                    let mode = self.sel_mode_now();
+                    self.set_selection_mask(mask, mode);
+                    if self.canvas.sel.is_none() {
+                        self.say("The layer is empty");
+                    }
+                }
+            }
+            Action::MergeVisible => {
+                if self.canvas.merge_visible(&mut self.gpu) {
+                    self.say("Visible layers merged");
+                } else {
+                    self.say("Fewer than two visible layers");
+                }
+            }
+            Action::FlattenImage => {
+                if self.canvas.flatten_image(&mut self.gpu) {
+                    self.say("Flattened into one layer");
+                }
+            }
+            Action::LevelsDialog => {
+                let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
+                self.dialog = Dialog::Levels { v: [0.0, 255.0, 1.0, 0.0, 255.0], hist };
+                self.update_filter_preview();
+            }
+            Action::CurvesDialog => {
+                let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
+                let line = vec![[0.0, 0.0], [1.0, 1.0]];
+                self.dialog = Dialog::Curves { pts: [line.clone(), line.clone(), line.clone(), line], ch: 0, drag: None, hist };
+                self.update_filter_preview();
+            }
             Action::ClearLayer => self.canvas.clear_layer(&mut self.gpu),
             Action::FillFg => {
                 let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
@@ -2012,6 +2088,22 @@ impl App {
     }
 
     pub fn update_filter_preview(&mut self) {
+        let lut = match &self.dialog {
+            Dialog::Levels { v, .. } => {
+                let t = raster::levels_table(*v);
+                Some(raster::pack_lut(&t, [&IDENTITY_TABLE; 3]))
+            }
+            Dialog::Curves { pts, .. } => {
+                let [m, r, g, b] = [0, 1, 2, 3].map(|k| raster::curve_table(&pts[k]));
+                Some(raster::pack_lut(&m, [&r, &g, &b]))
+            }
+            _ => None,
+        };
+        if let Some(lut) = lut {
+            self.canvas.set_lut(&self.gpu, &lut);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut);
+            return;
+        }
         if let Dialog::Filter { kind, a, b, c } = self.dialog {
             let f = match kind {
                 FilterKind::HueSat => Filter::HueSat { hue: a / 360.0, sat: b / 100.0, light: c / 100.0 },
