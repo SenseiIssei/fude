@@ -112,6 +112,18 @@ struct Smudge {
     strength: f32,
 }
 
+/// A gradient being dragged out on the active layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    /// Straight colours at the start and end.
+    pub c0: [f32; 4],
+    pub c1: [f32; 4],
+    pub radial: bool,
+    pub opacity: f32,
+}
+
 /// Free transform in progress: floating pixels shown scaled and rotated over the rest.
 pub struct Xform {
     pub layer: u64,
@@ -196,6 +208,8 @@ pub enum Op {
     Remove { id: u64 },
     Props { id: u64, props: LayerProps },
     Order { ids: Vec<u64> },
+    /// The whole document changed size: every layer's pixels at that size.
+    Resize { w: u32, h: u32, texs: Vec<(u64, Tex)> },
 }
 
 impl Op {
@@ -203,6 +217,7 @@ impl Op {
         match self {
             Op::Pixels { tex, .. } => tex.bytes(),
             Op::Insert { layer, .. } => layer.tex.bytes(),
+            Op::Resize { texs, .. } => texs.iter().map(|(_, t)| t.bytes()).sum(),
             _ => 64,
         }
     }
@@ -240,10 +255,24 @@ pub struct Canvas {
     pub preview: Option<u64>,
     pub xform: Option<Xform>,
     xform_due: bool,
+    pub grad: Option<Gradient>,
+    grad_due: bool,
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub modified: bool,
     pub revision: u64,
+}
+
+/// Tight bounds of every pixel with some alpha in a row major RGBA image.
+fn alpha_bounds(px: &[u8], w: u32) -> IRect {
+    let mut r = IRect::EMPTY;
+    for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
+        if let Some(x0) = row.chunks_exact(4).position(|p| p[3] > 0) {
+            let x1 = row.chunks_exact(4).rposition(|p| p[3] > 0).unwrap_or(x0);
+            r = r.union(&IRect::new(x0 as i32, y as i32, x1 as i32 + 1, y as i32 + 1));
+        }
+    }
+    r
 }
 
 fn premul(c: [f32; 3], a: f32) -> wgpu::Color {
@@ -286,6 +315,8 @@ impl Canvas {
             preview: None,
             xform: None,
             xform_due: false,
+            grad: None,
+            grad_due: false,
             undo: Vec::new(),
             redo: Vec::new(),
             modified: false,
@@ -459,7 +490,96 @@ impl Canvas {
                 self.full_dirty = true;
                 Some(Op::Order { ids: old })
             }
+            Op::Resize { w, h, texs } => {
+                let (ow, oh) = (self.w, self.h);
+                let mut old = Vec::with_capacity(texs.len());
+                for (id, tex) in texs {
+                    if let Some(i) = self.index_of(id) {
+                        let l = &mut self.layers[i];
+                        old.push((id, std::mem::replace(&mut l.tex, tex)));
+                        l.rev += 1;
+                    }
+                }
+                self.set_size(gpu, w, h);
+                Some(Op::Resize { w: ow, h: oh, texs: old })
+            }
         }
+    }
+
+    /// New document size: rebuilds the size bound working textures and drops anything
+    /// tied to the old pixels (selection, previews).
+    fn set_size(&mut self, gpu: &Gpu, w: u32, h: u32) {
+        let d = &gpu.device;
+        self.w = w;
+        self.h = h;
+        self.comp = [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)];
+        self.mask = Tex::new(
+            d,
+            "stroke mask",
+            w,
+            h,
+            gpu::MASK_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+        );
+        self.final_idx = 0;
+        self.comp_n = usize::MAX;
+        self.scratch = None;
+        self.tmp = None;
+        self.sel = None;
+        self.xform = None;
+        self.xform_due = false;
+        self.grad = None;
+        self.grad_due = false;
+        self.preview = None;
+        self.move_offset = None;
+        self.dirty = None;
+        self.full_dirty = true;
+    }
+
+    /// Changes the document size for every layer as one history step. `offset` is where the
+    /// old top left corner lands (canvas size, crop); `None` scales the pixels instead.
+    pub fn resize(&mut self, gpu: &mut Gpu, w: u32, h: u32, offset: Option<[i32; 2]>, label: &'static str) {
+        if (w, h) == (self.w, self.h) && offset.is_none_or(|o| o == [0, 0]) {
+            return;
+        }
+        let (ow, oh) = (self.w, self.h);
+        let mut old = Vec::with_capacity(self.layers.len());
+        for i in 0..self.layers.len() {
+            let tex = Tex::layer(&gpu.device, "layer", w, h);
+            let mut enc = gpu.encoder("resize");
+            match offset {
+                Some([dx, dy]) => {
+                    gpu::clear_pass(&mut enc, &tex.view, wgpu::Color::TRANSPARENT);
+                    let dst = IRect::new(dx, dy, dx + ow as i32, dy + oh as i32).intersect(&IRect::full(w, h));
+                    if !dst.is_empty() {
+                        let s = (dst.x0 - dx, dst.y0 - dy);
+                        gpu::copy_region(&mut enc, &self.layers[i].tex.texture, (s.0 as u32, s.1 as u32), &tex.texture, (dst.x0 as u32, dst.y0 as u32), dst.w(), dst.h());
+                    }
+                }
+                None => {
+                    let u = gpu::XformUniform {
+                        inv: [ow as f32 / w as f32, 0.0, 0.0, oh as f32 / h as f32],
+                        center: [w as f32 * 0.5, h as f32 * 0.5],
+                        size: [ow as f32, oh as f32],
+                        has_base: 0,
+                        pad: [0; 3],
+                    };
+                    let off = gpu.arena.push(&u);
+                    let view = &self.layers[i].tex.view;
+                    let bind = gpu.pair_bind::<gpu::XformUniform>(view, view);
+                    let mut pass = gpu::load_pass(&mut enc, &tex.view, "scale");
+                    pass.set_pipeline(&gpu.xform_pipeline);
+                    pass.set_bind_group(0, &bind, &[off]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            gpu.submit(enc);
+            let l = &mut self.layers[i];
+            old.push((l.id, std::mem::replace(&mut l.tex, tex)));
+            l.rev += 1;
+        }
+        self.set_size(gpu, w, h);
+        self.push_history(label, vec![Op::Resize { w: ow, h: oh, texs: old }]);
     }
 
     pub fn undo(&mut self, gpu: &Gpu) -> Option<&'static str> {
@@ -952,6 +1072,9 @@ impl Canvas {
         if self.xform_due {
             self.draw_transform(gpu, enc);
         }
+        if self.grad_due {
+            self.draw_gradient(gpu, enc);
+        }
         // A clipped layer disappears with its base; a clipped layer with no base shows as normal.
         let visible: Vec<usize> = (0..self.layers.len())
             .filter(|&i| self.layers[i].visible && self.clip_base(i).is_none_or(|b| self.layers[b].visible))
@@ -1163,6 +1286,138 @@ impl Canvas {
         self.apply_preview(gpu, label);
     }
 
+    // ---------- gradient ----------
+
+    /// Shows a gradient over the active layer (redrawn once per frame while dragging).
+    pub fn set_gradient(&mut self, gpu: &Gpu, g: Gradient) {
+        let Some(layer) = self.layers.get(self.active) else { return };
+        if self.xform.is_some() || self.stroke.is_some() {
+            return;
+        }
+        if self.scratch.is_none() {
+            self.scratch = Some(Tex::layer(&gpu.device, "gradient preview", self.w, self.h));
+        }
+        self.preview = Some(layer.id);
+        self.grad = Some(g);
+        self.grad_due = true;
+        self.full_dirty = true;
+    }
+
+    fn draw_gradient(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder) {
+        self.grad_due = false;
+        let (Some(g), Some(scratch), Some(id)) = (self.grad, &self.scratch, self.preview) else { return };
+        let Some(layer) = self.layers.iter().find(|l| l.id == id) else { return };
+        let pm = |c: [f32; 4]| [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
+        let u = gpu::GradientUniform {
+            a: g.a,
+            b: g.b,
+            c0: pm(g.c0),
+            c1: pm(g.c1),
+            radial: g.radial as u32,
+            flags: (self.sel.is_some() as u32) | ((layer.lock_alpha as u32) << 1),
+            opacity: g.opacity,
+            pad: 0,
+        };
+        let off = gpu.arena.push(&u);
+        let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
+        let bind = gpu.pair_bind::<gpu::GradientUniform>(&layer.tex.view, sel);
+        let mut pass = gpu::load_pass(enc, &scratch.view, "gradient");
+        pass.set_pipeline(&gpu.gradient_pipeline);
+        pass.set_bind_group(0, &bind, &[off]);
+        pass.draw(0..3, 0..1);
+    }
+
+    pub fn apply_gradient(&mut self, gpu: &mut Gpu) {
+        if self.grad_due {
+            let mut enc = gpu.encoder("gradient");
+            self.draw_gradient(gpu, &mut enc);
+            gpu.submit(enc);
+        }
+        if self.grad.take().is_none() {
+            return;
+        }
+        let Some(id) = self.preview.take() else { return };
+        self.full_dirty = true;
+        let Some(scratch) = self.scratch.take() else { return };
+        let Some(i) = self.index_of(id) else { return };
+        let r = self.sel_clip(self.full());
+        if r.is_empty() {
+            return;
+        }
+        let mut enc = gpu.encoder("apply gradient");
+        let snap = self.snapshot(gpu, &mut enc, i, r);
+        gpu::copy_region(&mut enc, &scratch.texture, (r.x0 as u32, r.y0 as u32), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
+        gpu.submit(enc);
+        self.layers[i].rev += 1;
+        self.push_history("Gradient", vec![snap]);
+    }
+
+    pub fn cancel_gradient(&mut self) {
+        self.grad_due = false;
+        if self.grad.take().is_some() {
+            self.preview = None;
+            self.scratch = None;
+            self.full_dirty = true;
+        }
+    }
+
+    // ---------- clipboard ----------
+
+    /// Straight RGBA of the selection (or everything painted) on the active layer or the
+    /// whole picture, with where it came from. None when there is nothing to copy.
+    pub fn copy_pixels(&mut self, gpu: &mut Gpu, merged: bool) -> Option<(IRect, Vec<u8>)> {
+        let full = self.full();
+        let px = if merged {
+            self.read_composite(gpu)
+        } else {
+            self.read_layer(gpu, self.active)
+        };
+        let r = match &self.sel {
+            Some(s) => s.bounds.intersect(&full),
+            None => alpha_bounds(&px, self.w),
+        };
+        if r.is_empty() {
+            return None;
+        }
+        let (w, rw) = (self.w as usize, r.w() as usize);
+        let mut out = Vec::with_capacity(rw * r.h() as usize * 4);
+        for y in r.y0 as usize..r.y1 as usize {
+            let row = &px[(y * w + r.x0 as usize) * 4..(y * w + r.x1 as usize) * 4];
+            match &self.sel {
+                Some(s) => {
+                    let m = &s.mask[y * w + r.x0 as usize..y * w + r.x1 as usize];
+                    for (p, &m) in row.chunks_exact(4).zip(m) {
+                        out.extend(p.iter().map(|&v| ((v as u32 * m as u32 + 127) / 255) as u8));
+                    }
+                }
+                None => out.extend_from_slice(row),
+            }
+        }
+        drop(px);
+        crate::io::unpremultiply(&mut out);
+        Some((r, out))
+    }
+
+    /// A new layer above the active one holding premultiplied pixels with their top left
+    /// corner at `at` (cut off at the canvas edges).
+    pub fn paste_layer(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, rgba_premul: &[u8], at: [i32; 2]) {
+        let pos = (self.active + 1).min(self.layers.len());
+        let i = self.add_layer_raw(gpu, name, None, pos);
+        let dst = IRect::new(at[0], at[1], at[0] + w as i32, at[1] + h as i32).intersect(&self.full());
+        if !dst.is_empty() {
+            let (sx, sy) = ((dst.x0 - at[0]) as usize, (dst.y0 - at[1]) as usize);
+            let mut buf = Vec::with_capacity((dst.w() * dst.h() * 4) as usize);
+            for row in 0..dst.h() as usize {
+                let s = ((sy + row) * w as usize + sx) * 4;
+                buf.extend_from_slice(&rgba_premul[s..s + dst.w() as usize * 4]);
+            }
+            gpu.write_rgba(&self.layers[i].tex.texture, dst.x0 as u32, dst.y0 as u32, dst.w(), dst.h(), &buf, 4);
+        }
+        self.active = i;
+        let id = self.layers[i].id;
+        self.push_history("Paste", vec![Op::Remove { id }]);
+    }
+
     // ---------- free transform ----------
 
     /// Lifts the selection (or everything on the active layer) into a floating transform.
@@ -1179,20 +1434,7 @@ impl Canvas {
         let full = self.full();
         let rect = match &self.sel {
             Some(s) => s.bounds.intersect(&full),
-            None => {
-                // Tight bounds of everything painted on the layer.
-                let px = gpu.read_rgba(&layer.tex.texture, 0, 0, self.w, self.h);
-                let w = self.w as usize;
-                let mut r = IRect::EMPTY;
-                for (y, row) in px.chunks_exact(w * 4).enumerate() {
-                    let first = row.chunks_exact(4).position(|p| p[3] > 0);
-                    if let Some(x0) = first {
-                        let x1 = row.chunks_exact(4).rposition(|p| p[3] > 0).unwrap_or(x0);
-                        r = r.union(&IRect::new(x0 as i32, y as i32, x1 as i32 + 1, y as i32 + 1));
-                    }
-                }
-                r
-            }
+            None => alpha_bounds(&gpu.read_rgba(&layer.tex.texture, 0, 0, self.w, self.h), self.w),
         };
         if rect.is_empty() {
             return false;

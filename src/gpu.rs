@@ -122,6 +122,7 @@ pub struct Gpu {
     pub pair_layout: wgpu::BindGroupLayout,
     pub xform_pipeline: wgpu::RenderPipeline,
     pub smudge_pipeline: wgpu::RenderPipeline,
+    pub gradient_pipeline: wgpu::RenderPipeline,
 
     /// 1x1 white texture standing in for "no selection".
     pub white: Tex,
@@ -279,8 +280,21 @@ pub struct SmudgeUniform {
     pub origin: [i32; 2],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GradientUniform {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub c0: [f32; 4],
+    pub c1: [f32; 4],
+    pub radial: u32,
+    pub flags: u32,
+    pub opacity: f32,
+    pub pad: u32,
+}
+
 impl Gpu {
-    /// Bind group for the transform and smudge passes (uniform from the arena).
+    /// Bind group for the transform, smudge and gradient passes (uniform from the arena).
     pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pair"),
@@ -539,6 +553,12 @@ impl Gpu {
         });
         let smudge_pipeline =
             fullscreen_pipeline(&device, "smudge", &smudge_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
+        let gradient_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gradient"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gradient.wgsl").into()),
+        });
+        let gradient_pipeline =
+            fullscreen_pipeline(&device, "gradient", &gradient_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
 
         let white = Tex::new(
             &device,
@@ -578,6 +598,7 @@ impl Gpu {
             pair_layout,
             xform_pipeline,
             smudge_pipeline,
+            gradient_pipeline,
             white,
         })
     }

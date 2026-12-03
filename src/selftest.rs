@@ -473,6 +473,96 @@ impl App {
         self.brush_idx = 1;
         self.brush = self.brushes[1].clone();
 
+        // Copy a corner of the red square and paste it: same place, new layer.
+        self.apply_selection(crate::raster::rect_poly([1000.0, 1250.0], [1100.0, 1350.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::Copy);
+        self.test_frame();
+        let copied = self.test_clipboard.as_ref().map(|c| (c.0, c.1));
+        check(&mut r, copied.is_some_and(|(w, h)| w.abs_diff(100) <= 1 && h.abs_diff(100) <= 1), &format!("Ctrl+C copies the selection ({copied:?})"));
+        self.actions.push(Action::Deselect);
+        let n = self.canvas.layers.len();
+        self.actions.push(Action::Paste);
+        self.test_frame();
+        let pin = self.layer_px(1050, 1300);
+        let pout = self.layer_px(1150, 1400);
+        check(&mut r, self.canvas.layers.len() == n + 1 && pin[0] > 200 && pin[3] == 255 && pout[3] == 0, &format!("Ctrl+V pastes it as a new layer in the same place (in {:?}, out {:?})", pin, pout));
+        self.apply_selection(crate::raster::rect_poly([1000.0, 1250.0], [1050.0, 1350.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::Cut);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        check(&mut r, self.layer_px(1025, 1300)[3] == 0 && self.layer_px(1075, 1300)[3] == 255 && self.canvas.undo.last().map(|e| e.label) == Some("Cut"), "Ctrl+X cuts only the selection");
+        self.actions.push(Action::Undo);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, self.canvas.layers.len() == n, "undo removes the pasted layer");
+
+        // Gradient: black to white across the canvas on a new layer.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.set_color([0.0, 0.0, 0.0]);
+        self.bg = [1.0, 1.0, 1.0];
+        self.grad_radial = false;
+        self.grad_clear = false;
+        self.grad_opacity = 1.0;
+        self.tool = Tool::Gradient;
+        self.pointer_down(self.pen([200.0, 700.0], 1.0));
+        for i in 1..=8 {
+            let p = self.pen([200.0 + i as f32 * 250.0, 700.0], 1.0);
+            self.pointer_move(p);
+        }
+        self.test_frame();
+        let shown = self.comp_px(1200, 300);
+        self.pointer_up(self.pen([2200.0, 700.0], 1.0));
+        self.test_frame();
+        let (g0, gm, g1) = (self.layer_px(150, 300), self.layer_px(1200, 300), self.layer_px(2250, 300));
+        check(&mut r, shown[0].abs_diff(128) < 12, &format!("the gradient shows while dragging (px {:?})", shown));
+        check(&mut r, g0[0] < 4 && g1[0] > 251 && gm[0].abs_diff(128) < 6 && gm[3] == 255, &format!("linear gradient black to white (ends {} / {}, middle {})", g0[0], g1[0], gm[0]));
+        check(&mut r, self.canvas.undo.last().map(|e| e.label) == Some("Gradient") && self.canvas.preview.is_none(), "gradient is one history step");
+        self.grad_radial = true;
+        self.grad_clear = true;
+        self.pointer_down(self.pen([1200.0, 750.0], 1.0));
+        self.pointer_move(self.pen([1500.0, 750.0], 1.0));
+        self.pointer_up(self.pen([1500.0, 750.0], 1.0));
+        self.test_frame();
+        check(&mut r, self.layer_px(1200, 750)[0] < 4 && self.layer_px(1350, 750)[0] < 100, "radial gradient to transparent darkens the middle");
+        let _ = self.shot(&dir.join("gradient.png"));
+        self.actions.push(Action::Undo);
+        self.actions.push(Action::Undo);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        self.grad_radial = false;
+        self.grad_clear = false;
+        self.tool = Tool::Brush;
+
+        // Canvas size, image size and crop, each undoable.
+        let red = self.comp_px(1050, 1300);
+        self.actions.push(Action::ResizeCanvas { w: 2600, h: 1600, dx: 100, dy: 50 });
+        self.test_frame();
+        let moved = self.comp_px(1150, 1350);
+        check(&mut r, (self.canvas.w, self.canvas.h) == (2600, 1600) && moved == red, &format!("canvas size grows around the picture ({} x {}, px {:?})", self.canvas.w, self.canvas.h, moved));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, (self.canvas.w, self.canvas.h) == (2400, 1500) && self.comp_px(1050, 1300) == red, "undo restores the canvas size");
+        let t0 = Instant::now();
+        self.actions.push(Action::ResizeImage { w: 1200, h: 750 });
+        self.test_frame();
+        let scale_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let half = self.comp_px(525, 650);
+        check(&mut r, (self.canvas.w, self.canvas.h) == (1200, 750) && half[0].abs_diff(red[0]) < 8 && half[1].abs_diff(red[1]) < 8, &format!("image size halves every layer ({half:?}, {scale_ms:.0} ms)"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        self.apply_selection(crate::raster::rect_poly([1000.0, 1250.0], [1200.0, 1450.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::CropToSelection);
+        self.test_frame();
+        check(&mut r, self.canvas.w.abs_diff(200) <= 1 && self.canvas.h.abs_diff(200) <= 1 && self.comp_px(60, 60) == red && self.canvas.sel.is_none(), &format!("crop to selection ({} x {})", self.canvas.w, self.canvas.h));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, (self.canvas.w, self.canvas.h) == (2400, 1500) && self.comp_px(1050, 1300) == red, "undo restores the uncropped picture");
+        self.actions.push(Action::Redo);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, (self.canvas.w, self.canvas.h) == (2400, 1500), "redo and undo of a crop keep sizes in step");
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");

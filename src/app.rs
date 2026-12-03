@@ -25,6 +25,7 @@ pub enum Tool {
     Brush,
     Eraser,
     Fill,
+    Gradient,
     Picker,
     Move,
     RectSel,
@@ -35,10 +36,11 @@ pub enum Tool {
     Rotate,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 10] = [
+pub const TOOLS: [(Tool, &str, &str); 11] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Fill, "Fill", "G"),
+    (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
     (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
     (Tool::Move, "Move layer", "V"),
     (Tool::RectSel, "Rectangle select", "M"),
@@ -87,6 +89,7 @@ enum Drag {
     Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32 },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
+    Gradient { a: [f32; 2] },
 }
 
 /// What a press on the transform box grabbed.
@@ -188,6 +191,9 @@ pub enum Dialog {
     NewDoc { w: u32, h: u32, bg: usize },
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
+    ImageSize { w: u32, h: u32, keep: bool },
+    /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
+    CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
     Shortcuts,
 }
@@ -213,6 +219,15 @@ pub enum Action {
     DeleteLayer,
     MergeDown,
     ToggleClip,
+    Copy,
+    CopyMerged,
+    Cut,
+    Paste,
+    ImageSizeDialog,
+    CanvasSizeDialog,
+    ResizeImage { w: u32, h: u32 },
+    ResizeCanvas { w: u32, h: u32, dx: i32, dy: i32 },
+    CropToSelection,
     Transform,
     TransformApply,
     TransformCancel,
@@ -315,6 +330,15 @@ pub struct App {
     thumb_due: Option<PathBuf>,
     /// Extra UI input for the self test (clicks without a mouse).
     pub(crate) test_events: Vec<egui::Event>,
+    /// Gradient tool: radial instead of linear, foreground to transparent instead of to
+    /// the background colour, and its opacity.
+    pub grad_radial: bool,
+    pub grad_clear: bool,
+    pub grad_opacity: f32,
+    /// Where the last copy came from, so pasting the same size lands in the same place.
+    last_copy: Option<crate::canvas::IRect>,
+    /// The self test copies here instead of the system clipboard.
+    pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
 
     engine: StrokeEngine,
     stamps: Vec<StampInstance>,
@@ -476,6 +500,11 @@ impl App {
             persist: true,
             thumb_due: None,
             test_events: Vec::new(),
+            grad_radial: false,
+            grad_clear: false,
+            grad_opacity: 1.0,
+            last_copy: None,
+            test_clipboard: None,
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
             pen_buf: Vec::with_capacity(256),
@@ -714,7 +743,7 @@ impl App {
         if self.rkey {
             return Tool::Rotate;
         }
-        if self.mods.alt_key() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Fill) {
+        if self.mods.alt_key() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Gradient) {
             return Tool::Picker;
         }
         if p.eraser && self.tool == Tool::Brush {
@@ -767,6 +796,13 @@ impl App {
         } else {
             Grab::Rotate
         }
+    }
+
+    /// The gradient the tool's options describe, from `a` to `b`.
+    pub fn gradient(&self, a: [f32; 2], b: [f32; 2]) -> crate::canvas::Gradient {
+        let c = self.color;
+        let c1 = if self.grad_clear { [c[0], c[1], c[2], 0.0] } else { [self.bg[0], self.bg[1], self.bg[2], 1.0] };
+        crate::canvas::Gradient { a, b, c0: [c[0], c[1], c[2], 1.0], c1, radial: self.grad_radial, opacity: self.grad_opacity }
     }
 
     pub fn xform_drag_grab(&self) -> Option<Grab> {
@@ -863,6 +899,14 @@ impl App {
             Tool::Fill => {
                 self.drag_src = None;
                 self.flood_fill(d);
+            }
+            Tool::Gradient => {
+                if self.canvas.active_layer().is_some_and(|l| !l.visible) {
+                    self.say("The active layer is hidden");
+                    self.drag_src = None;
+                    return;
+                }
+                self.drag = Drag::Gradient { a: d };
             }
             Tool::Picker => {
                 self.pick(d);
@@ -1017,6 +1061,21 @@ impl App {
                 }
                 *b = d;
             }
+            Drag::Gradient { a } => {
+                let a = *a;
+                let mut b = self.view.screen_to_doc(p.pos, doc);
+                if self.mods.shift_key() {
+                    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                    let q = 15f32.to_radians();
+                    let ang = (dy.atan2(dx) / q).round() * q;
+                    let len = dx.hypot(dy);
+                    b = [a[0] + len * ang.cos(), a[1] + len * ang.sin()];
+                }
+                if (b[0] - a[0]).hypot(b[1] - a[1]) >= 1.0 {
+                    let g = self.gradient(a, b);
+                    self.canvas.set_gradient(&self.gpu, g);
+                }
+            }
             Drag::Lasso { pts, .. } => {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let last = *pts.last().unwrap();
@@ -1045,6 +1104,12 @@ impl App {
                 }
             }
             Drag::Move { .. } => self.canvas.commit_move(&mut self.gpu),
+            Drag::Gradient { .. } => {
+                if self.canvas.grad.is_some() {
+                    self.canvas.apply_gradient(&mut self.gpu);
+                    self.remember_color();
+                }
+            }
             Drag::Shape { a, b, ellipse, mode } => {
                 let tiny = (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0;
                 if tiny {
@@ -1333,6 +1398,7 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
+                    self.canvas.cancel_gradient();
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
                     self.canvas.mark_all_dirty();
@@ -1358,6 +1424,12 @@ impl App {
                     (true, "e") => Some(Action::MergeDown),
                     (true, "j") => Some(Action::DuplicateLayer),
                     (true, "g") if alt => Some(Action::ToggleClip),
+                    (true, "c") if alt => Some(Action::CanvasSizeDialog),
+                    (true, "i") if alt => Some(Action::ImageSizeDialog),
+                    (true, "c") if shift => Some(Action::CopyMerged),
+                    (true, "c") => Some(Action::Copy),
+                    (true, "x") => Some(Action::Cut),
+                    (true, "v") => Some(Action::Paste),
                     (true, "t") => Some(Action::Transform),
                     (true, "a") => Some(Action::SelectAll),
                     (true, "d") => Some(Action::Deselect),
@@ -1377,7 +1449,7 @@ impl App {
                             match k {
                                 "b" => self.tool = Tool::Brush,
                                 "e" => self.tool = Tool::Eraser,
-                                "g" => self.tool = Tool::Fill,
+                                "g" => self.tool = if shift { Tool::Gradient } else { Tool::Fill },
                                 "i" => self.tool = Tool::Picker,
                                 "v" => self.tool = Tool::Move,
                                 "m" => self.tool = if shift { Tool::EllipseSel } else { Tool::RectSel },
@@ -1492,6 +1564,30 @@ impl App {
                 }
             }
             Action::TransformApply | Action::TransformCancel => {}
+            Action::Copy => self.copy(false, false),
+            Action::CopyMerged => self.copy(true, false),
+            Action::Cut => self.copy(false, true),
+            Action::Paste => self.paste(),
+            Action::ImageSizeDialog => self.dialog = Dialog::ImageSize { w: self.canvas.w, h: self.canvas.h, keep: true },
+            Action::CanvasSizeDialog => self.dialog = Dialog::CanvasSize { w: self.canvas.w, h: self.canvas.h, anchor: 4 },
+            Action::ResizeImage { w, h } => {
+                self.canvas.resize(&mut self.gpu, w, h, None, "Image size");
+                self.fit_view();
+                self.say(format!("Image is now {w} x {h} px"));
+            }
+            Action::ResizeCanvas { w, h, dx, dy } => {
+                self.canvas.resize(&mut self.gpu, w, h, Some([dx, dy]), "Canvas size");
+                self.fit_view();
+                self.say(format!("Canvas is now {w} x {h} px"));
+            }
+            Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
+                Some(r) if !r.is_empty() => {
+                    self.canvas.resize(&mut self.gpu, r.w(), r.h(), Some([-r.x0, -r.y0]), "Crop");
+                    self.fit_view();
+                    self.say(format!("Cropped to {} x {} px", r.w(), r.h()));
+                }
+                _ => self.say("Select the area to crop to first"),
+            },
             Action::ToggleClip => {
                 if self.canvas.active == 0 {
                     self.say("The bottom layer has nothing below to clip to");
@@ -1839,6 +1935,61 @@ impl App {
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         }
+    }
+
+    /// Copies the selection (or everything painted) to the clipboard as a picture.
+    fn copy(&mut self, merged: bool, cut: bool) {
+        let Some((r, px)) = self.canvas.copy_pixels(&mut self.gpu, merged) else {
+            self.say("Nothing to copy here");
+            return;
+        };
+        let (w, h) = (r.w(), r.h());
+        if self.persist {
+            let img = arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Owned(px) };
+            if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_image(img)) {
+                self.say(format!("Could not copy: {e}"));
+                return;
+            }
+        } else {
+            self.test_clipboard = Some((w, h, px));
+        }
+        self.last_copy = Some(r);
+        if cut {
+            let style = StrokeStyle { color: [0.0; 3], opacity: 1.0, erase: true, grain: 0.0, grain_scale: 1.0 };
+            self.canvas.apply_full(&mut self.gpu, style, "Cut");
+            self.say(format!("Cut {w} x {h} px"));
+        } else {
+            self.say(format!("Copied {w} x {h} px{}", if merged { " of the whole picture" } else { "" }));
+        }
+    }
+
+    /// Pastes a picture from the clipboard as a new layer: where it was copied from when
+    /// the size matches, otherwise centred in the view.
+    fn paste(&mut self) {
+        let img = if self.persist {
+            arboard::Clipboard::new()
+                .and_then(|mut c| c.get_image())
+                .ok()
+                .map(|i| (i.width as u32, i.height as u32, i.bytes.into_owned()))
+        } else {
+            self.test_clipboard.clone()
+        };
+        let Some((w, h, mut px)) = img.filter(|(w, h, px)| *w > 0 && *h > 0 && px.len() == (*w * *h * 4) as usize) else {
+            self.say("The clipboard holds no picture");
+            return;
+        };
+        io::premultiply(&mut px);
+        let fits = |r: &crate::canvas::IRect| r.w() == w && r.h() == h && r.x1 <= self.canvas.w as i32 && r.y1 <= self.canvas.h as i32;
+        let at = match self.last_copy.filter(fits) {
+            Some(r) => [r.x0, r.y0],
+            None => {
+                let d = self.view.screen_to_doc(self.area_center(), self.doc_size());
+                [(d[0] - w as f32 * 0.5).round() as i32, (d[1] - h as f32 * 0.5).round() as i32]
+            }
+        };
+        let name = self.canvas.unique_name("Pasted");
+        self.canvas.paste_layer(&self.gpu, &name, w, h, &px, at);
+        self.say(format!("Pasted {w} x {h} px as a new layer. Ctrl+T transforms it"));
     }
 
     fn place_image(&mut self, p: PathBuf) {

@@ -204,12 +204,21 @@ impl App {
             self.item(ui, &u, "Ctrl+Z", Action::Undo);
             self.item(ui, &r, "Ctrl+Shift+Z", Action::Redo);
             ui.separator();
+            self.item(ui, "Cut", "Ctrl+X", Action::Cut);
+            self.item(ui, "Copy", "Ctrl+C", Action::Copy);
+            self.item(ui, "Copy merged", "Ctrl+Shift+C", Action::CopyMerged);
+            self.item(ui, "Paste as new layer", "Ctrl+V", Action::Paste);
+            ui.separator();
             self.item(ui, "Fill with colour", "Alt+Del", Action::FillFg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
         });
         ui.menu_button("Image", |ui| {
+            self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
+            self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
+            self.item(ui, "Crop to selection", "", Action::CropToSelection);
+            ui.separator();
             self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
             self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
             self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
@@ -327,6 +336,17 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.fill_expand, 0..=8).suffix(" px"));
                 ui.checkbox(&mut self.fill_merged, "Sample all layers");
             }
+            Tool::Gradient => {
+                ui.selectable_value(&mut self.grad_radial, false, "Linear");
+                ui.selectable_value(&mut self.grad_radial, true, "Radial");
+                ui.separator();
+                ui.selectable_value(&mut self.grad_clear, false, "To background colour");
+                ui.selectable_value(&mut self.grad_clear, true, "To transparent");
+                ui.separator();
+                ui.label("Opacity");
+                pct_slider(ui, &mut self.grad_opacity, "");
+                ui.label(egui::RichText::new("Drag across the canvas, Shift snaps to 15°").color(TEXT_DIM));
+            }
             Tool::Picker => {
                 ui.checkbox(&mut self.pick_merged, "Sample all layers");
             }
@@ -348,7 +368,7 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 4 || i == 5 || i == 8 {
+                if i == 5 || i == 6 || i == 9 {
                     ui.add_space(4.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top(), Stroke::new(1.0, LINE));
@@ -959,6 +979,20 @@ impl App {
             ants(&active, closed);
         }
 
+        // Gradient being dragged
+        if let Some(g) = &self.canvas.grad {
+            let (a, b) = (to(g.a), to(g.b));
+            painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(120)));
+            painter.line_segment([a, b], Stroke::new(1.2, Color32::WHITE));
+            for (p, c) in [(a, g.c0), (b, g.c1)] {
+                painter.circle_filled(p, 5.0, Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8));
+                painter.circle_stroke(p, 5.0, Stroke::new(1.5, Color32::WHITE));
+            }
+            if g.radial {
+                painter.circle_stroke(a, a.distance(b), Stroke::new(1.0, Color32::from_white_alpha(140)));
+            }
+        }
+
         // Free transform box with its handles
         let mut grab = None;
         if let Some(x) = &self.canvas.xform {
@@ -1310,8 +1344,88 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         let mut d = std::mem::replace(&mut self.dialog, Dialog::None);
         let mut keep = true;
+        let (ow, oh) = (self.canvas.w, self.canvas.h);
+        let max = self.gpu.max_tex.min(16384);
         match &mut d {
             Dialog::None => {}
+            Dialog::ImageSize { w, h, keep: ratio } => {
+                egui::Modal::new(egui::Id::unique("imagesize")).show(ctx, |ui| {
+                    ui.set_width(340.0);
+                    ui.heading("Image size");
+                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. Every layer is resampled.")).color(TEXT_DIM));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Width");
+                        let rw = ui.add(egui::DragValue::new(w).range(1..=max).suffix(" px"));
+                        ui.label("Height");
+                        let rh = ui.add(egui::DragValue::new(h).range(1..=max).suffix(" px"));
+                        if *ratio && rw.changed() {
+                            *h = ((*w as f64 * oh as f64 / ow as f64).round() as u32).clamp(1, max);
+                        } else if *ratio && rh.changed() {
+                            *w = ((*h as f64 * ow as f64 / oh as f64).round() as u32).clamp(1, max);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(ratio, "Keep proportions");
+                        for (label, k) in [("50%", 0.5), ("100%", 1.0), ("200%", 2.0)] {
+                            if ui.small_button(label).clicked() {
+                                *w = ((ow as f64 * k).round() as u32).clamp(1, max);
+                                *h = ((oh as f64 * k).round() as u32).clamp(1, max);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Resize").clicked() {
+                            self.actions.push(Action::ResizeImage { w: *w, h: *h });
+                            keep = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            }
+            Dialog::CanvasSize { w, h, anchor } => {
+                egui::Modal::new(egui::Id::unique("canvassize")).show(ctx, |ui| {
+                    ui.set_width(340.0);
+                    ui.heading("Canvas size");
+                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. The picture keeps its scale.")).color(TEXT_DIM));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Width");
+                        ui.add(egui::DragValue::new(w).range(1..=max).suffix(" px"));
+                        ui.label("Height");
+                        ui.add(egui::DragValue::new(h).range(1..=max).suffix(" px"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Picture sits");
+                        // 3 x 3 anchor grid
+                        let (r, _) = ui.allocate_exact_size(vec2(66.0, 66.0), Sense::hover());
+                        for k in 0..9 {
+                            let cell = Rect::from_min_size(r.min + vec2((k % 3) as f32 * 22.0, (k / 3) as f32 * 22.0), vec2(20.0, 20.0));
+                            let resp = ui.interact(cell, ui.scope_id().with(("anchor", k)), Sense::click());
+                            let on = *anchor == k;
+                            let fill = if on { ACCENT } else if resp.hovered() { Color32::from_rgb(70, 72, 80) } else { Color32::from_rgb(48, 50, 56) };
+                            ui.painter().rect_filled(cell, CornerRadius::same(3), fill);
+                            if resp.clicked() {
+                                *anchor = k;
+                            }
+                        }
+                    });
+                    let (dx, dy) = canvas_offset(ow, oh, *w, *h, *anchor);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Resize").clicked() {
+                            self.actions.push(Action::ResizeCanvas { w: *w, h: *h, dx, dy });
+                            keep = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            }
             Dialog::NewDoc { w, h, bg } => {
                 egui::Modal::new(egui::Id::unique("newdoc")).show(ctx, |ui| {
                     ui.set_width(340.0);
@@ -1499,6 +1613,10 @@ impl App {
                             ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
                             ("Ctrl+Alt+G", "Clip layer to the one below"),
                             ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
+                            ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
+                            ("Ctrl+Shift+C", "Copy the whole picture"),
+                            ("Shift+G", "Gradient"),
+                            ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
                             ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
                             ("Del / Alt+Del", "Clear / fill selection"),
                             ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
@@ -1762,6 +1880,13 @@ fn draw_eye(p: &egui::Painter, r: Rect, open: bool, col: Color32) {
     }
 }
 
+/// Where the old picture's top left corner lands on a resized canvas with the given anchor
+/// (0..9, row major: 0 top left, 4 centre, 8 bottom right).
+pub fn canvas_offset(ow: u32, oh: u32, w: u32, h: u32, anchor: usize) -> (i32, i32) {
+    let (ax, ay) = ((anchor % 3) as i32, (anchor / 3) as i32);
+    ((w as i32 - ow as i32) * ax / 2, (h as i32 - oh as i32) * ay / 2)
+}
+
 /// Simple line icons for the toolbar, drawn in a 22x22 box.
 fn draw_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
     let s = Stroke::new(1.6, col);
@@ -1784,6 +1909,17 @@ fn draw_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::closed_line(b, s));
             p.line_segment([at(0.1, 0.43), at(0.85, 0.48)], s);
             p.circle_filled(at(0.88, 0.82), r.width() * 0.09, col);
+        }
+        Tool::Gradient => {
+            let b = Rect::from_min_max(at(0.08, 0.12), at(0.92, 0.88));
+            let n = 8;
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let x0 = b.min.x + t * b.width();
+                let a = (1.0 - t) * 0.95;
+                p.rect_filled(Rect::from_min_max(pos2(x0, b.min.y), pos2(x0 + b.width() / n as f32 + 0.4, b.max.y)), 0.0, col.gamma_multiply(a));
+            }
+            p.rect_stroke(b, CornerRadius::same(2), s, StrokeKind::Middle);
         }
         Tool::Picker => {
             p.line_segment([at(0.12, 0.88), at(0.62, 0.38)], Stroke::new(2.0, col));
