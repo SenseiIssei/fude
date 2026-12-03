@@ -1,0 +1,1676 @@
+//! Application state, tools, input handling and frame rendering.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::Window;
+
+use crate::brush::{self, Brush, PressureCurve, Sample, StrokeEngine};
+use crate::canvas::{Canvas, Filter, StrokeStyle};
+use crate::gpu::{self, Gpu, StampInstance, Tex, ViewUniform};
+use crate::io;
+use crate::pen::{self, PenEvent, PenPhase};
+use crate::raster::{self, SelMode};
+use crate::settings::{self, Settings};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Brush,
+    Eraser,
+    Fill,
+    Picker,
+    Move,
+    RectSel,
+    EllipseSel,
+    Lasso,
+    Hand,
+    Zoom,
+    Rotate,
+}
+
+pub const TOOLS: [(Tool, &str, &str); 10] = [
+    (Tool::Brush, "Brush", "B"),
+    (Tool::Eraser, "Eraser", "E"),
+    (Tool::Fill, "Fill", "G"),
+    (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
+    (Tool::Move, "Move layer", "V"),
+    (Tool::RectSel, "Rectangle select", "M"),
+    (Tool::EllipseSel, "Ellipse select", "Shift+M"),
+    (Tool::Lasso, "Lasso", "L"),
+    (Tool::Hand, "Hand", "H  (or hold Space)"),
+    (Tool::Zoom, "Zoom", "Z  (drag left/right)"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarrelAction {
+    Pan,
+    Picker,
+    Eraser,
+    Rotate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Src {
+    Pen,
+    Mouse(MouseButton),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pointer {
+    pub pos: [f32; 2],
+    pub pressure: f32,
+    pub tilt: [f32; 2],
+    pub barrel: bool,
+    pub eraser: bool,
+    pub src: Src,
+}
+
+enum Drag {
+    None,
+    Stroke { erase: bool },
+    Pan { start: [f32; 2], pan0: [f32; 2] },
+    Rotate { angle0: f32, rot0: f32, center: [f32; 2], anchor: [f32; 2] },
+    Zoom { x0: f32, zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
+    Pick,
+    Move { start: [f32; 2], id: u64 },
+    Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
+    Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct View {
+    pub zoom: f32,
+    pub rot: f32,
+    pub flip: bool,
+    /// Screen position (physical px) of the document centre.
+    pub pan: [f32; 2],
+}
+
+impl View {
+    pub fn doc_to_screen(&self, d: [f32; 2], doc: [f32; 2]) -> [f32; 2] {
+        let mut v = [(d[0] - doc[0] * 0.5) * self.zoom, (d[1] - doc[1] * 0.5) * self.zoom];
+        if self.flip {
+            v[0] = -v[0];
+        }
+        let (s, c) = self.rot.sin_cos();
+        [v[0] * c - v[1] * s + self.pan[0], v[0] * s + v[1] * c + self.pan[1]]
+    }
+
+    pub fn screen_to_doc(&self, p: [f32; 2], doc: [f32; 2]) -> [f32; 2] {
+        let v = [p[0] - self.pan[0], p[1] - self.pan[1]];
+        let (s, c) = self.rot.sin_cos();
+        let mut r = [v[0] * c + v[1] * s, -v[0] * s + v[1] * c];
+        if self.flip {
+            r[0] = -r[0];
+        }
+        [r[0] / self.zoom + doc[0] * 0.5, r[1] / self.zoom + doc[1] * 0.5]
+    }
+
+    /// Moves the view so document point `d` lands on screen point `p`.
+    pub fn pin(&mut self, d: [f32; 2], p: [f32; 2], doc: [f32; 2]) {
+        let now = self.doc_to_screen(d, doc);
+        self.pan[0] += p[0] - now[0];
+        self.pan[1] += p[1] - now[1];
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FilterKind {
+    HueSat,
+    BrightContrast,
+    Blur,
+    Posterize,
+    Sharpen,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum After {
+    Quit,
+    New,
+    Open,
+    OpenPath,
+}
+
+pub enum Dialog {
+    None,
+    NewDoc { w: u32, h: u32, bg: usize },
+    Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
+    Confirm { after: After },
+    Recovery,
+    Shortcuts,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    New,
+    NewConfirmed,
+    Open,
+    OpenConfirmed,
+    OpenPath(PathBuf),
+    Save,
+    SaveAs,
+    ExportPng,
+    ExportJpeg,
+    ExportPsd,
+    PlaceImage,
+    Undo,
+    Redo,
+    NewLayer,
+    DuplicateLayer,
+    DeleteLayer,
+    MergeDown,
+    ClearLayer,
+    FillFg,
+    SelectAll,
+    Deselect,
+    InvertSel,
+    Filter(FilterKind),
+    Invert,
+    Desaturate,
+    FlipLayerH,
+    FlipLayerV,
+    Fit,
+    ActualSize,
+    ZoomIn,
+    ZoomOut,
+    ResetRotation,
+    FlipView,
+    ToggleUi,
+    Quit,
+    RestoreRecovery,
+    DiscardRecovery,
+}
+
+pub struct Thumb {
+    pub tex: Tex,
+    pub id: egui::TextureId,
+    pub rev: u64,
+}
+
+pub struct SaveResult {
+    pub message: String,
+    pub ok: bool,
+    pub path: Option<PathBuf>,
+    pub revision: u64,
+    pub recovery: bool,
+}
+
+pub struct App {
+    pub window: Arc<Window>,
+    pub gpu: Gpu,
+    pub canvas: Canvas,
+    pub ctx: egui::Context,
+    pub renderer: egui_wgpu::Renderer,
+    pub view: View,
+    pub tool: Tool,
+    pub brushes: Vec<Brush>,
+    pub brush_idx: usize,
+    pub brush: Brush,
+    pub erasers: Vec<Brush>,
+    pub eraser_idx: usize,
+    pub eraser: Brush,
+    pub color: [f32; 3],
+    pub bg: [f32; 3],
+    pub hsv: [f32; 3],
+    pub recent: Vec<[f32; 3]>,
+    pub curve: PressureCurve,
+    pub barrel: BarrelAction,
+    /// Tablet turned 180 degrees for left-handed use, handled here instead of in the driver.
+    pub lefty: bool,
+    pub pen_in_range: bool,
+    pen_ui: bool,
+    pub fill_tolerance: u8,
+    pub fill_expand: i32,
+    pub fill_merged: bool,
+    pub pick_merged: bool,
+    pub sel_mode: SelMode,
+    pub sym_x: bool,
+    pub sym_y: bool,
+    pub ui_hidden: bool,
+    pub dialog: Dialog,
+    pub actions: Vec<Action>,
+    pub thumbs: HashMap<u64, Thumb>,
+    pub path: Option<PathBuf>,
+    pub status: String,
+    status_at: Instant,
+    pub canvas_rect: Rc<Cell<egui::Rect>>,
+    pub hover: Option<[f32; 2]>,
+    pub last_pen: Option<PenEvent>,
+    pub exit: bool,
+    pub pending_open: Option<PathBuf>,
+    pub saved_revision: u64,
+    pub settings: Settings,
+    pub ui: crate::ui::UiState,
+
+    engine: StrokeEngine,
+    stamps: Vec<StampInstance>,
+    pen_buf: Vec<PenEvent>,
+    drag: Drag,
+    drag_src: Option<Src>,
+    last_end: Option<Sample>,
+    mouse: [f32; 2],
+    mods: winit::keyboard::ModifiersState,
+    space: bool,
+    rkey: bool,
+    save_tx: mpsc::Sender<SaveResult>,
+    save_rx: mpsc::Receiver<SaveResult>,
+    saving: bool,
+    last_autosave: Instant,
+    title: String,
+    needs_fit: bool,
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h = (h.rem_euclid(1.0)) * 6.0;
+    let i = h.floor();
+    let f = h - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    match i as i32 % 6 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+pub fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    let d = mx - mn;
+    let h = if d <= 0.0 {
+        0.0
+    } else if mx == c[0] {
+        ((c[1] - c[2]) / d).rem_euclid(6.0) / 6.0
+    } else if mx == c[1] {
+        ((c[2] - c[0]) / d + 2.0) / 6.0
+    } else {
+        ((c[0] - c[1]) / d + 4.0) / 6.0
+    };
+    let s = if mx <= 0.0 { 0.0 } else { d / mx };
+    [h, s, mx]
+}
+
+impl App {
+    pub fn new(window: Arc<Window>, gpu: Gpu, ctx: egui::Context) -> Self {
+        let renderer = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
+        let settings = Settings::load();
+        let (dw, dh) = std::env::var("FUDE_DOC")
+            .ok()
+            .and_then(|v| {
+                let (a, b) = v.split_once('x')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            })
+            .unwrap_or((2560u32, 1600u32));
+        let canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]));
+        let brushes = brush::presets();
+        let erasers = brush::eraser_presets();
+        let brush_idx = settings.usize("brush", 1).min(brushes.len() - 1);
+        let eraser_idx = settings.usize("eraser", 0).min(erasers.len() - 1);
+        let mut brush = brushes[brush_idx].clone();
+        brush.size = settings.f32("brush_size", brush.size).clamp(1.0, 2000.0);
+        let mut eraser = erasers[eraser_idx].clone();
+        eraser.size = settings.f32("eraser_size", eraser.size).clamp(1.0, 2000.0);
+        let col = settings.floats("color");
+        let color = if col.len() == 3 { [col[0], col[1], col[2]] } else { [0.08, 0.08, 0.1] };
+        let cv = settings.floats("curve");
+        let curve = if cv.len() == 4 { PressureCurve::new([cv[0], cv[1]], [cv[2], cv[3]]) } else { PressureCurve::default() };
+        let barrel = match settings.usize("barrel", 0) {
+            1 => BarrelAction::Picker,
+            2 => BarrelAction::Eraser,
+            3 => BarrelAction::Rotate,
+            _ => BarrelAction::Pan,
+        };
+        let rc = settings.floats("recent");
+        let mut recent: Vec<[f32; 3]> = rc.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        if recent.is_empty() {
+            recent = vec![
+                [0.08, 0.08, 0.1],
+                [1.0, 1.0, 1.0],
+                [0.5, 0.5, 0.52],
+                [0.9, 0.33, 0.24],
+                [0.98, 0.78, 0.35],
+                [0.35, 0.62, 0.45],
+                [0.27, 0.48, 0.82],
+                [0.55, 0.36, 0.7],
+            ];
+        }
+        let (save_tx, save_rx) = mpsc::channel();
+        let dialog = if settings::recovery_path().exists() { Dialog::Recovery } else { Dialog::None };
+        Self {
+            window,
+            renderer,
+            canvas,
+            ctx,
+            view: View { zoom: 0.5, rot: 0.0, flip: false, pan: [800.0, 500.0] },
+            tool: Tool::Brush,
+            brushes,
+            brush_idx,
+            brush,
+            erasers,
+            eraser_idx,
+            eraser,
+            hsv: rgb_to_hsv(color),
+            color,
+            bg: [1.0, 1.0, 1.0],
+            recent,
+            curve,
+            barrel,
+            lefty: settings.usize("lefty", 0) == 1,
+            pen_in_range: false,
+            pen_ui: false,
+            fill_tolerance: 24,
+            fill_expand: 2,
+            fill_merged: true,
+            pick_merged: true,
+            sel_mode: SelMode::Replace,
+            sym_x: false,
+            sym_y: false,
+            ui_hidden: false,
+            dialog,
+            actions: Vec::new(),
+            thumbs: HashMap::new(),
+            path: None,
+            status: String::new(),
+            status_at: Instant::now(),
+            canvas_rect: Rc::new(Cell::new(egui::Rect::NOTHING)),
+            hover: None,
+            last_pen: None,
+            exit: false,
+            pending_open: None,
+            saved_revision: 0,
+            settings,
+            ui: Default::default(),
+            engine: StrokeEngine::default(),
+            stamps: Vec::with_capacity(512),
+            pen_buf: Vec::with_capacity(256),
+            drag: Drag::None,
+            drag_src: None,
+            last_end: None,
+            mouse: [0.0, 0.0],
+            mods: Default::default(),
+            space: false,
+            rkey: false,
+            save_tx,
+            save_rx,
+            saving: false,
+            last_autosave: Instant::now(),
+            title: String::new(),
+            needs_fit: true,
+            gpu,
+        }
+    }
+
+    pub fn doc_size(&self) -> [f32; 2] {
+        [self.canvas.w as f32, self.canvas.h as f32]
+    }
+
+    pub fn ppp(&self) -> f32 {
+        self.ctx.pixels_per_point()
+    }
+
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.status = s.into();
+        self.status_at = Instant::now();
+    }
+
+    pub fn status_text(&self) -> &str {
+        if self.status_at.elapsed() < Duration::from_secs(6) { &self.status } else { "" }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.canvas.revision != self.saved_revision
+    }
+
+    pub fn current_brush(&self) -> &Brush {
+        if self.tool == Tool::Eraser { &self.eraser } else { &self.brush }
+    }
+
+    pub fn current_brush_mut(&mut self) -> &mut Brush {
+        if self.tool == Tool::Eraser { &mut self.eraser } else { &mut self.brush }
+    }
+
+    pub fn set_color(&mut self, c: [f32; 3]) {
+        self.color = c;
+        let hsv = rgb_to_hsv(c);
+        // Keep the hue when the colour is grey so the wheel does not jump.
+        if hsv[1] > 0.001 && hsv[2] > 0.001 {
+            self.hsv = hsv;
+        } else {
+            self.hsv[1] = hsv[1];
+            self.hsv[2] = hsv[2];
+        }
+    }
+
+    fn remember_color(&mut self) {
+        let c = self.color;
+        self.recent.retain(|r| (r[0] - c[0]).abs() + (r[1] - c[1]).abs() + (r[2] - c[2]).abs() > 0.01);
+        self.recent.insert(0, c);
+        self.recent.truncate(24);
+    }
+
+    pub fn canvas_hit(&self, x_px: f32, y_px: f32) -> bool {
+        hit_test(&self.ctx, &self.canvas_rect, x_px, y_px)
+    }
+
+    pub fn fit_view(&mut self) {
+        let r = self.canvas_rect.get();
+        if !r.is_positive() {
+            self.needs_fit = true;
+            return;
+        }
+        let ppp = self.ppp();
+        let (aw, ah) = (r.width() * ppp, r.height() * ppp);
+        let z = (aw / self.canvas.w as f32).min(ah / self.canvas.h as f32) * 0.92;
+        self.view = View { zoom: z.max(0.01), rot: 0.0, flip: false, pan: [r.center().x * ppp, r.center().y * ppp] };
+    }
+
+    fn area_center(&self) -> [f32; 2] {
+        let r = self.canvas_rect.get();
+        let ppp = self.ppp();
+        [r.center().x * ppp, r.center().y * ppp]
+    }
+
+    pub fn zoom_at(&mut self, factor: f32, at: [f32; 2]) {
+        let doc = self.doc_size();
+        let d = self.view.screen_to_doc(at, doc);
+        self.view.zoom = (self.view.zoom * factor).clamp(0.01, 64.0);
+        self.view.pin(d, at, doc);
+    }
+
+    pub fn set_zoom(&mut self, z: f32) {
+        let c = self.area_center();
+        self.zoom_at(z / self.view.zoom, c);
+    }
+
+    pub fn set_rotation(&mut self, rot: f32) {
+        let doc = self.doc_size();
+        let c = self.area_center();
+        let d = self.view.screen_to_doc(c, doc);
+        self.view.rot = rot;
+        self.view.pin(d, c, doc);
+    }
+
+    // ---------- input ----------
+
+    fn effective_tool(&self, p: &Pointer) -> Tool {
+        match p.src {
+            Src::Mouse(MouseButton::Middle) => return Tool::Hand,
+            Src::Mouse(MouseButton::Right) => return Tool::Picker,
+            _ => {}
+        }
+        if p.barrel {
+            return match self.barrel {
+                BarrelAction::Pan => Tool::Hand,
+                BarrelAction::Picker => Tool::Picker,
+                BarrelAction::Eraser => Tool::Eraser,
+                BarrelAction::Rotate => Tool::Rotate,
+            };
+        }
+        if self.space {
+            return if self.mods.control_key() { Tool::Zoom } else { Tool::Hand };
+        }
+        if self.rkey {
+            return Tool::Rotate;
+        }
+        if self.mods.alt_key() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Fill) {
+            return Tool::Picker;
+        }
+        if p.eraser && self.tool == Tool::Brush {
+            return Tool::Eraser;
+        }
+        self.tool
+    }
+
+    fn sample(&self, p: &Pointer) -> Sample {
+        let d = self.view.screen_to_doc(p.pos, self.doc_size());
+        let pressure = match p.src {
+            Src::Pen => self.curve.eval(p.pressure),
+            Src::Mouse(_) => 1.0,
+        };
+        // Tilt follows the view so a tilted pen shades the same way on a rotated canvas.
+        let (s, c) = (-self.view.rot).sin_cos();
+        let mut t = [p.tilt[0] * c - p.tilt[1] * s, p.tilt[0] * s + p.tilt[1] * c];
+        if self.view.flip {
+            t[0] = -t[0];
+        }
+        Sample { x: d[0], y: d[1], pressure, tilt: t }
+    }
+
+    fn sel_mode_now(&self) -> SelMode {
+        if self.mods.shift_key() && self.mods.alt_key() {
+            SelMode::Intersect
+        } else if self.mods.shift_key() {
+            SelMode::Add
+        } else if self.mods.alt_key() {
+            SelMode::Subtract
+        } else {
+            self.sel_mode
+        }
+    }
+
+    pub(crate) fn pointer_down(&mut self, p: Pointer) {
+        if !matches!(self.drag, Drag::None) || self.canvas.preview.is_some() || !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let doc = self.doc_size();
+        let d = self.view.screen_to_doc(p.pos, doc);
+        self.drag_src = Some(p.src);
+        match self.effective_tool(&p) {
+            t @ (Tool::Brush | Tool::Eraser) => {
+                let erase = t == Tool::Eraser;
+                let b = if erase { self.eraser.clone() } else { self.brush.clone() };
+                let style = StrokeStyle { color: self.color, opacity: b.opacity, erase, grain: b.grain, grain_scale: b.grain_scale };
+                if !self.canvas.begin_stroke(&self.gpu, style) {
+                    self.say("The active layer is hidden");
+                    self.drag_src = None;
+                    return;
+                }
+                self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5);
+                self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5);
+                let s = self.sample(&p);
+                self.stamps.clear();
+                match self.last_end.filter(|_| self.mods.shift_key()) {
+                    Some(last) => {
+                        let straight = Brush { smoothing: 0.0, ..b.clone() };
+                        self.engine.begin(last, &straight, &mut self.stamps);
+                        self.engine.add(s, &straight, &mut self.stamps);
+                    }
+                    None => self.engine.begin(s, &b, &mut self.stamps),
+                }
+                self.canvas.add_stamps(&self.stamps);
+                self.last_end = Some(s);
+                self.drag = Drag::Stroke { erase };
+            }
+            Tool::Fill => {
+                self.drag_src = None;
+                self.flood_fill(d);
+            }
+            Tool::Picker => {
+                self.pick(d);
+                self.drag = Drag::Pick;
+            }
+            Tool::Move => {
+                if let Some(l) = self.canvas.active_layer() {
+                    self.drag = Drag::Move { start: d, id: l.id };
+                    self.canvas.move_offset = Some((l.id, [0, 0]));
+                }
+            }
+            Tool::RectSel | Tool::EllipseSel => {
+                let mode = self.sel_mode_now();
+                self.drag = Drag::Shape { a: d, b: d, ellipse: self.tool == Tool::EllipseSel, mode };
+            }
+            Tool::Lasso => {
+                let mode = self.sel_mode_now();
+                self.drag = Drag::Lasso { pts: vec![d], mode };
+            }
+            Tool::Hand => self.drag = Drag::Pan { start: p.pos, pan0: self.view.pan },
+            Tool::Zoom => self.drag = Drag::Zoom { x0: p.pos[0], zoom0: self.view.zoom, anchor_doc: d, anchor: p.pos },
+            Tool::Rotate => {
+                let c = self.area_center();
+                let angle0 = (p.pos[1] - c[1]).atan2(p.pos[0] - c[0]);
+                let anchor = self.view.screen_to_doc(c, doc);
+                self.drag = Drag::Rotate { angle0, rot0: self.view.rot, center: c, anchor };
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    pub(crate) fn pointer_move(&mut self, p: Pointer) {
+        let doc = self.doc_size();
+        match &mut self.drag {
+            Drag::None => {}
+            Drag::Stroke { erase } => {
+                let erase = *erase;
+                let s = self.sample(&p);
+                self.stamps.clear();
+                let b = if erase { &self.eraser } else { &self.brush };
+                self.engine.add(s, b, &mut self.stamps);
+                self.canvas.add_stamps(&self.stamps);
+                self.last_end = Some(s);
+            }
+            Drag::Pan { start, pan0 } => {
+                self.view.pan = [pan0[0] + p.pos[0] - start[0], pan0[1] + p.pos[1] - start[1]];
+            }
+            Drag::Rotate { angle0, rot0, center, anchor } => {
+                let a = (p.pos[1] - center[1]).atan2(p.pos[0] - center[0]);
+                let mut r = *rot0 + a - *angle0;
+                // Gentle snap to right angles.
+                let q = std::f32::consts::FRAC_PI_2;
+                let near = (r / q).round() * q;
+                if (r - near).abs() < 0.035 {
+                    r = near;
+                }
+                let (anchor, center) = (*anchor, *center);
+                self.view.rot = r;
+                self.view.pin(anchor, center, doc);
+            }
+            Drag::Zoom { x0, zoom0, anchor_doc, anchor } => {
+                self.view.zoom = (*zoom0 * ((p.pos[0] - *x0) * 0.006).exp()).clamp(0.01, 64.0);
+                let (ad, a) = (*anchor_doc, *anchor);
+                self.view.pin(ad, a, doc);
+            }
+            Drag::Pick => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                self.pick(d);
+            }
+            Drag::Move { start, id } => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                let off = [(d[0] - start[0]).round() as i32, (d[1] - start[1]).round() as i32];
+                self.canvas.move_offset = Some((*id, off));
+                self.canvas.mark_all_dirty();
+            }
+            Drag::Shape { a, b, .. } => {
+                let mut d = self.view.screen_to_doc(p.pos, doc);
+                if self.mods.shift_key() {
+                    // Square / circle
+                    let s = (d[0] - a[0]).abs().max((d[1] - a[1]).abs());
+                    d = [a[0] + s * (d[0] - a[0]).signum(), a[1] + s * (d[1] - a[1]).signum()];
+                }
+                *b = d;
+            }
+            Drag::Lasso { pts, .. } => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                let last = *pts.last().unwrap();
+                let min = 1.5 / self.view.zoom;
+                if (d[0] - last[0]).abs() + (d[1] - last[1]).abs() > min {
+                    pts.push(d);
+                }
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    pub(crate) fn pointer_up(&mut self, _p: Pointer) {
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        self.drag_src = None;
+        match drag {
+            Drag::Stroke { erase } => {
+                self.stamps.clear();
+                let b = if erase { &self.eraser } else { &self.brush };
+                self.engine.end(b, &mut self.stamps);
+                self.canvas.add_stamps(&self.stamps);
+                self.canvas.end_stroke(&mut self.gpu, if erase { "Erase" } else { "Brush stroke" });
+                if !erase {
+                    self.remember_color();
+                }
+            }
+            Drag::Move { .. } => self.canvas.commit_move(&mut self.gpu),
+            Drag::Shape { a, b, ellipse, mode } => {
+                let tiny = (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0;
+                if tiny {
+                    if mode == SelMode::Replace {
+                        self.canvas.clear_selection();
+                    }
+                } else {
+                    let poly = if ellipse { raster::ellipse_poly(a, b) } else { raster::rect_poly(a, b) };
+                    self.apply_selection(poly, mode);
+                }
+            }
+            Drag::Lasso { pts, mode } => {
+                if pts.len() >= 3 {
+                    self.apply_selection(pts, mode);
+                } else if mode == SelMode::Replace {
+                    self.canvas.clear_selection();
+                }
+            }
+            _ => {}
+        }
+        self.window.request_redraw();
+    }
+
+    pub(crate) fn apply_selection(&mut self, poly: Vec<[f32; 2]>, mode: SelMode) {
+        let new = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+        let base = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
+        let mut outlines = if mode == SelMode::Replace {
+            Vec::new()
+        } else {
+            self.canvas.sel.as_ref().map(|s| s.outlines.clone()).unwrap_or_default()
+        };
+        let mask = raster::combine(base, new, mode);
+        outlines.push(poly);
+        self.canvas.set_selection(&self.gpu, mask, outlines);
+    }
+
+    fn pick(&mut self, d: [f32; 2]) {
+        if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, self.pick_merged) {
+            if c[3] > 0.0 {
+                self.set_color([c[0], c[1], c[2]]);
+            }
+        }
+    }
+
+    pub(crate) fn flood_fill(&mut self, d: [f32; 2]) {
+        let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
+        if x < 0 || y < 0 || x >= self.canvas.w as i32 || y >= self.canvas.h as i32 {
+            return;
+        }
+        if let Some(s) = &self.canvas.sel {
+            if s.mask[(y as u32 * self.canvas.w + x as u32) as usize] == 0 {
+                return;
+            }
+        }
+        let pixels = if self.fill_merged {
+            self.canvas.read_composite(&mut self.gpu)
+        } else {
+            self.canvas.read_layer(&self.gpu, self.canvas.active)
+        };
+        let sel = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
+        let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_expand, sel);
+        drop(pixels);
+        if let Some((r, cov)) = res {
+            let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
+            self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Fill");
+            self.remember_color();
+        }
+    }
+
+    /// Handles queued pen samples. Returns pointer events for egui: in left-handed mode the
+    /// pen never reaches the UI as a mouse, so hover and clicks are passed on from here.
+    pub fn process_pen(&mut self) -> Vec<egui::Event> {
+        let mut ui_events = Vec::new();
+        let mut buf = std::mem::take(&mut self.pen_buf);
+        pen::drain(&mut buf);
+        let ppp = self.ppp();
+        let mods = egui::Modifiers {
+            alt: self.mods.alt_key(),
+            ctrl: self.mods.control_key(),
+            shift: self.mods.shift_key(),
+            mac_cmd: false,
+            command: self.mods.control_key(),
+        };
+        for e in buf.drain(..) {
+            let pos = egui::pos2(e.x / ppp, e.y / ppp);
+            match e.phase {
+                PenPhase::Hover => {
+                    self.pen_in_range = true;
+                    self.last_pen = Some(e);
+                    ui_events.push(egui::Event::PointerMoved(pos));
+                    continue;
+                }
+                PenPhase::Leave => {
+                    self.pen_in_range = false;
+                    ui_events.push(egui::Event::PointerGone);
+                    continue;
+                }
+                _ => {}
+            }
+            self.last_pen = Some(e);
+            if self.lefty {
+                self.pen_in_range = true;
+                // A contact that starts on the UI stays a UI click until the pen lifts.
+                let to_ui = match e.phase {
+                    PenPhase::Down => {
+                        self.pen_ui = !self.canvas_hit(e.x, e.y) || !matches!(self.drag, Drag::None);
+                        self.pen_ui
+                    }
+                    _ => self.pen_ui,
+                };
+                if to_ui {
+                    ui_events.push(egui::Event::PointerMoved(pos));
+                    match e.phase {
+                        PenPhase::Down | PenPhase::Up => ui_events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: e.phase == PenPhase::Down,
+                            modifiers: mods,
+                        }),
+                        _ => {}
+                    }
+                    if e.phase == PenPhase::Up {
+                        self.pen_ui = false;
+                    }
+                    continue;
+                }
+                if e.phase == PenPhase::Down {
+                    ui_events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+            let p = Pointer { pos: [e.x, e.y], pressure: e.pressure, tilt: e.tilt, barrel: e.barrel, eraser: e.eraser, src: Src::Pen };
+            match e.phase {
+                PenPhase::Hover | PenPhase::Leave => {}
+                PenPhase::Down => self.pointer_down(p),
+                PenPhase::Move => {
+                    if self.drag_src == Some(Src::Pen) {
+                        self.pointer_move(p)
+                    }
+                }
+                PenPhase::Up => {
+                    if self.drag_src == Some(Src::Pen) {
+                        self.pointer_move(p);
+                        self.pointer_up(p)
+                    }
+                    if self.lefty {
+                        ui_events.push(egui::Event::PointerMoved(pos));
+                    }
+                }
+            }
+        }
+        self.pen_buf = buf;
+        ui_events
+    }
+
+    pub fn set_lefty(&mut self, on: bool) {
+        self.lefty = on;
+        self.pen_in_range = false;
+        self.pen_ui = false;
+        pen::set_rotate180(on);
+    }
+
+    fn mouse_pointer(&self, b: MouseButton) -> Pointer {
+        Pointer { pos: self.mouse, pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(b) }
+    }
+
+    /// Window events the canvas cares about. egui has already seen them.
+    pub fn on_window_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = [position.x as f32, position.y as f32];
+                if let Some(Src::Mouse(b)) = self.drag_src {
+                    let p = self.mouse_pointer(b);
+                    self.pointer_move(p);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => match state {
+                ElementState::Pressed => {
+                    if self.drag_src.is_none() && self.canvas_hit(self.mouse[0], self.mouse[1]) {
+                        let p = self.mouse_pointer(*button);
+                        self.pointer_down(p);
+                    }
+                }
+                ElementState::Released => {
+                    if self.drag_src == Some(Src::Mouse(*button)) {
+                        let p = self.mouse_pointer(*button);
+                        self.pointer_up(p);
+                    }
+                }
+            },
+            WindowEvent::MouseWheel { delta, .. } => {
+                if !self.canvas_hit(self.mouse[0], self.mouse[1]) {
+                    return;
+                }
+                match delta {
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        let at = self.mouse;
+                        self.zoom_at(1.18f32.powf(*y), at);
+                    }
+                    MouseScrollDelta::PixelDelta(d) => {
+                        if self.mods.control_key() {
+                            let at = self.mouse;
+                            self.zoom_at((d.y as f32 * 0.004).exp(), at);
+                        } else {
+                            self.view.pan[0] += d.x as f32;
+                            self.view.pan[1] += d.y as f32;
+                        }
+                    }
+                }
+                self.window.request_redraw();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                match &event.logical_key {
+                    Key::Named(NamedKey::Space) => self.space = down,
+                    Key::Character(c) if c.eq_ignore_ascii_case("r") && !self.mods.control_key() => {
+                        if !self.ctx.egui_wants_keyboard_input() {
+                            if down && self.mods.shift_key() {
+                                self.actions.push(Action::ResetRotation);
+                            }
+                            self.rkey = down;
+                        }
+                    }
+                    _ => {}
+                }
+                if down && !self.ctx.egui_wants_keyboard_input() {
+                    self.shortcut(&event.logical_key, event.repeat);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.space = false;
+                self.rkey = false;
+            }
+            WindowEvent::DroppedFile(path) => {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                if ext == "fude" {
+                    self.actions.push(Action::OpenPath(path.clone()));
+                } else {
+                    self.place_image(path.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn shortcut(&mut self, key: &Key, repeat: bool) {
+        let ctrl = self.mods.control_key();
+        let shift = self.mods.shift_key();
+        let alt = self.mods.alt_key();
+        let a = match key {
+            Key::Named(NamedKey::Tab) if !repeat => Some(Action::ToggleUi),
+            Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if alt => Some(Action::FillFg),
+            Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => Some(Action::ClearLayer),
+            Key::Named(NamedKey::Escape) => {
+                if !matches!(self.drag, Drag::None) {
+                    self.canvas.cancel_stroke();
+                    self.canvas.move_offset = None;
+                    self.canvas.mark_all_dirty();
+                    self.drag = Drag::None;
+                    self.drag_src = None;
+                } else if self.canvas.sel.is_some() {
+                    self.canvas.clear_selection();
+                }
+                None
+            }
+            Key::Character(c) => {
+                let c = c.to_ascii_lowercase();
+                match (ctrl, c.as_str()) {
+                    (true, "z") if shift => Some(Action::Redo),
+                    (true, "z") => Some(Action::Undo),
+                    (true, "y") => Some(Action::Redo),
+                    (true, "s") if shift => Some(Action::SaveAs),
+                    (true, "s") => Some(Action::Save),
+                    (true, "o") => Some(Action::Open),
+                    (true, "n") if shift => Some(Action::NewLayer),
+                    (true, "n") => Some(Action::New),
+                    (true, "e") if shift => Some(Action::ExportPng),
+                    (true, "e") => Some(Action::MergeDown),
+                    (true, "j") => Some(Action::DuplicateLayer),
+                    (true, "a") => Some(Action::SelectAll),
+                    (true, "d") => Some(Action::Deselect),
+                    (true, "i") if shift => Some(Action::InvertSel),
+                    (true, "i") => Some(Action::Invert),
+                    (true, "u") => Some(Action::Filter(FilterKind::HueSat)),
+                    (true, "0") => Some(Action::Fit),
+                    (true, "1") => Some(Action::ActualSize),
+                    (true, "+") | (true, "=") => Some(Action::ZoomIn),
+                    (true, "-") => Some(Action::ZoomOut),
+                    (true, _) => None,
+                    (false, k) => {
+                        if !repeat {
+                            match k {
+                                "b" => self.tool = Tool::Brush,
+                                "e" => self.tool = Tool::Eraser,
+                                "g" => self.tool = Tool::Fill,
+                                "i" => self.tool = Tool::Picker,
+                                "v" => self.tool = Tool::Move,
+                                "m" => self.tool = if shift { Tool::EllipseSel } else { Tool::RectSel },
+                                "l" => self.tool = Tool::Lasso,
+                                "h" => self.tool = Tool::Hand,
+                                "z" => self.tool = Tool::Zoom,
+                                "x" => {
+                                    std::mem::swap(&mut self.color, &mut self.bg);
+                                    let c = self.color;
+                                    self.set_color(c);
+                                }
+                                "d" => {
+                                    self.set_color([0.0, 0.0, 0.0]);
+                                    self.bg = [1.0, 1.0, 1.0];
+                                }
+                                "f" => self.actions.push(Action::FlipView),
+                                _ => {}
+                            }
+                        }
+                        match k {
+                            "[" if shift => {
+                                let b = self.current_brush_mut();
+                                b.hardness = (b.hardness - 0.1).max(0.0);
+                            }
+                            "]" if shift => {
+                                let b = self.current_brush_mut();
+                                b.hardness = (b.hardness + 0.1).min(1.0);
+                            }
+                            "[" => {
+                                let b = self.current_brush_mut();
+                                b.size = (b.size / 1.15).max(1.0);
+                            }
+                            "]" => {
+                                let b = self.current_brush_mut();
+                                b.size = (b.size * 1.15).min(2000.0);
+                            }
+                            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && !repeat => {
+                                let n = (d.as_bytes()[0] - b'0') as f32;
+                                let v = if n == 0.0 { 1.0 } else { n / 10.0 };
+                                self.current_brush_mut().opacity = v;
+                                self.say(format!("Opacity {}%", (v * 100.0) as i32));
+                            }
+                            _ => {}
+                        }
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(a) = a {
+            self.actions.push(a);
+        }
+        self.window.request_redraw();
+    }
+
+    // ---------- actions ----------
+
+    pub fn run_actions(&mut self) {
+        let actions = std::mem::take(&mut self.actions);
+        for a in actions {
+            self.run_action(a);
+        }
+    }
+
+    fn run_action(&mut self, a: Action) {
+        if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
+            return;
+        }
+        match a {
+            Action::New => {
+                if self.is_dirty() {
+                    self.dialog = Dialog::Confirm { after: After::New };
+                } else {
+                    self.run_action(Action::NewConfirmed);
+                }
+            }
+            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0 },
+            Action::Open => {
+                if self.is_dirty() {
+                    self.dialog = Dialog::Confirm { after: After::Open };
+                } else {
+                    self.run_action(Action::OpenConfirmed);
+                }
+            }
+            Action::OpenConfirmed => {
+                let file = rfd::FileDialog::new()
+                    .add_filter("Images", &["fude", "png", "jpg", "jpeg"])
+                    .add_filter("Fude", &["fude"])
+                    .pick_file();
+                if let Some(p) = file {
+                    self.open_path(p);
+                }
+            }
+            Action::OpenPath(p) => {
+                if self.is_dirty() {
+                    self.pending_open = Some(p);
+                    self.dialog = Dialog::Confirm { after: After::OpenPath };
+                } else {
+                    self.open_path(p);
+                }
+            }
+            Action::Save => match self.path.clone() {
+                Some(p) => self.save_to(p, false),
+                None => self.run_action(Action::SaveAs),
+            },
+            Action::SaveAs => {
+                let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
+                if let Some(p) = rfd::FileDialog::new().add_filter("Fude", &["fude"]).set_file_name(format!("{name}.fude")).save_file() {
+                    let p = io::ensure_ext(p, "fude");
+                    self.path = Some(p.clone());
+                    self.save_to(p, false);
+                }
+            }
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd => {
+                let (ext, label) = match a {
+                    Action::ExportPng => ("png", "PNG"),
+                    Action::ExportJpeg => ("jpg", "JPEG"),
+                    _ => ("psd", "Photoshop"),
+                };
+                let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
+                if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
+                    self.export(io::ensure_ext(p, ext), ext);
+                }
+            }
+            Action::PlaceImage => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                    self.place_image(p);
+                }
+            }
+            Action::Undo => match self.canvas.undo(&self.gpu) {
+                Some(l) => self.say(format!("Undo: {l}")),
+                None => self.say("Nothing to undo"),
+            },
+            Action::Redo => match self.canvas.redo(&self.gpu) {
+                Some(l) => self.say(format!("Redo: {l}")),
+                None => self.say("Nothing to redo"),
+            },
+            Action::NewLayer => self.canvas.add_layer(&self.gpu),
+            Action::DuplicateLayer => self.canvas.duplicate_layer(&self.gpu),
+            Action::DeleteLayer => self.canvas.delete_layer(),
+            Action::MergeDown => self.canvas.merge_down(&mut self.gpu),
+            Action::ClearLayer => self.canvas.clear_layer(&mut self.gpu),
+            Action::FillFg => {
+                let style = StrokeStyle { color: self.color, opacity: 1.0, erase: false, grain: 0.0, grain_scale: 1.0 };
+                self.canvas.apply_full(&mut self.gpu, style, "Fill");
+            }
+            Action::SelectAll => {
+                let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+                let mask = vec![255u8; (self.canvas.w * self.canvas.h) as usize];
+                self.canvas.set_selection(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]]);
+            }
+            Action::Deselect => self.canvas.clear_selection(),
+            Action::InvertSel => {
+                let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+                let (mask, mut outlines) = match &self.canvas.sel {
+                    Some(s) => (s.mask.iter().map(|v| 255 - v).collect(), s.outlines.clone()),
+                    None => (vec![255u8; (self.canvas.w * self.canvas.h) as usize], Vec::new()),
+                };
+                outlines.push(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
+                self.canvas.set_selection(&self.gpu, mask, outlines);
+            }
+            Action::Filter(kind) => {
+                let (a, b, c) = match kind {
+                    FilterKind::Blur => (4.0, 0.0, 0.0),
+                    FilterKind::Posterize => (6.0, 0.0, 0.0),
+                    FilterKind::Sharpen => (0.5, 0.0, 0.0),
+                    _ => (0.0, 0.0, 0.0),
+                };
+                self.dialog = Dialog::Filter { kind, a, b, c };
+                self.update_filter_preview();
+            }
+            Action::Invert => self.canvas.apply_filter(&mut self.gpu, Filter::Invert, "Invert"),
+            Action::Desaturate => self.canvas.apply_filter(&mut self.gpu, Filter::Desaturate, "Desaturate"),
+            Action::FlipLayerH => self.canvas.apply_filter(&mut self.gpu, Filter::FlipH, "Flip layer"),
+            Action::FlipLayerV => self.canvas.apply_filter(&mut self.gpu, Filter::FlipV, "Flip layer"),
+            Action::Fit => self.fit_view(),
+            Action::ActualSize => self.set_zoom(1.0),
+            Action::ZoomIn => self.set_zoom(next_zoom(self.view.zoom, true)),
+            Action::ZoomOut => self.set_zoom(next_zoom(self.view.zoom, false)),
+            Action::ResetRotation => self.set_rotation(0.0),
+            Action::FlipView => {
+                let doc = self.doc_size();
+                let c = self.area_center();
+                let d = self.view.screen_to_doc(c, doc);
+                self.view.flip = !self.view.flip;
+                self.view.pin(d, c, doc);
+            }
+            Action::ToggleUi => self.ui_hidden = !self.ui_hidden,
+            Action::Quit => {
+                if self.is_dirty() {
+                    self.dialog = Dialog::Confirm { after: After::Quit };
+                } else {
+                    self.exit = true;
+                }
+            }
+            Action::RestoreRecovery => {
+                let p = settings::recovery_path();
+                match io::load_fude(&p) {
+                    Ok(doc) => {
+                        self.load_doc(doc);
+                        self.path = None;
+                        self.saved_revision = u64::MAX;
+                        self.say("Recovered your unsaved work. Save it to keep it.");
+                    }
+                    Err(e) => self.say(format!("Recovery failed: {e}")),
+                }
+                self.dialog = Dialog::None;
+            }
+            Action::DiscardRecovery => {
+                let _ = std::fs::remove_file(settings::recovery_path());
+                self.dialog = Dialog::None;
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    pub fn update_filter_preview(&mut self) {
+        if let Dialog::Filter { kind, a, b, c } = self.dialog {
+            let f = match kind {
+                FilterKind::HueSat => Filter::HueSat { hue: a / 360.0, sat: b / 100.0, light: c / 100.0 },
+                FilterKind::BrightContrast => Filter::BrightContrast { bright: a / 100.0, contrast: b / 100.0 },
+                FilterKind::Blur => Filter::Blur { radius: a.round().max(1.0) as i32 },
+                FilterKind::Posterize => Filter::Posterize { levels: a.round() },
+                FilterKind::Sharpen => Filter::Sharpen { amount: a },
+            };
+            self.canvas.preview_filter(&mut self.gpu, f);
+        }
+    }
+
+    pub fn new_document(&mut self, w: u32, h: u32, bg: Option<[f32; 3]>) {
+        let max = self.gpu.max_tex.min(16384);
+        let (w, h) = (w.clamp(16, max), h.clamp(16, max));
+        self.canvas = Canvas::new(&self.gpu, w, h, bg);
+        self.saved_revision = 0;
+        self.path = None;
+        self.last_end = None;
+        self.fit_view();
+    }
+
+    fn load_doc(&mut self, doc: io::DocData) {
+        let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
+        c.remove_all_layers();
+        for l in &doc.layers {
+            let i = c.push_layer_raw(&self.gpu, &l.name);
+            c.upload_layer(&self.gpu, i, &l.rgba);
+            let layer = &mut c.layers[i];
+            layer.opacity = l.opacity;
+            layer.blend = l.blend;
+            layer.visible = l.visible;
+            layer.lock_alpha = l.lock_alpha;
+        }
+        if c.layers.is_empty() {
+            c.push_layer_raw(&self.gpu, "Layer 1");
+        }
+        c.active = doc.active.min(c.layers.len() - 1);
+        self.canvas = c;
+        self.saved_revision = 0;
+        self.last_end = None;
+        self.fit_view();
+    }
+
+    pub fn open_path(&mut self, p: PathBuf) {
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext == "fude" {
+            match io::load_fude(&p) {
+                Ok(doc) => {
+                    self.load_doc(doc);
+                    self.say(format!("Opened {}", p.display()));
+                    self.path = Some(p);
+                }
+                Err(e) => self.say(format!("Could not open: {e}")),
+            }
+        } else {
+            match io::import_image(&p) {
+                Ok((w, h, data)) => {
+                    self.new_document(w, h, None);
+                    self.canvas.upload_layer(&self.gpu, 0, &data);
+                    self.canvas.layers[0].name = io::file_stem(&p);
+                    self.saved_revision = 0;
+                    self.say(format!("Opened {}", p.display()));
+                }
+                Err(e) => self.say(format!("Could not open: {e}")),
+            }
+        }
+    }
+
+    fn place_image(&mut self, p: PathBuf) {
+        match io::import_image(&p) {
+            Ok((w, h, data)) => {
+                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), w, h, &data);
+                if w > self.canvas.w || h > self.canvas.h {
+                    self.say("The image is larger than the canvas and was cropped");
+                }
+            }
+            Err(e) => self.say(format!("Could not place image: {e}")),
+        }
+    }
+
+    pub fn collect_doc(&mut self) -> io::DocData {
+        let layers = (0..self.canvas.layers.len())
+            .map(|i| {
+                let l = &self.canvas.layers[i];
+                io::LayerData {
+                    name: l.name.clone(),
+                    opacity: l.opacity,
+                    blend: l.blend,
+                    visible: l.visible,
+                    lock_alpha: l.lock_alpha,
+                    rgba: self.canvas.read_layer(&self.gpu, i),
+                }
+            })
+            .collect();
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers }
+    }
+
+    pub fn save_to(&mut self, path: PathBuf, recovery: bool) {
+        if self.saving {
+            if !recovery {
+                self.say("Still saving, try again in a moment");
+            }
+            return;
+        }
+        self.saving = true;
+        let doc = self.collect_doc();
+        let tx = self.save_tx.clone();
+        let window = self.window.clone();
+        let revision = self.canvas.revision;
+        if !recovery {
+            self.say("Saving...");
+        }
+        let _ = std::thread::Builder::new().name("save".into()).spawn(move || {
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let r = io::save_fude(&path, &doc);
+            drop(doc);
+            let res = match r {
+                Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery },
+                Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery },
+            };
+            let _ = tx.send(res);
+            window.request_redraw();
+        });
+    }
+
+    fn export(&mut self, path: PathBuf, ext: &str) {
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let merged = self.canvas.read_composite(&mut self.gpu);
+        let doc = if ext == "psd" { Some(self.collect_doc()) } else { None };
+        let tx = self.save_tx.clone();
+        let window = self.window.clone();
+        let ext = ext.to_string();
+        let revision = self.canvas.revision;
+        self.say("Exporting...");
+        let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
+            let r = match (ext.as_str(), doc) {
+                ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
+                ("jpg", _) => io::export_jpeg(&path, merged, w, h),
+                _ => io::export_png(&path, merged, w, h),
+            };
+            let message = match &r {
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
+            };
+            let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });
+            window.request_redraw();
+        });
+    }
+
+    pub(crate) fn poll_saves(&mut self) {
+        while let Ok(r) = self.save_rx.try_recv() {
+            if r.path.is_some() || !r.ok {
+                self.saving = false;
+            }
+            if r.ok && !r.recovery {
+                self.saved_revision = r.revision;
+                let _ = std::fs::remove_file(settings::recovery_path());
+            }
+            if !r.recovery || !r.ok {
+                self.say(r.message);
+            } else if r.message.starts_with("Export") {
+                self.say(r.message);
+            }
+        }
+    }
+
+    /// Writes a recovery copy every few minutes while there are unsaved changes.
+    pub fn autosave_due(&mut self) -> Option<Instant> {
+        if !self.is_dirty() || self.saved_revision == u64::MAX && self.canvas.revision == 0 {
+            return None;
+        }
+        let due = self.last_autosave + Duration::from_secs(180);
+        if Instant::now() >= due && matches!(self.drag, Drag::None) && !self.saving {
+            self.last_autosave = Instant::now();
+            self.save_to(settings::recovery_path(), true);
+            return Some(self.last_autosave + Duration::from_secs(180));
+        }
+        Some(due)
+    }
+
+    pub fn save_settings(&mut self) {
+        let s = &mut self.settings;
+        s.set("brush", self.brush_idx);
+        s.set("eraser", self.eraser_idx);
+        s.set("brush_size", self.brush.size);
+        s.set("eraser_size", self.eraser.size);
+        s.set_floats("color", &self.color);
+        s.set_floats("curve", &[self.curve.p1[0], self.curve.p1[1], self.curve.p2[0], self.curve.p2[1]]);
+        s.set(
+            "barrel",
+            match self.barrel {
+                BarrelAction::Pan => 0,
+                BarrelAction::Picker => 1,
+                BarrelAction::Eraser => 2,
+                BarrelAction::Rotate => 3,
+            },
+        );
+        s.set("lefty", self.lefty as u8);
+        let flat: Vec<f32> = self.recent.iter().flatten().copied().collect();
+        s.set_floats("recent", &flat);
+        s.save();
+    }
+
+    pub fn on_quit(&mut self) {
+        self.save_settings();
+        if !self.is_dirty() {
+            let _ = std::fs::remove_file(settings::recovery_path());
+        }
+    }
+
+    // ---------- per frame ----------
+
+    pub fn update_title(&mut self) {
+        let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
+        let t = format!("{}{} - Fude", name, if self.is_dirty() { " *" } else { "" });
+        if t != self.title {
+            self.window.set_title(&t);
+            self.title = t;
+        }
+    }
+
+    /// Overlay geometry for the UI: selection outlines and drag shapes in screen points.
+    pub fn overlay_shapes(&self) -> (Vec<Vec<egui::Pos2>>, Vec<egui::Pos2>, bool) {
+        let doc = self.doc_size();
+        let ppp = self.ppp();
+        let to = |d: &[f32; 2]| {
+            let s = self.view.doc_to_screen(*d, doc);
+            egui::pos2(s[0] / ppp, s[1] / ppp)
+        };
+        let outlines = self
+            .canvas
+            .sel
+            .as_ref()
+            .map(|s| s.outlines.iter().map(|o| o.iter().map(to).collect()).collect())
+            .unwrap_or_default();
+        let (active, closed) = match &self.drag {
+            Drag::Shape { a, b, ellipse, .. } => {
+                let poly = if *ellipse { raster::ellipse_poly(*a, *b) } else { raster::rect_poly(*a, *b) };
+                (poly.iter().map(to).collect(), true)
+            }
+            Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
+            _ => (Vec::new(), false),
+        };
+        (outlines, active, closed)
+    }
+
+    pub fn stroking(&self) -> bool {
+        matches!(self.drag, Drag::Stroke { .. })
+    }
+
+    pub fn dragging_view(&self) -> bool {
+        matches!(self.drag, Drag::Pan { .. } | Drag::Rotate { .. } | Drag::Zoom { .. })
+    }
+
+    /// Where to draw the brush outline (screen px): the pen while drawing, else the hover.
+    pub fn cursor_px(&self) -> Option<[f32; 2]> {
+        if self.drag_src == Some(Src::Pen) {
+            return self.last_pen.map(|p| [p.x, p.y]);
+        }
+        self.hover
+    }
+
+    fn update_thumbs(&mut self, enc: &mut wgpu::CommandEncoder) {
+        let ids: Vec<u64> = self.canvas.layers.iter().map(|l| l.id).collect();
+        let stale: Vec<u64> = self.thumbs.keys().filter(|k| !ids.contains(k)).copied().collect();
+        for k in stale {
+            if let Some(t) = self.thumbs.remove(&k) {
+                self.renderer.free_texture(&t.id);
+            }
+        }
+        let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+        let (tw, th) = (64u32, 44u32);
+        let k = (w / tw as f32).max(h / th as f32);
+        let stroke_layer = if self.stroking() { self.canvas.active_layer().map(|l| l.id) } else { None };
+        let mut budget = 6;
+        for i in 0..self.canvas.layers.len() {
+            let l = &self.canvas.layers[i];
+            if Some(l.id) == stroke_layer || budget == 0 {
+                continue;
+            }
+            if self.thumbs.get(&l.id).map(|t| t.rev == l.rev).unwrap_or(false) {
+                continue;
+            }
+            budget -= 1;
+            if !self.thumbs.contains_key(&l.id) {
+                let tex = Tex::new(
+                    &self.gpu.device,
+                    "thumb",
+                    tw,
+                    th,
+                    gpu::THUMB_FORMAT,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
+                self.thumbs.insert(l.id, Thumb { tex, id, rev: 0 });
+            }
+            let u = ViewUniform {
+                m: [k, 0.0, 0.0, k],
+                t: [w * 0.5 - k * tw as f32 * 0.5, h * 0.5 - k * th as f32 * 0.5],
+                doc_size: [w, h],
+                paste: [0.16, 0.165, 0.18, 1.0],
+                target_size: [tw as f32, th as f32],
+                scale: k,
+                checker: 4.0,
+            };
+            let off = self.gpu.arena.push(&u);
+            let bind = self.gpu.view_bind(&l.tex.view);
+            let t = self.thumbs.get_mut(&l.id).unwrap();
+            t.rev = l.rev;
+            let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
+            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            pass.set_bind_group(0, &bind, &[off]);
+            pass.draw(0..3, 0..1);
+        }
+        if budget == 0 {
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn view_uniform(&self) -> ViewUniform {
+        let z = self.view.zoom;
+        let (s, c) = self.view.rot.sin_cos();
+        let fx = if self.view.flip { -1.0 } else { 1.0 };
+        let m = [fx * c / z, fx * s / z, -s / z, c / z];
+        let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+        let p = self.view.pan;
+        let t = [w * 0.5 - (m[0] * p[0] + m[1] * p[1]), h * 0.5 - (m[2] * p[0] + m[3] * p[1])];
+        ViewUniform {
+            m,
+            t,
+            doc_size: [w, h],
+            paste: [0.106, 0.11, 0.122, 1.0],
+            target_size: [0.0, 0.0],
+            scale: 1.0 / z,
+            checker: 8.0 * self.ppp(),
+        }
+    }
+
+    /// Renders the canvas and the UI to the window.
+    pub fn paint(&mut self, full: egui::FullOutput) {
+        self.poll_saves();
+        if self.needs_fit && self.canvas_rect.get().is_positive() {
+            self.needs_fit = false;
+            self.fit_view();
+        }
+        let frame = match self.gpu.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                let (w, h) = (self.gpu.config.width, self.gpu.config.height);
+                self.gpu.resize(w, h);
+                self.window.request_redraw();
+                self.skip_frame(full);
+                return;
+            }
+            _ => {
+                self.skip_frame(full);
+                return;
+            }
+        };
+        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let size = [self.gpu.config.width, self.gpu.config.height];
+        self.draw_frame(&target, size, full);
+        self.window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        self.update_title();
+    }
+
+    /// Canvas view plus UI into any target of the surface format.
+    pub fn draw_frame(&mut self, target: &wgpu::TextureView, size: [u32; 2], full: egui::FullOutput) {
+        let mut enc = self.gpu.encoder("frame");
+        self.canvas.render(&mut self.gpu, &mut enc);
+        self.update_thumbs(&mut enc);
+
+        let vu = self.view_uniform();
+        let off = self.gpu.arena.push(&vu);
+        let bind = self.gpu.view_bind(&self.canvas.final_tex().view);
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("view"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.gpu.view_pipeline);
+            pass.set_bind_group(0, &bind, &[off]);
+            pass.draw(0..3, 0..1);
+        }
+
+        let mut full = full;
+        for (id, deltas) in full.textures_delta.set.drain() {
+            for delta in &deltas {
+                self.renderer.update_texture(&self.gpu.device, &self.gpu.queue, id, delta);
+            }
+        }
+        let shapes = std::mem::take(&mut full.shapes);
+        let jobs = self.ctx.tessellate(shapes, full.pixels_per_point);
+        let sd = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: full.pixels_per_point,
+        };
+        let extra = self.renderer.update_buffers(&self.gpu.device, &self.gpu.queue, &mut enc, &jobs, &sd);
+        {
+            let mut pass = gpu::load_pass(&mut enc, target, "egui").forget_lifetime();
+            self.renderer.render(&mut pass, &jobs, &sd);
+        }
+        self.gpu.arena.flush(&self.gpu.queue);
+        self.gpu.queue.submit(extra.into_iter().chain(std::iter::once(enc.finish())));
+        for id in full.textures_delta.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    /// Keeps egui's textures in sync when a frame cannot be drawn.
+    fn skip_frame(&mut self, mut full: egui::FullOutput) {
+        for (id, deltas) in full.textures_delta.set.drain() {
+            for delta in &deltas {
+                self.renderer.update_texture(&self.gpu.device, &self.gpu.queue, id, delta);
+            }
+        }
+        for id in full.textures_delta.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+}
+
+pub fn hit_test(ctx: &egui::Context, rect: &Cell<egui::Rect>, x_px: f32, y_px: f32) -> bool {
+    let ppp = ctx.pixels_per_point();
+    let p = egui::pos2(x_px / ppp, y_px / ppp);
+    if !rect.get().contains(p) {
+        return false;
+    }
+    match ctx.layer_id_at(p) {
+        Some(l) => l.order == egui::Order::Background,
+        None => true,
+    }
+}
+
+fn next_zoom(z: f32, up: bool) -> f32 {
+    const STEPS: [f32; 17] = [0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, 32.0];
+    if up {
+        STEPS.iter().copied().find(|&s| s > z * 1.01).unwrap_or(32.0)
+    } else {
+        STEPS.iter().rev().copied().find(|&s| s < z * 0.99).unwrap_or(0.05)
+    }
+}
