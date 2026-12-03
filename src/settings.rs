@@ -16,6 +16,14 @@ pub fn recovery_path() -> PathBuf {
     dir("LOCALAPPDATA").join("recovery.fude")
 }
 
+/// Small preview of a document for the start screen, keyed by the document's path.
+pub fn thumb_path(doc: &std::path::Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    doc.to_string_lossy().to_lowercase().hash(&mut h);
+    dir("LOCALAPPDATA").join("thumbs").join(format!("{:016x}.png", h.finish()))
+}
+
 #[derive(Default)]
 pub struct Settings {
     map: HashMap<String, String>,
@@ -55,6 +63,10 @@ impl Settings {
 
     pub fn usize(&self, k: &str, d: usize) -> usize {
         self.map.get(k).and_then(|v| v.parse().ok()).unwrap_or(d)
+    }
+
+    pub fn text(&self, k: &str) -> &str {
+        self.map.get(k).map(String::as_str).unwrap_or("")
     }
 
     pub fn floats(&self, k: &str) -> Vec<f32> {

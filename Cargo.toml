@@ -16,6 +16,9 @@ rfd = "0.18"
 wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 winit = "0.30"
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

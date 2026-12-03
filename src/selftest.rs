@@ -15,7 +15,9 @@ const H: u32 = 1000;
 impl App {
     /// One full UI + canvas frame, rendered offscreen.
     fn test_frame(&mut self) -> Tex {
-        let events = self.process_pen();
+        self.tick();
+        let mut events = self.process_pen();
+        events.append(&mut self.test_events);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W as f32, H as f32))),
             events,
@@ -84,6 +86,29 @@ impl App {
         image::save_buffer(path, &px, W, H, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
     }
 
+    /// A primary click on the UI at `p` (points).
+    fn click(&mut self, p: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.test_events.push(egui::Event::PointerMoved(p));
+        self.test_frame();
+        self.test_events.push(button(true));
+        self.test_frame();
+        self.test_events.push(button(false));
+        self.test_frame();
+    }
+
+    /// Lets a view animation run at ~120 Hz. Returns the number of steps and the time taken.
+    fn run_view_anim(&mut self) -> (usize, f32) {
+        let t0 = Instant::now();
+        let mut n = 0;
+        while self.goal.is_some() && n < 500 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            self.tick();
+            n += 1;
+        }
+        (n, t0.elapsed().as_secs_f32() * 1000.0)
+    }
+
     fn comp_px(&mut self, x: i32, y: i32) -> [u8; 4] {
         let c = self.canvas.pick(&mut self.gpu, x, y, true).unwrap_or([0.0; 4]);
         [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8]
@@ -115,9 +140,14 @@ impl App {
         let _ = writeln!(r, "adapter: {}", self.gpu.adapter_name);
         let _ = writeln!(r, "surface format: {:?}, present mode: {:?}", self.gpu.config.format, self.gpu.config.present_mode);
         self.dialog = crate::app::Dialog::None;
+        // Never touch the user's settings, recent list or preview cache from here.
+        self.persist = false;
+        self.recent_files.clear();
 
         self.test_frame();
+        check(&mut r, self.home && self.canvas.w == 16, "starts on the start screen with only a 16 x 16 placeholder canvas");
         self.new_document(2400, 1500, Some([0.97, 0.95, 0.9]));
+        check(&mut r, !self.home, "new canvas leaves the start screen");
         self.test_frame();
         self.fit_view();
 
@@ -258,6 +288,67 @@ impl App {
         check(&mut r, !self.pen_in_range, "pen leaving hides the custom cursor");
         self.set_lefty(false);
 
+        // Smooth zoom: eases over several frames and keeps the point under the pointer.
+        self.fit_view();
+        self.test_frame();
+        let at = [self.canvas_rect.get().center().x * 0.8, self.canvas_rect.get().center().y * 1.1];
+        let doc_before = self.view.screen_to_doc(at, self.doc_size());
+        let z0 = self.view.zoom;
+        let goal = z0 * 1.2 * 1.2;
+        self.animate_zoom(self.goal_zoom() * 1.2, at);
+        self.animate_zoom(self.goal_zoom() * 1.2, at);
+        let (steps, ms) = self.run_view_anim();
+        let doc_after = self.view.screen_to_doc(at, self.doc_size());
+        let drift = ((doc_after[0] - doc_before[0]).powi(2) + (doc_after[1] - doc_before[1]).powi(2)).sqrt() * self.view.zoom;
+        check(&mut r, (self.view.zoom - goal).abs() < 1e-4, &format!("two wheel notches stack to {:.0}% (from {:.0}%)", goal * 100.0, z0 * 100.0));
+        check(&mut r, steps >= 8 && ms < 400.0, &format!("zoom eases over {steps} frames in {ms:.0} ms"));
+        check(&mut r, drift < 0.5, &format!("the point under the pointer stays put while zooming ({drift:.2} px)"));
+        // Rotation in 15 degree steps and smooth fit back.
+        self.actions.push(Action::RotateBy(15.0));
+        self.test_frame();
+        self.run_view_anim();
+        check(&mut r, (self.view.rot.to_degrees() - 15.0).abs() < 0.01, &format!("Ctrl+] rotates the view by 15° ({:.2}°)", self.view.rot.to_degrees()));
+        self.actions.push(Action::Fit);
+        self.test_frame();
+        let (steps, _) = self.run_view_anim();
+        let mid = self.view.doc_to_screen([self.doc_size()[0] * 0.5, self.doc_size()[1] * 0.5], self.doc_size());
+        let c = self.canvas_rect.get().center();
+        let off = (mid[0] - c.x).abs() + (mid[1] - c.y).abs();
+        check(&mut r, self.view.rot.abs() < 1e-4 && off < 1.0 && steps >= 8, &format!("fit eases back unrotated and centred ({steps} frames, {off:.2} px off)"));
+
+        // Pop-up palette: right click opens it, a brush on its ring picks that brush.
+        self.tool = Tool::Brush;
+        self.brush_idx = 0;
+        self.brush = self.brushes[0].clone();
+        let c = self.canvas_rect.get().center();
+        let right = Pointer { pos: [c.x, c.y], pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(winit::event::MouseButton::Right) };
+        self.pointer_down(right);
+        self.pointer_up(right);
+        self.test_frame();
+        check(&mut r, self.palette.is_some(), "right click opens the pop-up palette");
+        let _ = self.shot(&dir.join("palette.png"));
+        let n = self.brushes.len() as f32;
+        let a = -std::f32::consts::FRAC_PI_2 + 3.0 / n * std::f32::consts::TAU;
+        self.click(c + egui::vec2(a.cos(), a.sin()) * 124.0);
+        check(&mut r, self.brush_idx == 3 && self.palette.is_none(), &format!("picking a brush on the ring selects it and closes the palette ({})", self.brush.name));
+        self.pointer_down(right);
+        self.test_frame();
+        self.click(egui::pos2(c.x + 260.0, c.y));
+        check(&mut r, self.palette.is_none(), "a click outside closes the palette");
+
+        // Ctrl+Alt + drag sets the brush size and paints nothing.
+        let steps = self.canvas.undo.len();
+        let size0 = self.brush.size;
+        self.set_test_mods(true, true);
+        let left = |x: f32| Pointer { pos: [x, c.y], pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(winit::event::MouseButton::Left) };
+        self.pointer_down(left(c.x));
+        self.pointer_move(left(c.x + 100.0));
+        self.pointer_up(left(c.x + 100.0));
+        self.set_test_mods(false, false);
+        let k = self.brush.size / size0;
+        check(&mut r, (k - 0.6f32.exp()).abs() < 0.01 && self.canvas.undo.len() == steps, &format!("Ctrl+Alt + drag resizes the brush ({size0:.0} to {:.0} px) without painting", self.brush.size));
+        self.brush.size = size0;
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
@@ -323,6 +414,35 @@ impl App {
         if let Ok(img) = image::open(dir.join("export.png")) {
             check(&mut r, img.width() == self.canvas.w, "exported PNG opens again");
         }
+
+        // Start screen preview: written on a worker thread.
+        let thumb = dir.join("thumb.png");
+        let _ = std::fs::remove_file(&thumb);
+        self.write_thumb(thumb.clone());
+        let t0 = Instant::now();
+        while !thumb.exists() && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match image::open(&thumb) {
+            Ok(img) => check(&mut r, img.width() <= 320 && img.height() <= 220 && img.width() >= 200, &format!("document preview {} x {}", img.width(), img.height())),
+            Err(e) => check(&mut r, false, &format!("document preview: {e}")),
+        }
+
+        // Close back to the start screen, which lists the saved file, then reopen it.
+        let layers = self.canvas.layers.len();
+        self.add_recent(&fude);
+        let cache = crate::settings::thumb_path(&std::path::absolute(&fude).unwrap_or(fude.clone()));
+        let _ = std::fs::create_dir_all(cache.parent().unwrap());
+        let _ = std::fs::copy(&thumb, &cache);
+        self.actions.push(Action::Close);
+        self.test_frame();
+        check(&mut r, self.home && self.canvas.w == 16 && self.thumbs.is_empty(), "Ctrl+W closes to the start screen and frees the document");
+        let _ = self.shot(&dir.join("home.png"));
+        let _ = std::fs::remove_file(&cache);
+        self.actions.push(Action::OpenPath(fude.clone()));
+        self.test_frame();
+        check(&mut r, !self.home && self.canvas.layers.len() == layers && self.path.as_deref() == Some(fude.as_path()), "opening from the start screen restores the document");
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);

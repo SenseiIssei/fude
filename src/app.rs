@@ -54,6 +54,7 @@ pub enum BarrelAction {
     Picker,
     Eraser,
     Rotate,
+    Palette,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,8 +77,10 @@ enum Drag {
     None,
     Stroke { erase: bool },
     Pan { start: [f32; 2], pan0: [f32; 2] },
+    /// Ctrl+Alt + drag: brush size, measured from where the drag started.
+    Size { x0: f32, size0: f32, at: [f32; 2] },
     Rotate { angle0: f32, rot0: f32, center: [f32; 2], anchor: [f32; 2] },
-    Zoom { x0: f32, zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
+    Zoom { start: [f32; 2], zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
     Pick,
     Move { start: [f32; 2], id: u64 },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
@@ -121,6 +124,23 @@ impl View {
     }
 }
 
+/// Where an animated view change is heading. Zoom and rotation ease toward their goals
+/// while `anchor_doc` stays under the screen point `anchor`, which itself eases toward
+/// `anchor_goal` (the same point for wheel zoom, the window centre for "fit").
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewGoal {
+    pub zoom: f32,
+    pub rot: f32,
+    pub anchor_doc: [f32; 2],
+    pub anchor: [f32; 2],
+    pub anchor_goal: [f32; 2],
+}
+
+pub const MIN_ZOOM: f32 = 0.01;
+pub const MAX_ZOOM: f32 = 64.0;
+/// Time constant of the view easing. About 3 of these until the change is done.
+const EASE: f32 = 0.05;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
     HueSat,
@@ -133,6 +153,7 @@ pub enum FilterKind {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum After {
     Quit,
+    Close,
     New,
     Open,
     OpenPath,
@@ -160,6 +181,7 @@ pub enum Action {
     ExportJpeg,
     ExportPsd,
     PlaceImage,
+    Close,
     Undo,
     Redo,
     NewLayer,
@@ -181,6 +203,7 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ResetRotation,
+    RotateBy(f32),
     FlipView,
     ToggleUi,
     Quit,
@@ -248,6 +271,22 @@ pub struct App {
     pub saved_revision: u64,
     pub settings: Settings,
     pub ui: crate::ui::UiState,
+    /// Animated view change in progress.
+    pub goal: Option<ViewGoal>,
+    last_tick: Instant,
+    /// Short on-canvas notice (zoom, rotation, brush size) and when it was shown.
+    pub osd: Option<(String, Instant)>,
+    /// Start screen instead of a document.
+    pub home: bool,
+    pub recent_files: Vec<PathBuf>,
+    /// Pop-up palette centre in points, and whether it opened this frame.
+    pub palette: Option<egui::Pos2>,
+    pub palette_fresh: bool,
+    /// Write settings, recent files and thumbnails (off in the self test).
+    pub persist: bool,
+    thumb_due: Option<PathBuf>,
+    /// Extra UI input for the self test (clicks without a mouse).
+    pub(crate) test_events: Vec<egui::Event>,
 
     engine: StrokeEngine,
     stamps: Vec<StampInstance>,
@@ -305,14 +344,21 @@ impl App {
     pub fn new(window: Arc<Window>, gpu: Gpu, ctx: egui::Context) -> Self {
         let renderer = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
         let settings = Settings::load();
-        let (dw, dh) = std::env::var("FUDE_DOC")
-            .ok()
-            .and_then(|v| {
-                let (a, b) = v.split_once('x')?;
-                Some((a.parse().ok()?, b.parse().ok()?))
-            })
-            .unwrap_or((2560u32, 1600u32));
+        // FUDE_DOC=WxH starts straight on a canvas; otherwise the start screen holds only a
+        // tiny placeholder canvas so nothing big sits in video memory before it is needed.
+        let start_doc: Option<(u32, u32)> = std::env::var("FUDE_DOC").ok().and_then(|v| {
+            let (a, b) = v.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        });
+        let home = start_doc.is_none();
+        let (dw, dh) = start_doc.unwrap_or((16, 16));
         let canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]));
+        let recent_files = settings
+            .text("recent_files")
+            .split('|')
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| PathBuf::from(s.trim()))
+            .collect();
         let brushes = brush::presets();
         let erasers = brush::eraser_presets();
         let brush_idx = settings.usize("brush", 1).min(brushes.len() - 1);
@@ -329,6 +375,7 @@ impl App {
             1 => BarrelAction::Picker,
             2 => BarrelAction::Eraser,
             3 => BarrelAction::Rotate,
+            4 => BarrelAction::Palette,
             _ => BarrelAction::Pan,
         };
         let rc = settings.floats("recent");
@@ -391,6 +438,16 @@ impl App {
             saved_revision: 0,
             settings,
             ui: Default::default(),
+            goal: None,
+            last_tick: Instant::now(),
+            osd: None,
+            home,
+            recent_files,
+            palette: None,
+            palette_fresh: false,
+            persist: true,
+            thumb_due: None,
+            test_events: Vec::new(),
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
             pen_buf: Vec::with_capacity(256),
@@ -501,6 +558,106 @@ impl App {
         self.view.pin(d, c, doc);
     }
 
+    // ---------- smooth view ----------
+
+    pub fn goal_zoom(&self) -> f32 {
+        self.goal.map_or(self.view.zoom, |g| g.zoom)
+    }
+
+    pub fn goal_rot(&self) -> f32 {
+        self.goal.map_or(self.view.rot, |g| g.rot)
+    }
+
+    fn start_goal(&mut self, g: ViewGoal) {
+        if self.goal.is_none() {
+            // Count the first frame as one display frame so the motion starts right away.
+            self.last_tick = Instant::now() - Duration::from_millis(8);
+        }
+        self.goal = Some(g);
+        self.window.request_redraw();
+    }
+
+    /// Eases the zoom to `z`, keeping the document point under `at` in place.
+    pub fn animate_zoom(&mut self, z: f32, at: [f32; 2]) {
+        let mut z = z.clamp(MIN_ZOOM, MAX_ZOOM);
+        // Settle on exactly 100% when passing close to it, so pixels stay crisp.
+        if (z - 1.0).abs() < 0.03 {
+            z = 1.0;
+        }
+        let d = self.view.screen_to_doc(at, self.doc_size());
+        let rot = self.goal_rot();
+        self.start_goal(ViewGoal { zoom: z, rot, anchor_doc: d, anchor: at, anchor_goal: at });
+        self.show_osd(zoom_label(z));
+    }
+
+    /// Eases the rotation around the middle of the canvas area.
+    pub fn animate_rotation(&mut self, rot: f32) {
+        let c = self.area_center();
+        let d = self.view.screen_to_doc(c, self.doc_size());
+        let zoom = self.goal_zoom();
+        self.start_goal(ViewGoal { zoom, rot, anchor_doc: d, anchor: c, anchor_goal: c });
+        self.show_osd(rot_label(rot));
+    }
+
+    /// Eases to the whole document centred in the window, unrotated.
+    pub fn animate_fit(&mut self) {
+        let r = self.canvas_rect.get();
+        if !r.is_positive() {
+            return;
+        }
+        let ppp = self.ppp();
+        let z = ((r.width() * ppp / self.canvas.w as f32).min(r.height() * ppp / self.canvas.h as f32) * 0.92).max(MIN_ZOOM);
+        let doc = self.doc_size();
+        let mid = [doc[0] * 0.5, doc[1] * 0.5];
+        let now = self.view.doc_to_screen(mid, doc);
+        // Rotate the short way round.
+        let rot = self.view.rot - wrap_pi(self.view.rot);
+        self.start_goal(ViewGoal { zoom: z, rot, anchor_doc: mid, anchor: now, anchor_goal: self.area_center() });
+        self.show_osd(zoom_label(z));
+    }
+
+    /// Advances the view animation. Returns true while it still runs.
+    pub fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = (now - self.last_tick).as_secs_f32().min(0.05);
+        self.last_tick = now;
+        let Some(mut g) = self.goal else { return false };
+        let k = 1.0 - (-dt / EASE).exp();
+        let lz = self.view.zoom.ln();
+        let gz = g.zoom.ln();
+        let dr = wrap_pi(g.rot - self.view.rot);
+        let da = [g.anchor_goal[0] - g.anchor[0], g.anchor_goal[1] - g.anchor[1]];
+        let done = (gz - lz).abs() * (1.0 - k) < 0.002 && dr.abs() * (1.0 - k) < 0.0008 && (da[0].abs() + da[1].abs()) * (1.0 - k) < 0.4;
+        if done {
+            self.view.zoom = g.zoom;
+            self.view.rot = g.rot;
+            g.anchor = g.anchor_goal;
+            self.goal = None;
+        } else {
+            self.view.zoom = (lz + (gz - lz) * k).exp();
+            self.view.rot += dr * k;
+            g.anchor = [g.anchor[0] + da[0] * k, g.anchor[1] + da[1] * k];
+            self.goal = Some(g);
+        }
+        let doc = self.doc_size();
+        self.view.pin(g.anchor_doc, g.anchor, doc);
+        self.goal.is_some()
+    }
+
+    /// Jumps to the end of a running view animation (before strokes and view drags).
+    pub fn finish_view_anim(&mut self) {
+        if let Some(g) = self.goal.take() {
+            self.view.zoom = g.zoom;
+            self.view.rot = g.rot;
+            let doc = self.doc_size();
+            self.view.pin(g.anchor_doc, g.anchor_goal, doc);
+        }
+    }
+
+    pub fn show_osd(&mut self, s: String) {
+        self.osd = Some((s, Instant::now()));
+    }
+
     // ---------- input ----------
 
     fn effective_tool(&self, p: &Pointer) -> Tool {
@@ -514,11 +671,17 @@ impl App {
                 BarrelAction::Pan => Tool::Hand,
                 BarrelAction::Picker => Tool::Picker,
                 BarrelAction::Eraser => Tool::Eraser,
-                BarrelAction::Rotate => Tool::Rotate,
+                BarrelAction::Rotate | BarrelAction::Palette => Tool::Rotate,
             };
         }
         if self.space {
-            return if self.mods.control_key() { Tool::Zoom } else { Tool::Hand };
+            return if self.mods.control_key() {
+                Tool::Zoom
+            } else if self.mods.shift_key() {
+                Tool::Rotate
+            } else {
+                Tool::Hand
+            };
         }
         if self.rkey {
             return Tool::Rotate;
@@ -560,13 +723,35 @@ impl App {
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
-        if !matches!(self.drag, Drag::None) || self.canvas.preview.is_some() || !matches!(self.dialog, Dialog::None) {
+        if !matches!(self.drag, Drag::None) || self.canvas.preview.is_some() || !matches!(self.dialog, Dialog::None) || self.home {
             return;
         }
+        // A press anywhere outside the pop-up palette closes it and does nothing else.
+        if self.palette.is_some() {
+            self.palette = None;
+            self.window.request_redraw();
+            return;
+        }
+        let ppp = self.ppp();
+        let wants_palette = p.src == Src::Mouse(MouseButton::Right) || (p.barrel && self.barrel == BarrelAction::Palette);
+        if wants_palette {
+            self.palette = Some(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
+            self.palette_fresh = true;
+            self.window.request_redraw();
+            return;
+        }
+        self.finish_view_anim();
         let doc = self.doc_size();
         let d = self.view.screen_to_doc(p.pos, doc);
         self.drag_src = Some(p.src);
-        match self.effective_tool(&p) {
+        let tool = self.effective_tool(&p);
+        let plain = !p.barrel && !self.space && !self.rkey && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
+        if plain && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.mods.control_key() && self.mods.alt_key() {
+            self.drag = Drag::Size { x0: p.pos[0], size0: self.current_brush().size, at: p.pos };
+            self.window.request_redraw();
+            return;
+        }
+        match tool {
             t @ (Tool::Brush | Tool::Eraser) => {
                 let erase = t == Tool::Eraser;
                 let b = if erase { self.eraser.clone() } else { self.brush.clone() };
@@ -615,7 +800,7 @@ impl App {
                 self.drag = Drag::Lasso { pts: vec![d], mode };
             }
             Tool::Hand => self.drag = Drag::Pan { start: p.pos, pan0: self.view.pan },
-            Tool::Zoom => self.drag = Drag::Zoom { x0: p.pos[0], zoom0: self.view.zoom, anchor_doc: d, anchor: p.pos },
+            Tool::Zoom => self.drag = Drag::Zoom { start: p.pos, zoom0: self.view.zoom, anchor_doc: d, anchor: p.pos },
             Tool::Rotate => {
                 let c = self.area_center();
                 let angle0 = (p.pos[1] - c[1]).atan2(p.pos[0] - c[0]);
@@ -642,6 +827,11 @@ impl App {
             Drag::Pan { start, pan0 } => {
                 self.view.pan = [pan0[0] + p.pos[0] - start[0], pan0[1] + p.pos[1] - start[1]];
             }
+            Drag::Size { x0, size0, .. } => {
+                let s = (*size0 * ((p.pos[0] - *x0) * 0.006).exp()).clamp(1.0, 2000.0);
+                self.current_brush_mut().size = s;
+                self.show_osd(format!("Size {s:.0} px"));
+            }
             Drag::Rotate { angle0, rot0, center, anchor } => {
                 let a = (p.pos[1] - center[1]).atan2(p.pos[0] - center[0]);
                 let mut r = *rot0 + a - *angle0;
@@ -654,11 +844,16 @@ impl App {
                 let (anchor, center) = (*anchor, *center);
                 self.view.rot = r;
                 self.view.pin(anchor, center, doc);
+                self.show_osd(rot_label(r));
             }
-            Drag::Zoom { x0, zoom0, anchor_doc, anchor } => {
-                self.view.zoom = (*zoom0 * ((p.pos[0] - *x0) * 0.006).exp()).clamp(0.01, 64.0);
+            Drag::Zoom { start, zoom0, anchor_doc, anchor } => {
+                // Right or up zooms in.
+                let amount = (p.pos[0] - start[0]) - (p.pos[1] - start[1]);
+                let z = (*zoom0 * (amount * 0.005).exp()).clamp(MIN_ZOOM, MAX_ZOOM);
+                self.view.zoom = z;
                 let (ad, a) = (*anchor_doc, *anchor);
                 self.view.pin(ad, a, doc);
+                self.show_osd(zoom_label(z));
             }
             Drag::Pick => {
                 let d = self.view.screen_to_doc(p.pos, doc);
@@ -867,6 +1062,13 @@ impl App {
         pen::set_rotate180(on);
     }
 
+    pub(crate) fn set_test_mods(&mut self, ctrl: bool, alt: bool) {
+        let mut m = winit::keyboard::ModifiersState::empty();
+        m.set(winit::keyboard::ModifiersState::CONTROL, ctrl);
+        m.set(winit::keyboard::ModifiersState::ALT, alt);
+        self.mods = m;
+    }
+
     fn mouse_pointer(&self, b: MouseButton) -> Pointer {
         Pointer { pos: self.mouse, pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(b) }
     }
@@ -900,15 +1102,24 @@ impl App {
                 if !self.canvas_hit(self.mouse[0], self.mouse[1]) {
                     return;
                 }
+                if self.home || !matches!(self.drag, Drag::None) {
+                    return;
+                }
                 match delta {
+                    // Mouse wheel notches: eased zoom toward the pointer. Notches that come
+                    // quickly stack onto the goal, so a fast spin zooms far but stays smooth.
                     MouseScrollDelta::LineDelta(_, y) => {
                         let at = self.mouse;
-                        self.zoom_at(1.18f32.powf(*y), at);
+                        let z = self.goal_zoom() * 1.2f32.powf(*y);
+                        self.animate_zoom(z, at);
                     }
+                    // Touchpads already send smooth deltas: follow them directly.
                     MouseScrollDelta::PixelDelta(d) => {
+                        self.finish_view_anim();
                         if self.mods.control_key() {
                             let at = self.mouse;
                             self.zoom_at((d.y as f32 * 0.004).exp(), at);
+                            self.show_osd(zoom_label(self.view.zoom));
                         } else {
                             self.view.pan[0] += d.x as f32;
                             self.view.pan[1] += d.y as f32;
@@ -960,7 +1171,9 @@ impl App {
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if alt => Some(Action::FillFg),
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => Some(Action::ClearLayer),
             Key::Named(NamedKey::Escape) => {
-                if !matches!(self.drag, Drag::None) {
+                if self.palette.is_some() {
+                    self.palette = None;
+                } else if !matches!(self.drag, Drag::None) {
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
                     self.canvas.mark_all_dirty();
@@ -994,6 +1207,9 @@ impl App {
                     (true, "1") => Some(Action::ActualSize),
                     (true, "+") | (true, "=") => Some(Action::ZoomIn),
                     (true, "-") => Some(Action::ZoomOut),
+                    (true, "w") => Some(Action::Close),
+                    (true, "[") => Some(Action::RotateBy(-15.0)),
+                    (true, "]") => Some(Action::RotateBy(15.0)),
                     (true, _) => None,
                     (false, k) => {
                         if !repeat {
@@ -1068,6 +1284,15 @@ impl App {
 
     fn run_action(&mut self, a: Action) {
         if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
+            return;
+        }
+        // The start screen has no document: only what leads to one, or out.
+        if self.home
+            && !matches!(
+                a,
+                Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery
+            )
+        {
             return;
         }
         match a {
@@ -1177,19 +1402,46 @@ impl App {
             Action::Desaturate => self.canvas.apply_filter(&mut self.gpu, Filter::Desaturate, "Desaturate"),
             Action::FlipLayerH => self.canvas.apply_filter(&mut self.gpu, Filter::FlipH, "Flip layer"),
             Action::FlipLayerV => self.canvas.apply_filter(&mut self.gpu, Filter::FlipV, "Flip layer"),
-            Action::Fit => self.fit_view(),
-            Action::ActualSize => self.set_zoom(1.0),
-            Action::ZoomIn => self.set_zoom(next_zoom(self.view.zoom, true)),
-            Action::ZoomOut => self.set_zoom(next_zoom(self.view.zoom, false)),
-            Action::ResetRotation => self.set_rotation(0.0),
+            Action::Fit => self.animate_fit(),
+            Action::ActualSize => {
+                let c = self.area_center();
+                self.animate_zoom(1.0, c);
+            }
+            Action::ZoomIn | Action::ZoomOut => {
+                let c = self.area_center();
+                let z = next_zoom(self.goal_zoom(), a == Action::ZoomIn);
+                self.animate_zoom(z, c);
+            }
+            Action::ResetRotation => {
+                let r = self.goal_rot();
+                self.animate_rotation(r - wrap_pi(r));
+            }
+            Action::RotateBy(deg) => {
+                let r = self.goal_rot() + deg.to_radians();
+                self.animate_rotation(r);
+            }
             Action::FlipView => {
+                self.finish_view_anim();
                 let doc = self.doc_size();
                 let c = self.area_center();
                 let d = self.view.screen_to_doc(c, doc);
                 self.view.flip = !self.view.flip;
                 self.view.pin(d, c, doc);
+                self.show_osd(if self.view.flip { "Mirrored".into() } else { "Not mirrored".into() });
             }
-            Action::ToggleUi => self.ui_hidden = !self.ui_hidden,
+            Action::ToggleUi => {
+                self.ui_hidden = !self.ui_hidden;
+                if self.ui_hidden {
+                    self.show_osd("Tab brings the panels back".into());
+                }
+            }
+            Action::Close => {
+                if self.is_dirty() {
+                    self.dialog = Dialog::Confirm { after: After::Close };
+                } else {
+                    self.go_home();
+                }
+            }
             Action::Quit => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::Quit };
@@ -1231,17 +1483,109 @@ impl App {
         }
     }
 
+    /// Swaps in another document. Layer thumbnails belong to the old one, so free them.
+    fn replace_canvas(&mut self, c: Canvas) {
+        for (_, t) in self.thumbs.drain() {
+            self.renderer.free_texture(&t.id);
+        }
+        self.canvas = c;
+        self.goal = None;
+        self.palette = None;
+        self.drag = Drag::None;
+        self.drag_src = None;
+        self.last_end = None;
+        self.saved_revision = 0;
+    }
+
     pub fn new_document(&mut self, w: u32, h: u32, bg: Option<[f32; 3]>) {
         let max = self.gpu.max_tex.min(16384);
         let (w, h) = (w.clamp(16, max), h.clamp(16, max));
-        self.canvas = Canvas::new(&self.gpu, w, h, bg);
-        self.saved_revision = 0;
+        // Free the old document's video memory before the new one is made.
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
+        self.replace_canvas(Canvas::new(&self.gpu, w, h, bg));
         self.path = None;
-        self.last_end = None;
+        self.home = false;
         self.fit_view();
     }
 
+    /// Back to the start screen, with only a tiny placeholder canvas in memory.
+    pub fn go_home(&mut self) {
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
+        self.path = None;
+        self.home = true;
+        self.ui.home_cache.clear();
+    }
+
+    pub fn add_recent(&mut self, p: &std::path::Path) {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let key = p.to_string_lossy().to_lowercase();
+        self.recent_files.retain(|r| r.to_string_lossy().to_lowercase() != key);
+        self.recent_files.insert(0, p);
+        self.recent_files.truncate(12);
+        self.ui.home_cache.clear();
+        if self.persist {
+            self.save_settings();
+        }
+    }
+
+    pub fn forget_recent(&mut self, p: &std::path::Path) {
+        self.recent_files.retain(|r| r != p);
+        self.ui.home_cache.clear();
+        if self.persist {
+            let _ = std::fs::remove_file(settings::thumb_path(p));
+            self.save_settings();
+        }
+    }
+
+    /// Renders a small preview of the whole document and writes it as PNG on a worker.
+    pub fn write_thumb(&mut self, dest: PathBuf) {
+        let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+        let k = (w / 320.0).max(h / 220.0).max(1.0);
+        let (tw, th) = (((w / k).round() as u32).max(1), ((h / k).round() as u32).max(1));
+        let tex = Tex::new(
+            &self.gpu.device,
+            "doc thumb",
+            tw,
+            th,
+            gpu::THUMB_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let mut enc = self.gpu.encoder("doc thumb");
+        self.canvas.render(&mut self.gpu, &mut enc);
+        let u = ViewUniform {
+            m: [k, 0.0, 0.0, k],
+            t: [w * 0.5 - k * tw as f32 * 0.5, h * 0.5 - k * th as f32 * 0.5],
+            doc_size: [w, h],
+            paste: [0.16, 0.165, 0.18, 1.0],
+            target_size: [tw as f32, th as f32],
+            scale: k,
+            checker: 6.0,
+        };
+        let off = self.gpu.arena.push(&u);
+        let bind = self.gpu.view_bind(&self.canvas.final_tex().view);
+        {
+            let mut pass = gpu::load_pass(&mut enc, &tex.view, "doc thumb");
+            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            pass.set_bind_group(0, &bind, &[off]);
+            pass.draw(0..3, 0..1);
+        }
+        self.gpu.arena.flush(&self.gpu.queue);
+        self.gpu.queue.submit(std::iter::once(enc.finish()));
+        let mut px = self.gpu.read_rgba(&tex.texture, 0, 0, tw, th);
+        drop(tex);
+        let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
+            for p in px.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+            if let Some(d) = dest.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = image::save_buffer(&dest, &px, tw, th, image::ExtendedColorType::Rgba8);
+        });
+    }
+
     fn load_doc(&mut self, doc: io::DocData) {
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
         let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
         c.remove_all_layers();
         for l in &doc.layers {
@@ -1257,9 +1601,8 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
-        self.canvas = c;
-        self.saved_revision = 0;
-        self.last_end = None;
+        self.replace_canvas(c);
+        self.home = false;
         self.fit_view();
     }
 
@@ -1270,6 +1613,8 @@ impl App {
                 Ok(doc) => {
                     self.load_doc(doc);
                     self.say(format!("Opened {}", p.display()));
+                    self.add_recent(&p);
+                    self.thumb_due = Some(p.clone());
                     self.path = Some(p);
                 }
                 Err(e) => self.say(format!("Could not open: {e}")),
@@ -1282,6 +1627,8 @@ impl App {
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
                     self.say(format!("Opened {}", p.display()));
+                    self.add_recent(&p);
+                    self.thumb_due = Some(p);
                 }
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
@@ -1325,6 +1672,10 @@ impl App {
             return;
         }
         self.saving = true;
+        if !recovery {
+            self.add_recent(&path);
+            self.thumb_due = Some(path.clone());
+        }
         let doc = self.collect_doc();
         let tx = self.save_tx.clone();
         let window = self.window.clone();
@@ -1417,15 +1768,21 @@ impl App {
                 BarrelAction::Picker => 1,
                 BarrelAction::Eraser => 2,
                 BarrelAction::Rotate => 3,
+                BarrelAction::Palette => 4,
             },
         );
         s.set("lefty", self.lefty as u8);
+        let files: Vec<String> = self.recent_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        s.set("recent_files", files.join("|"));
         let flat: Vec<f32> = self.recent.iter().flatten().copied().collect();
         s.set_floats("recent", &flat);
         s.save();
     }
 
     pub fn on_quit(&mut self) {
+        if !self.persist {
+            return;
+        }
         self.save_settings();
         if !self.is_dirty() {
             let _ = std::fs::remove_file(settings::recovery_path());
@@ -1472,12 +1829,19 @@ impl App {
         matches!(self.drag, Drag::Stroke { .. })
     }
 
+    pub fn sizing(&self) -> bool {
+        matches!(self.drag, Drag::Size { .. })
+    }
+
     pub fn dragging_view(&self) -> bool {
         matches!(self.drag, Drag::Pan { .. } | Drag::Rotate { .. } | Drag::Zoom { .. })
     }
 
     /// Where to draw the brush outline (screen px): the pen while drawing, else the hover.
     pub fn cursor_px(&self) -> Option<[f32; 2]> {
+        if let Drag::Size { at, .. } = self.drag {
+            return Some(at);
+        }
         if self.drag_src == Some(Src::Pen) {
             return self.last_pen.map(|p| [p.x, p.y]);
         }
@@ -1592,12 +1956,14 @@ impl App {
     /// Canvas view plus UI into any target of the surface format.
     pub fn draw_frame(&mut self, target: &wgpu::TextureView, size: [u32; 2], full: egui::FullOutput) {
         let mut enc = self.gpu.encoder("frame");
-        self.canvas.render(&mut self.gpu, &mut enc);
-        self.update_thumbs(&mut enc);
-
-        let vu = self.view_uniform();
-        let off = self.gpu.arena.push(&vu);
-        let bind = self.gpu.view_bind(&self.canvas.final_tex().view);
+        if !self.home {
+            self.canvas.render(&mut self.gpu, &mut enc);
+            self.update_thumbs(&mut enc);
+        }
+        let bind = (!self.home).then(|| {
+            let vu = self.view_uniform();
+            (self.gpu.arena.push(&vu), self.gpu.view_bind(&self.canvas.final_tex().view))
+        });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view"),
@@ -1612,9 +1978,11 @@ impl App {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.gpu.view_pipeline);
-            pass.set_bind_group(0, &bind, &[off]);
-            pass.draw(0..3, 0..1);
+            if let Some((off, bind)) = &bind {
+                pass.set_pipeline(&self.gpu.view_pipeline);
+                pass.set_bind_group(0, bind, &[*off]);
+                pass.draw(0..3, 0..1);
+            }
         }
 
         let mut full = full;
@@ -1638,6 +2006,11 @@ impl App {
         self.gpu.queue.submit(extra.into_iter().chain(std::iter::once(enc.finish())));
         for id in full.textures_delta.free.drain() {
             self.renderer.free_texture(&id);
+        }
+        if let Some(p) = self.thumb_due.take() {
+            if self.persist && !self.home {
+                self.write_thumb(settings::thumb_path(&p));
+            }
         }
     }
 
@@ -1664,6 +2037,22 @@ pub fn hit_test(ctx: &egui::Context, rect: &Cell<egui::Rect>, x_px: f32, y_px: f
         Some(l) => l.order == egui::Order::Background,
         None => true,
     }
+}
+
+/// Angle folded into -pi..pi.
+pub fn wrap_pi(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+pub fn zoom_label(z: f32) -> String {
+    if z < 0.1 { format!("{:.1}%", z * 100.0) } else { format!("{:.0}%", z * 100.0) }
+}
+
+pub fn rot_label(r: f32) -> String {
+    let d = wrap_pi(r).to_degrees();
+    let d = if d.abs() < 0.05 { 0.0 } else { d };
+    format!("{d:.0}°")
 }
 
 fn next_zoom(z: f32, up: bool) -> f32 {

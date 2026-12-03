@@ -51,6 +51,23 @@ struct Runner {
     state: Option<(Arc<Window>, egui_winit::State, app::App)>,
     args: Args,
     wake_at: Option<Instant>,
+    /// One display refresh, the pace of view animations.
+    frame: std::time::Duration,
+}
+
+#[cfg(windows)]
+fn with_icons(attrs: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    use winit::window::Icon;
+    // Resource 1 is the icon build.rs puts into the exe.
+    let big = Icon::from_resource(1, None).ok();
+    let small = Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(16, 16))).ok();
+    attrs.with_window_icon(small.or(big.clone())).with_taskbar_icon(big)
+}
+
+#[cfg(not(windows))]
+fn with_icons(attrs: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    attrs
 }
 
 impl ApplicationHandler for Runner {
@@ -58,12 +75,13 @@ impl ApplicationHandler for Runner {
         if self.state.is_some() {
             return;
         }
-        let mut attrs = Window::default_attributes()
+        let attrs = Window::default_attributes()
             .with_title("Fude")
             .with_inner_size(winit::dpi::LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(800.0, 520.0))
             .with_maximized(self.args.pos.is_none() && self.args.selftest.is_none())
             .with_visible(false);
+        let mut attrs = with_icons(attrs);
         if let Some((x, y)) = self.args.pos {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y)).with_active(false);
         }
@@ -78,6 +96,11 @@ impl ApplicationHandler for Runner {
                 return;
             }
         };
+        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+            if mhz >= 30_000 {
+                self.frame = std::time::Duration::from_secs_f64(1000.0 / mhz as f64);
+            }
+        }
         let gpu = match gpu::Gpu::new(window.clone()) {
             Ok(g) => g,
             Err(e) => {
@@ -124,6 +147,7 @@ impl ApplicationHandler for Runner {
                 window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                app.tick();
                 let pen_events = app.process_pen();
                 egui_state.egui_input_mut().events.extend(pen_events);
                 let raw = egui_state.take_egui_input(window);
@@ -148,6 +172,11 @@ impl ApplicationHandler for Runner {
                     }
                 }
                 if let Some(t) = app.autosave_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                // A view animation runs at the display's pace, then everything sleeps again.
+                if app.goal.is_some() {
+                    let t = Instant::now() + self.frame;
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 return;
@@ -186,6 +215,6 @@ fn main() {
     };
     event_loop.set_control_flow(ControlFlow::Wait);
     let args = parse_args();
-    let mut runner = Runner { state: None, args, wake_at: None };
+    let mut runner = Runner { state: None, args, wake_at: None, frame: std::time::Duration::from_micros(16_667) };
     let _ = event_loop.run_app(&mut runner);
 }
