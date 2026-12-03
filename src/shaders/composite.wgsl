@@ -20,12 +20,14 @@ const HAS_SEL: u32 = 16u;
 const OUT_LAYER: u32 = 32u;
 const MASK_FULL: u32 = 64u;
 const HIDDEN: u32 = 128u;
+const CLIP: u32 = 256u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
 @group(1) @binding(1) var layer_tex: texture_2d<f32>;
 @group(1) @binding(2) var mask_tex: texture_2d<f32>;
 @group(1) @binding(3) var sel_tex: texture_2d<f32>;
+@group(1) @binding(4) var clip_tex: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -112,6 +114,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if ((u.flags & OUT_LAYER) != 0u) {
         return l;
+    }
+    if ((u.flags & CLIP) != 0u) {
+        l = l * textureLoad(clip_tex, p, 0).a;
     }
     let as_ = l.a * u.layer_opacity;
     if (as_ <= 0.0) {

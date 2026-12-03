@@ -119,6 +119,9 @@ pub struct Gpu {
 
     pub filter_layout: wgpu::BindGroupLayout,
     pub filter_pipeline: wgpu::RenderPipeline,
+    pub pair_layout: wgpu::BindGroupLayout,
+    pub xform_pipeline: wgpu::RenderPipeline,
+    pub smudge_pipeline: wgpu::RenderPipeline,
 
     /// 1x1 white texture standing in for "no selection".
     pub white: Tex,
@@ -226,6 +229,8 @@ pub mod cflag {
     pub const HAS_SEL: u32 = 16;
     pub const OUT_LAYER: u32 = 32;
     pub const MASK_FULL: u32 = 64;
+    /// Multiply the layer by the clipping base's alpha (binding 4).
+    pub const CLIP: u32 = 256;
 }
 
 #[repr(C)]
@@ -250,7 +255,51 @@ pub struct FilterUniform {
     pub dir: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct XformUniform {
+    pub inv: [f32; 4],
+    pub center: [f32; 2],
+    pub size: [f32; 2],
+    pub has_base: u32,
+    pub pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SmudgeUniform {
+    pub pos: [f32; 2],
+    pub delta: [f32; 2],
+    pub radius: f32,
+    pub roundness: f32,
+    pub angle: f32,
+    pub hardness: f32,
+    pub strength: f32,
+    pub flags: u32,
+    pub origin: [i32; 2],
+}
+
 impl Gpu {
+    /// Bind group for the transform and smudge passes (uniform from the arena).
+    pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pair"),
+            layout: &self.pair_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.arena.buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<U>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(a) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(b) },
+            ],
+        })
+    }
+
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -410,7 +459,7 @@ impl Gpu {
         });
         let comp_tlayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite textures"),
-            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false)],
+            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false)],
         });
         let comp_pipeline = fullscreen_pipeline(
             &device,
@@ -473,6 +522,24 @@ impl Gpu {
         let filter_pipeline =
             fullscreen_pipeline(&device, "filter", &filter_module, &[Some(&filter_layout)], LAYER_FORMAT, None);
 
+        // Free transform and smudge: one uniform and two textures each.
+        let pair_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("uniform + two textures"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT, true), tex_entry(1, false), tex_entry(2, false)],
+        });
+        let xform_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("transform"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/xform.wgsl").into()),
+        });
+        let xform_pipeline =
+            fullscreen_pipeline(&device, "transform", &xform_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
+        let smudge_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("smudge"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/smudge.wgsl").into()),
+        });
+        let smudge_pipeline =
+            fullscreen_pipeline(&device, "smudge", &smudge_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
+
         let white = Tex::new(
             &device,
             "white",
@@ -508,6 +575,9 @@ impl Gpu {
             thumb_pipeline,
             filter_layout,
             filter_pipeline,
+            pair_layout,
+            xform_pipeline,
+            smudge_pipeline,
             white,
         })
     }

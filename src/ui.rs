@@ -20,7 +20,7 @@ const TEXT_DIM: Color32 = Color32::from_rgb(140, 143, 152);
 #[derive(Default)]
 pub struct UiState {
     pub rename: Option<(u64, String)>,
-    pub props_before: Option<(u64, (String, f32, u32, bool, bool))>,
+    pub props_before: Option<(u64, crate::canvas::LayerProps)>,
     pub layer_drag: Option<usize>,
     pub hex: String,
     pub hex_for: [u8; 3],
@@ -206,6 +206,8 @@ impl App {
             ui.separator();
             self.item(ui, "Fill with colour", "Alt+Del", Action::FillFg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
+            ui.separator();
+            self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
         });
         ui.menu_button("Image", |ui| {
             self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
@@ -225,6 +227,9 @@ impl App {
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             self.item(ui, "Merge down", "Ctrl+E", Action::MergeDown);
+            ui.separator();
+            let clip = self.canvas.layers.get(self.canvas.active).is_some_and(|l| l.clip);
+            self.item(ui, if clip { "Release clipping mask" } else { "Clip to layer below" }, "Ctrl+Alt+G", Action::ToggleClip);
         });
         ui.menu_button("Select", |ui| {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
@@ -257,6 +262,44 @@ impl App {
 
     fn tool_options(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = 96.0;
+        if let Some(x) = self.canvas.xform.as_mut() {
+            ui.label(egui::RichText::new("Transform").strong());
+            ui.add_space(6.0);
+            let (mut w, mut h, mut deg) = (x.sx * 100.0, x.sy * 100.0, x.rot.to_degrees());
+            ui.label("W");
+            let rw = ui.add(egui::DragValue::new(&mut w).speed(0.5).suffix("%").max_decimals(1));
+            ui.label("H");
+            let rh = ui.add(egui::DragValue::new(&mut h).speed(0.5).suffix("%").max_decimals(1));
+            ui.label("Angle");
+            let ra = ui.add(egui::DragValue::new(&mut deg).speed(0.5).range(-180.0..=180.0).suffix("°").max_decimals(1));
+            let mut changed = rw.changed() || rh.changed() || ra.changed();
+            if changed {
+                let min = 100.0 / x.size()[0].max(x.size()[1]);
+                x.sx = if w.abs() < min { min.copysign(x.sx) } else { w } / 100.0;
+                x.sy = if h.abs() < min { min.copysign(x.sy) } else { h } / 100.0;
+                x.rot = deg.to_radians();
+            }
+            if ui.button("Flip H").clicked() {
+                x.sx = -x.sx;
+                changed = true;
+            }
+            if ui.button("Flip V").clicked() {
+                x.sy = -x.sy;
+                changed = true;
+            }
+            if changed {
+                self.canvas.update_transform();
+            }
+            ui.add_space(8.0);
+            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Enter").clicked() {
+                self.actions.push(Action::TransformApply);
+            }
+            if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                self.actions.push(Action::TransformCancel);
+            }
+            ui.label(egui::RichText::new("Shift: free corners, 15° steps").color(TEXT_DIM));
+            return;
+        }
         match self.tool {
             Tool::Brush | Tool::Eraser => {
                 let name = self.current_brush().name.clone();
@@ -265,7 +308,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label("Size");
                 ui.add(egui::Slider::new(&mut b.size, 1.0..=1000.0).logarithmic(true).max_decimals(0).suffix(" px"));
-                ui.label("Opacity");
+                ui.label(if b.smudge { "Strength" } else { "Opacity" });
                 pct_slider(ui, &mut b.opacity, "");
                 ui.label("Flow");
                 pct_slider(ui, &mut b.flow, "");
@@ -478,7 +521,7 @@ impl App {
             ui.label("Size");
             ui.add(egui::Slider::new(&mut b.size, 1.0..=1000.0).logarithmic(true).max_decimals(0));
             ui.end_row();
-            ui.label("Opacity");
+            ui.label(if b.smudge { "Strength" } else { "Opacity" });
             pct_slider(ui, &mut b.opacity, "");
             ui.end_row();
             ui.label("Flow");
@@ -615,10 +658,11 @@ impl App {
         let active = self.canvas.active;
         if let Some(l) = self.canvas.layers.get(active) {
             let id = l.id;
-            let snapshot = (l.name.clone(), l.opacity, l.blend, l.visible, l.lock_alpha);
+            let snapshot = l.props();
             let mut blend = l.blend;
             let mut opacity = l.opacity;
             let mut lock = l.lock_alpha;
+            let mut clip = l.clip;
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("blend").width(112.0).selected_text(BLEND_NAMES[blend as usize]).show_ui(ui, |ui| {
                     for (i, n) in BLEND_NAMES.iter().enumerate() {
@@ -633,11 +677,11 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut lock, "Lock transparency").on_hover_text("Paint only where the layer already has pixels");
+                ui.checkbox(&mut lock, "Lock alpha").on_hover_text("Paint only where the layer already has pixels");
+                ui.add_enabled(active > 0, egui::Checkbox::new(&mut clip, "Clip"))
+                    .on_hover_text("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
             });
-            if blend != snapshot.2 || lock != snapshot.4 {
-                self.canvas.record_props(id, snapshot.clone());
-            }
+            let changed = blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5;
             // One history step per opacity drag, written once the pointer is released.
             if self.ui.props_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
                 if let Some((bid, before)) = self.ui.props_before.take() {
@@ -647,11 +691,15 @@ impl App {
                 }
             }
             let l = &mut self.canvas.layers[active];
-            if l.opacity != opacity || l.blend != blend || l.lock_alpha != lock {
+            if l.opacity != opacity || changed {
                 l.opacity = opacity;
                 l.blend = blend;
                 l.lock_alpha = lock;
+                l.clip = clip;
                 self.canvas.mark_all_dirty();
+            }
+            if changed {
+                self.canvas.record_props(id, snapshot);
             }
         }
 
@@ -688,9 +736,9 @@ impl App {
         egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
             let n = self.canvas.layers.len();
             for i in (0..n).rev() {
-                let (id, name, visible, opacity, blend, lock) = {
+                let (id, name, visible, opacity, blend, lock, clipped) = {
                     let l = &self.canvas.layers[i];
-                    (l.id, l.name.clone(), l.visible, l.opacity, l.blend, l.lock_alpha)
+                    (l.id, l.name.clone(), l.visible, l.opacity, l.blend, l.lock_alpha, self.canvas.clip_base(i).is_some())
                 };
                 let w = ui.available_width();
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click_and_drag());
@@ -716,8 +764,18 @@ impl App {
                     self.canvas.layers[i].visible = !visible;
                     self.canvas.mark_all_dirty();
                 }
-                // Thumbnail
-                let th = Rect::from_min_size(pos2(rect.min.x + 34.0, rect.min.y + 4.0), vec2(64.0, 44.0));
+                // Thumbnail, indented with a hook arrow when clipped to the layer below
+                let indent = if clipped { 14.0 } else { 0.0 };
+                if clipped {
+                    let x = rect.min.x + 38.0;
+                    let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
+                    let st = Stroke::new(1.5, ACCENT);
+                    p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
+                    p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
+                    p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
+                    p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
+                }
+                let th = Rect::from_min_size(pos2(rect.min.x + 34.0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
                 p.rect_filled(th, CornerRadius::same(3), PANEL_DARK);
                 if let Some(t) = self.thumbs.get(&id) {
                     p.image(t.id, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -740,7 +798,7 @@ impl App {
                         if let Some((_, buf)) = self.ui.rename.take() {
                             let buf = buf.trim().to_string();
                             if !buf.is_empty() && buf != name {
-                                let before = (name.clone(), opacity, blend, visible, lock);
+                                let before = self.canvas.layers[i].props();
                                 self.canvas.layers[i].name = buf;
                                 self.canvas.record_props(id, before);
                             }
@@ -901,9 +959,47 @@ impl App {
             ants(&active, closed);
         }
 
+        // Free transform box with its handles
+        let mut grab = None;
+        if let Some(x) = &self.canvas.xform {
+            let c = x.corners().map(to);
+            let dark = Stroke::new(3.0, Color32::from_black_alpha(120));
+            let light = Stroke::new(1.0, Color32::WHITE);
+            let ring: Vec<Pos2> = vec![c[0], c[1], c[2], c[3], c[0]];
+            painter.add(Shape::line(ring.clone(), dark));
+            painter.add(Shape::line(ring, light));
+            let [w, h] = x.size();
+            for k in 0..8 {
+                let g = if k < 4 { crate::app::Grab::Corner(k) } else { crate::app::Grab::Edge(k - 4) };
+                let [gx, gy] = g.signs();
+                let p = to(x.to_doc([gx * w * 0.5, gy * h * 0.5]));
+                let r = Rect::from_center_size(p, vec2(9.0, 9.0));
+                painter.rect_filled(r, CornerRadius::same(2), Color32::WHITE);
+                painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Outside);
+            }
+            let m = to(x.center);
+            painter.circle_stroke(m, 4.0, dark);
+            painter.circle_stroke(m, 4.0, light);
+            if let Some(hv) = hover {
+                let g = self.xform_drag_grab().unwrap_or_else(|| self.xform_hit([hv.x * ppp, hv.y * ppp]));
+                // Resize cursors follow the handle's direction on screen, whatever the rotation.
+                let [gx, gy] = g.signs();
+                let hp = to(x.to_doc([gx * w * 0.5, gy * h * 0.5]));
+                let a = (hp.y - m.y).atan2(hp.x - m.x).to_degrees().rem_euclid(180.0);
+                grab = Some(match g {
+                    crate::app::Grab::Move => CursorIcon::Move,
+                    crate::app::Grab::Rotate => CursorIcon::Alias,
+                    _ if !(22.5..157.5).contains(&a) => CursorIcon::ResizeHorizontal,
+                    _ if a < 67.5 => CursorIcon::ResizeNwSe,
+                    _ if a < 112.5 => CursorIcon::ResizeVertical,
+                    _ => CursorIcon::ResizeNeSw,
+                });
+            }
+        }
+
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
-        if over_canvas && matches!(self.tool, Tool::Brush | Tool::Eraser) && !self.dragging_view() && self.palette.is_none() {
+        if over_canvas && matches!(self.tool, Tool::Brush | Tool::Eraser) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px() {
                 let r = self.current_brush().size * 0.5 * self.view.zoom / ppp;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
@@ -916,6 +1012,11 @@ impl App {
         if hover.is_some() {
             let icon = match self.tool {
                 _ if self.dragging_view() => CursorIcon::Grabbing,
+                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
+                    if grab.is_some() =>
+                {
+                    grab.unwrap_or_default()
+                }
                 Tool::Hand => CursorIcon::Grab,
                 Tool::Zoom => CursorIcon::ZoomIn,
                 Tool::Move => CursorIcon::Move,
@@ -1396,6 +1497,8 @@ impl App {
                             ("X / D", "Swap / reset colours"),
                             ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
                             ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
+                            ("Ctrl+Alt+G", "Clip layer to the one below"),
+                            ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
                             ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
                             ("Del / Alt+Del", "Clear / fill selection"),
                             ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
@@ -1474,6 +1577,23 @@ fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response {
 }
 
 fn brush_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
+    if b.smudge {
+        // Two colour bars pulled into each other along a wave.
+        let n = 40;
+        for i in 0..n {
+            let t = i as f32 / (n - 1) as f32;
+            let x = r.min.x + t * r.width();
+            let pull = (t * 2.0 - 0.6).clamp(0.0, 1.0) * b.opacity;
+            let wave = (t * std::f32::consts::TAU).sin() * r.height() * 0.15 * pull;
+            let top = Color32::from_rgb(214, 120, 96).lerp_to_gamma(Color32::from_rgb(110, 150, 210), pull * 0.5);
+            let bot = Color32::from_rgb(110, 150, 210).lerp_to_gamma(Color32::from_rgb(214, 120, 96), pull * 0.5);
+            let mid = r.center().y + wave;
+            let wdt = r.width() / (n - 1) as f32 + 0.5;
+            p.rect_filled(Rect::from_min_max(pos2(x, r.min.y + 2.0), pos2(x + wdt, mid)), 0.0, top);
+            p.rect_filled(Rect::from_min_max(pos2(x, mid), pos2(x + wdt, r.max.y - 2.0)), 0.0, bot);
+        }
+        return;
+    }
     let n = 48;
     let max_r = (r.height() * 0.45).min(2.0 + b.size.sqrt() * 1.2);
     let soft = 1.0 - b.hardness;

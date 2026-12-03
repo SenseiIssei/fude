@@ -83,8 +83,32 @@ enum Drag {
     Zoom { start: [f32; 2], zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
     Pick,
     Move { start: [f32; 2], id: u64 },
+    /// Free transform handle drag; the box as it was when the drag began.
+    Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32 },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
+}
+
+/// What a press on the transform box grabbed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grab {
+    Move,
+    Rotate,
+    /// Top left, top right, bottom right, bottom left.
+    Corner(usize),
+    /// Top, right, bottom, left.
+    Edge(usize),
+}
+
+impl Grab {
+    /// Which side of the box the handle sits on, in the box's own axes.
+    pub fn signs(self) -> [f32; 2] {
+        match self {
+            Grab::Corner(k) => [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]][k],
+            Grab::Edge(k) => [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]][k],
+            _ => [0.0, 0.0],
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -188,6 +212,10 @@ pub enum Action {
     DuplicateLayer,
     DeleteLayer,
     MergeDown,
+    ToggleClip,
+    Transform,
+    TransformApply,
+    TransformCancel,
     ClearLayer,
     FillFg,
     SelectAll,
@@ -710,6 +738,44 @@ impl App {
         Sample { x: d[0], y: d[1], pressure, tilt: t }
     }
 
+    /// Transform handle under a screen point (physical px): corners and edge middles first,
+    /// then inside the box moves and outside rotates.
+    pub fn xform_hit(&self, at: [f32; 2]) -> Grab {
+        let Some(x) = &self.canvas.xform else { return Grab::Move };
+        let doc = self.doc_size();
+        let reach = 11.0 * self.ppp();
+        let near = |d: [f32; 2]| {
+            let s = self.view.doc_to_screen(d, doc);
+            (s[0] - at[0]).hypot(s[1] - at[1]) <= reach
+        };
+        let [w, h] = x.size();
+        for k in 0..4 {
+            let [gx, gy] = Grab::Corner(k).signs();
+            if near(x.to_doc([gx * w * 0.5, gy * h * 0.5])) {
+                return Grab::Corner(k);
+            }
+        }
+        for k in 0..4 {
+            let [gx, gy] = Grab::Edge(k).signs();
+            if near(x.to_doc([gx * w * 0.5, gy * h * 0.5])) {
+                return Grab::Edge(k);
+            }
+        }
+        let l = x.to_local(self.view.screen_to_doc(at, doc));
+        if l[0].abs() <= w * 0.5 && l[1].abs() <= h * 0.5 {
+            Grab::Move
+        } else {
+            Grab::Rotate
+        }
+    }
+
+    pub fn xform_drag_grab(&self) -> Option<Grab> {
+        match self.drag {
+            Drag::Xform { grab, .. } => Some(grab),
+            _ => None,
+        }
+    }
+
     fn sel_mode_now(&self) -> SelMode {
         if self.mods.shift_key() && self.mods.alt_key() {
             SelMode::Intersect
@@ -723,7 +789,8 @@ impl App {
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
-        if !matches!(self.drag, Drag::None) || self.canvas.preview.is_some() || !matches!(self.dialog, Dialog::None) || self.home {
+        let filter_preview = self.canvas.preview.is_some() && self.canvas.xform.is_none();
+        if !matches!(self.drag, Drag::None) || filter_preview || !matches!(self.dialog, Dialog::None) || self.home {
             return;
         }
         // A press anywhere outside the pop-up palette closes it and does nothing else.
@@ -751,18 +818,34 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        // While transforming, every editing tool works the box; view tools stay view tools.
+        if let Some(x) = &self.canvas.xform {
+            if !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
+                let grab = self.xform_hit(p.pos);
+                self.drag = Drag::Xform { grab, start: d, center0: x.center, sx0: x.sx, sy0: x.sy, rot0: x.rot };
+                self.window.request_redraw();
+                return;
+            }
+        }
         match tool {
             t @ (Tool::Brush | Tool::Eraser) => {
                 let erase = t == Tool::Eraser;
                 let b = if erase { self.eraser.clone() } else { self.brush.clone() };
-                let style = StrokeStyle { color: self.color, opacity: b.opacity, erase, grain: b.grain, grain_scale: b.grain_scale };
-                if !self.canvas.begin_stroke(&self.gpu, style) {
+                let smudge = !erase && b.smudge;
+                let ok = if smudge {
+                    self.canvas.begin_smudge(&self.gpu, b.opacity)
+                } else {
+                    let style = StrokeStyle { color: self.color, opacity: b.opacity, erase, grain: b.grain, grain_scale: b.grain_scale };
+                    self.canvas.begin_stroke(&self.gpu, style)
+                };
+                if !ok {
                     self.say("The active layer is hidden");
                     self.drag_src = None;
                     return;
                 }
-                self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5);
-                self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5);
+                // Mirrored dabs would smear against each other, so smudge ignores symmetry.
+                self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5).filter(|_| !smudge);
+                self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5).filter(|_| !smudge);
                 let s = self.sample(&p);
                 self.stamps.clear();
                 match self.last_end.filter(|_| self.mods.shift_key()) {
@@ -773,7 +856,7 @@ impl App {
                     }
                     None => self.engine.begin(s, &b, &mut self.stamps),
                 }
-                self.canvas.add_stamps(&self.stamps);
+                self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
                 self.drag = Drag::Stroke { erase };
             }
@@ -821,8 +904,68 @@ impl App {
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
                 self.engine.add(s, b, &mut self.stamps);
-                self.canvas.add_stamps(&self.stamps);
+                self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
+            }
+            Drag::Xform { grab, start, center0, sx0, sy0, rot0 } => {
+                let (grab, start, center0, sx0, sy0, rot0) = (*grab, *start, *center0, *sx0, *sy0, *rot0);
+                let d = self.view.screen_to_doc(p.pos, doc);
+                let shift = self.mods.shift_key();
+                if let Some(x) = self.canvas.xform.as_mut() {
+                    let [w, h] = x.size();
+                    match grab {
+                        Grab::Move => x.center = [center0[0] + d[0] - start[0], center0[1] + d[1] - start[1]],
+                        Grab::Rotate => {
+                            let a0 = (start[1] - center0[1]).atan2(start[0] - center0[0]);
+                            let a = (d[1] - center0[1]).atan2(d[0] - center0[0]);
+                            let mut r = rot0 + wrap_pi(a - a0);
+                            if shift {
+                                let q = 15f32.to_radians();
+                                r = (r / q).round() * q;
+                            }
+                            x.rot = wrap_pi(r);
+                        }
+                        Grab::Corner(_) | Grab::Edge(_) => {
+                            let [gx, gy] = grab.signs();
+                            let (s, c) = rot0.sin_cos();
+                            let rotate = |v: [f32; 2]| [v[0] * c - v[1] * s, v[0] * s + v[1] * c];
+                            // The opposite corner or edge stays put.
+                            let o = rotate([-gx * w * sx0 * 0.5, -gy * h * sy0 * 0.5]);
+                            let opp = [center0[0] + o[0], center0[1] + o[1]];
+                            let dv = [d[0] - opp[0], d[1] - opp[1]];
+                            let v = [dv[0] * c + dv[1] * s, -dv[0] * s + dv[1] * c];
+                            let min = 1.0 / w.max(h);
+                            let keep = |n: f32, old: f32| if n.abs() < min { min.copysign(old) } else { n };
+                            let (mut sx, mut sy) = (sx0, sy0);
+                            if matches!(grab, Grab::Corner(_)) && !shift {
+                                let diag = [gx * w * sx0, gy * h * sy0];
+                                let k = (v[0] * diag[0] + v[1] * diag[1]) / (diag[0] * diag[0] + diag[1] * diag[1]).max(1e-6);
+                                sx = keep(sx0 * k, sx0);
+                                sy = keep(sy0 * k, sy0);
+                            } else {
+                                if gx != 0.0 {
+                                    sx = keep(v[0] / (gx * w), sx0);
+                                }
+                                if gy != 0.0 {
+                                    sy = keep(v[1] / (gy * h), sy0);
+                                }
+                            }
+                            let m = rotate([gx * w * sx * 0.5, gy * h * sy * 0.5]);
+                            x.center = [opp[0] + m[0], opp[1] + m[1]];
+                            x.sx = sx;
+                            x.sy = sy;
+                        }
+                    }
+                    let label = match grab {
+                        Grab::Move => None,
+                        Grab::Rotate => Some(format!("{:.1}°", x.rot.to_degrees())),
+                        _ => Some(format!("{:.0}% × {:.0}%", x.sx * 100.0, x.sy * 100.0)),
+                    };
+                    self.canvas.update_transform();
+                    if let Some(l) = label {
+                        self.show_osd(l);
+                    }
+                }
             }
             Drag::Pan { start, pan0 } => {
                 self.view.pan = [pan0[0] + p.pos[0] - start[0], pan0[1] + p.pos[1] - start[1]];
@@ -894,9 +1037,10 @@ impl App {
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
                 self.engine.end(b, &mut self.stamps);
-                self.canvas.add_stamps(&self.stamps);
+                let smudge = self.canvas.smudging();
+                self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.canvas.end_stroke(&mut self.gpu, if erase { "Erase" } else { "Brush stroke" });
-                if !erase {
+                if !erase && !smudge {
                     self.remember_color();
                 }
             }
@@ -1069,6 +1213,11 @@ impl App {
         self.mods = m;
     }
 
+    /// A key press for the self test, through the same path as the keyboard.
+    pub(crate) fn shortcut_test(&mut self, k: NamedKey) {
+        self.shortcut(&Key::Named(k), false);
+    }
+
     fn mouse_pointer(&self, b: MouseButton) -> Pointer {
         Pointer { pos: self.mouse, pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(b) }
     }
@@ -1170,9 +1319,19 @@ impl App {
             Key::Named(NamedKey::Tab) if !repeat => Some(Action::ToggleUi),
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if alt => Some(Action::FillFg),
             Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) => Some(Action::ClearLayer),
+            Key::Named(NamedKey::Enter) if self.canvas.xform.is_some() && !repeat => Some(Action::TransformApply),
             Key::Named(NamedKey::Escape) => {
                 if self.palette.is_some() {
                     self.palette = None;
+                } else if self.canvas.xform.is_some() && matches!(self.drag, Drag::None | Drag::Xform { .. }) {
+                    self.drag = Drag::None;
+                    self.drag_src = None;
+                    self.actions.push(Action::TransformCancel);
+                } else if self.canvas.smudging() {
+                    // A smudge has already changed the layer: finish it so it can be undone.
+                    self.canvas.end_stroke(&mut self.gpu, "Smudge");
+                    self.drag = Drag::None;
+                    self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
@@ -1198,6 +1357,8 @@ impl App {
                     (true, "e") if shift => Some(Action::ExportPng),
                     (true, "e") => Some(Action::MergeDown),
                     (true, "j") => Some(Action::DuplicateLayer),
+                    (true, "g") if alt => Some(Action::ToggleClip),
+                    (true, "t") => Some(Action::Transform),
                     (true, "a") => Some(Action::SelectAll),
                     (true, "d") => Some(Action::Deselect),
                     (true, "i") if shift => Some(Action::InvertSel),
@@ -1295,7 +1456,51 @@ impl App {
         {
             return;
         }
+        // A running transform: undo throws it away, view changes leave it alone,
+        // everything else commits it first.
+        if self.canvas.xform.is_some() {
+            match a {
+                Action::Undo | Action::TransformCancel => {
+                    self.canvas.cancel_transform();
+                    self.say("Transform cancelled");
+                    return;
+                }
+                Action::Transform | Action::TransformApply => {
+                    self.canvas.apply_transform(&mut self.gpu);
+                    self.say("Transformed");
+                    return;
+                }
+                Action::Fit
+                | Action::ActualSize
+                | Action::ZoomIn
+                | Action::ZoomOut
+                | Action::ResetRotation
+                | Action::RotateBy(_)
+                | Action::FlipView
+                | Action::ToggleUi => {}
+                _ => self.canvas.apply_transform(&mut self.gpu),
+            }
+        }
         match a {
+            Action::Transform => {
+                if self.canvas.begin_transform(&mut self.gpu) {
+                    self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
+                } else if self.canvas.layers.get(self.canvas.active).is_some_and(|l| !l.visible) {
+                    self.say("The active layer is hidden");
+                } else {
+                    self.say("Nothing to transform on this layer");
+                }
+            }
+            Action::TransformApply | Action::TransformCancel => {}
+            Action::ToggleClip => {
+                if self.canvas.active == 0 {
+                    self.say("The bottom layer has nothing below to clip to");
+                } else {
+                    self.canvas.toggle_clip();
+                    let on = self.canvas.layers[self.canvas.active].clip;
+                    self.say(if on { "Clipped to the layer below" } else { "Clipping released" });
+                }
+            }
             Action::New => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::New };
@@ -1596,6 +1801,7 @@ impl App {
             layer.blend = l.blend;
             layer.visible = l.visible;
             layer.lock_alpha = l.lock_alpha;
+            layer.clip = l.clip;
         }
         if c.layers.is_empty() {
             c.push_layer_raw(&self.gpu, "Layer 1");
@@ -1657,6 +1863,7 @@ impl App {
                     blend: l.blend,
                     visible: l.visible,
                     lock_alpha: l.lock_alpha,
+                    clip: l.clip,
                     rgba: self.canvas.read_layer(&self.gpu, i),
                 }
             })

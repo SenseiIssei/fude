@@ -114,6 +114,21 @@ impl App {
         [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8]
     }
 
+    /// Straight colour of the active layer at a document pixel, 0..255.
+    fn layer_px(&mut self, x: i32, y: i32) -> [u8; 4] {
+        let c = self.canvas.pick(&mut self.gpu, x, y, false).unwrap_or([0.0; 4]);
+        c.map(|v| (v * 255.0).round() as u8)
+    }
+
+    /// Fills a rectangle on the active layer with a colour and drops the selection.
+    fn fill_rect(&mut self, a: [f32; 2], b: [f32; 2], color: [f32; 3]) {
+        self.apply_selection(crate::raster::rect_poly(a, b), crate::raster::SelMode::Replace);
+        self.set_color(color);
+        self.actions.push(Action::FillFg);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+    }
+
     fn wait_saves(&mut self, n: usize) {
         let t0 = Instant::now();
         let mut got = 0;
@@ -349,6 +364,115 @@ impl App {
         check(&mut r, (k - 0.6f32.exp()).abs() < 0.01 && self.canvas.undo.len() == steps, &format!("Ctrl+Alt + drag resizes the brush ({size0:.0} to {:.0} px) without painting", self.brush.size));
         self.brush.size = size0;
 
+        // Clipping mask: a layer filled with red shows only where the layer below has paint.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.set_color([0.85, 0.15, 0.2]);
+        self.actions.push(Action::FillFg);
+        self.test_frame();
+        let bare = self.comp_px(2350, 100);
+        check(&mut r, bare[0] > 180 && bare[1] < 80, &format!("unclipped fill covers the paper (px {:?})", bare));
+        self.actions.push(Action::ToggleClip);
+        self.test_frame();
+        let bare = self.comp_px(2350, 100);
+        let ring = self.comp_px(1990, 1200);
+        check(&mut r, bare[0] > 230 && bare[1] > 225, &format!("clipped layer hides where the layer below is empty (px {:?})", bare));
+        check(&mut r, ring[0] > 120 && ring[1] < 90, &format!("clipped layer shows where the layer below has paint (px {:?})", ring));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, !self.canvas.layers[self.canvas.active].clip, "undo releases the clipping mask");
+        self.actions.push(Action::Redo);
+        self.test_frame();
+        check(&mut r, self.canvas.layers[self.canvas.active].clip, "redo clips it again");
+
+        // Free transform: tight bounds, move, proportional corner scale, apply, undo.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([200.0, 1250.0], [400.0, 1350.0], [0.1, 0.7, 0.3]);
+        self.tool = Tool::Brush;
+        self.actions.push(Action::Transform);
+        self.test_frame();
+        let rect = self.canvas.xform.as_ref().map(|x| x.rect);
+        check(&mut r, rect.is_some_and(|q| q.w().abs_diff(200) <= 2 && q.h().abs_diff(100) <= 2), &format!("Ctrl+T finds the painted bounds ({rect:?})"));
+        let (cx, cy) = self.canvas.xform.as_ref().map(|x| (x.center[0], x.center[1])).unwrap_or((300.0, 1300.0));
+        let drag = |app: &mut App, from: [f32; 2], to: [f32; 2]| {
+            app.pointer_down(app.pen(from, 1.0));
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let p = app.pen([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], 1.0);
+                app.pointer_move(p);
+            }
+            app.test_frame();
+            app.pointer_up(app.pen(to, 1.0));
+        };
+        drag(self, [cx, cy], [cx + 300.0, cy]);
+        let br = self.canvas.xform.as_ref().map(|x| x.corners()[2]).unwrap_or([0.0; 2]);
+        drag(self, br, [br[0] + 100.0, br[1] + 50.0]);
+        let (sx, sy, c) = self.canvas.xform.as_ref().map(|x| (x.sx, x.sy, x.center)).unwrap_or((0.0, 0.0, [0.0; 2]));
+        check(&mut r, (sx - 1.5).abs() < 0.02 && (sy - 1.5).abs() < 0.02, &format!("corner drag scales proportionally ({:.0}% x {:.0}%)", sx * 100.0, sy * 100.0));
+        check(&mut r, (c[0] - (cx + 350.0)).abs() < 2.0 && (c[1] - (cy + 25.0)).abs() < 2.0, &format!("the opposite corner stays put (centre {:.0}, {:.0})", c[0], c[1]));
+        let _ = self.shot(&dir.join("transform.png"));
+        self.shortcut_test(winit::keyboard::NamedKey::Enter);
+        self.test_frame();
+        let gone = self.layer_px(cx as i32, cy as i32);
+        let moved = self.layer_px((cx + 470.0) as i32, (cy + 70.0) as i32);
+        check(&mut r, self.canvas.xform.is_none() && self.canvas.undo.last().map(|e| e.label) == Some("Transform"), "Enter applies the transform as one history step");
+        check(&mut r, gone[3] == 0 && moved[1] > 150 && moved[3] > 250, &format!("pixels left the old place and fill the new box (old {:?}, new {:?})", gone, moved));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = self.layer_px(cx as i32, cy as i32);
+        check(&mut r, back[1] > 150 && back[3] > 250, &format!("undo puts the pixels back (px {:?})", back));
+        // Only the selected half floats; the other half stays where it was.
+        self.apply_selection(crate::raster::rect_poly([150.0, 1200.0], [300.0, 1400.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::Transform);
+        self.test_frame();
+        drag(self, [250.0, 1300.0], [250.0, 1420.0]);
+        self.actions.push(Action::TransformApply);
+        self.test_frame();
+        let left = self.layer_px(250, 1300);
+        let right = self.layer_px(350, 1300);
+        let below = self.layer_px(250, 1420);
+        check(&mut r, left[3] == 0 && right[3] > 250 && below[3] > 250, &format!("transforming a selection moves only that part (left {}, right {}, moved {})", left[3], right[3], below[3]));
+        self.actions.push(Action::Transform);
+        self.test_frame();
+        self.shortcut_test(winit::keyboard::NamedKey::Escape);
+        self.test_frame();
+        check(&mut r, self.canvas.xform.is_none() && self.canvas.preview.is_none() && self.canvas.undo.last().map(|e| e.label) == Some("Transform"), "Esc cancels a transform without a history step");
+
+        // Smudge pulls paint along the stroke and is one undo step.
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([1000.0, 1250.0], [1200.0, 1450.0], [0.85, 0.2, 0.15]);
+        let before = self.layer_px(1240, 1350);
+        let si = self.brushes.iter().position(|b| b.name == "Smudge").unwrap_or(0);
+        self.brush_idx = si;
+        self.brush = self.brushes[si].clone();
+        self.brush.smoothing = 0.0;
+        self.tool = Tool::Brush;
+        let t0 = Instant::now();
+        self.pointer_down(self.pen([1100.0, 1350.0], 0.9));
+        for i in 1..=60 {
+            let p = self.pen([1100.0 + i as f32 * 5.0, 1350.0], 0.9);
+            self.pointer_move(p);
+            if i % 10 == 0 {
+                self.test_frame();
+            }
+        }
+        self.pointer_up(self.pen([1400.0, 1350.0], 0.9));
+        let smudge_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.test_frame();
+        let after = self.layer_px(1240, 1350);
+        let edge = self.layer_px(1100, 1350);
+        check(&mut r, before[3] == 0 && after[3] > 40 && after[0] > after[2], &format!("smudge drags red past the edge (alpha {} to {}, {smudge_ms:.0} ms)", before[3], after[3]));
+        check(&mut r, edge[3] > 100, &format!("the start of a smudge keeps its paint (alpha {})", edge[3]));
+        check(&mut r, self.canvas.undo.last().map(|e| e.label) == Some("Smudge"), "smudge is one history step");
+        let _ = self.shot(&dir.join("smudge.png"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(&mut r, self.layer_px(1240, 1350)[3] == 0, "undo removes the smudge");
+        self.brush_idx = 1;
+        self.brush = self.brushes[1].clone();
+
         // Screenshots
         self.tool = Tool::Brush;
         self.say("Self test");
@@ -387,7 +511,8 @@ impl App {
         match crate::io::load_fude(&fude) {
             Ok(doc) => {
                 let same = doc.layers.len() == original.layers.len()
-                    && doc.layers.iter().zip(&original.layers).all(|(a, b)| a.rgba == b.rgba && a.name == b.name && a.blend == b.blend);
+                    && doc.layers.iter().zip(&original.layers).all(|(a, b)| a.rgba == b.rgba && a.name == b.name && a.blend == b.blend && a.clip == b.clip)
+                    && doc.layers.iter().any(|l| l.clip);
                 let kb = std::fs::metadata(&fude).map(|m| m.len() / 1024).unwrap_or(0);
                 check(&mut r, same, &format!("save + load round trip is lossless ({} layers, {kb} KB)", doc.layers.len()));
             }

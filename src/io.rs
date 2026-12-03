@@ -10,6 +10,7 @@ pub struct LayerData {
     pub blend: u32,
     pub visible: bool,
     pub lock_alpha: bool,
+    pub clip: bool,
     /// Premultiplied RGBA, w * h * 4.
     pub rgba: Vec<u8>,
 }
@@ -62,7 +63,8 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
         out.extend_from_slice(&l.blend.to_le_bytes());
         out.push(l.visible as u8);
         out.push(l.lock_alpha as u8);
-        out.extend_from_slice(&[0, 0]);
+        out.push(l.clip as u8);
+        out.push(0);
         // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
         let png = encode_png(&l.rgba, doc.w, doc.h)?;
         out.extend_from_slice(&(png.len() as u32).to_le_bytes());
@@ -121,6 +123,7 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             blend: blend.min(13),
             visible: flags[0] != 0,
             lock_alpha: flags[1] != 0,
+            clip: flags[2] != 0,
             rgba: img.into_raw(),
         });
     }
@@ -208,7 +211,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         info.extend_from_slice(b"8BIM");
         info.extend_from_slice(PSD_KEYS[(l.blend as usize).min(13)]);
         info.push((l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
-        info.push(0);
+        info.push(l.clip as u8); // clipping: 1 = clipped to the layer below
         let mut flags = 0u8;
         if l.lock_alpha {
             flags |= 1;

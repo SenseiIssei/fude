@@ -34,6 +34,9 @@ pub struct Brush {
     pub angle_jitter: f32,
     /// 0..1, how strongly the line is stabilised.
     pub smoothing: f32,
+    /// Smudge instead of paint: drags the layer's own pixels along the stroke.
+    /// Opacity is then the strength of the pull.
+    pub smudge: bool,
 }
 
 impl Brush {
@@ -56,6 +59,7 @@ impl Brush {
             size_jitter: 0.0,
             angle_jitter: 0.0,
             smoothing: 0.3,
+            smudge: false,
         }
     }
 }
@@ -74,6 +78,8 @@ pub fn presets() -> Vec<Brush> {
         Brush { size: 70.0, hardness: 0.2, opacity: 0.55, flow: 0.25, flow_pressure: 0.8, size_pressure: 0.4, grain: 0.45, grain_scale: 6.0, spacing: 0.06, smoothing: 0.2, ..Brush::base("Watercolor") },
         Brush { size: 36.0, hardness: 0.7, roundness: 0.55, angle_mode: AngleMode::Direction, flow: 0.7, flow_pressure: 0.6, size_pressure: 0.5, grain: 0.35, grain_scale: 1.2, spacing: 0.04, smoothing: 0.25, ..Brush::base("Bristle Paint") },
         Brush { size: 5.0, hardness: 0.7, flow: 0.7, flow_pressure: 0.8, size_pressure: 0.2, scatter: 6.0, size_jitter: 0.7, spacing: 0.05, smoothing: 0.0, ..Brush::base("Spray") },
+        Brush { size: 40.0, hardness: 0.3, opacity: 0.85, flow_pressure: 0.8, size_pressure: 0.3, spacing: 0.06, smoothing: 0.2, smudge: true, ..Brush::base("Smudge") },
+        Brush { size: 60.0, hardness: 0.0, opacity: 0.45, flow_pressure: 0.9, size_pressure: 0.2, spacing: 0.05, smoothing: 0.2, smudge: true, ..Brush::base("Blender") },
     ]
 }
 
