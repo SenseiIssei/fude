@@ -19,7 +19,7 @@ const chrome = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const THEMES = {
   light: { bg: "#f4e9d8", ink: "#24344f", blue: "#2b4a78", red: "#e5533f", snow: "#fdf8f0", soft: "#646c79",
            blend: "multiply", grain: "0 0 0 0 0.35  0 0 0 0 0.27  0 0 0 0 0.18  0 0 0 0.10 0" },
-  dark:  { bg: "#141b2d", ink: "#f4e9d8", blue: "#5d82bd", red: "#e5533f", snow: "#f4e9d8", soft: "#afa9a3",
+  dark:  { bg: "#100c28", ink: "#f6efdc", blue: "#5d82bd", red: "#e5533f", snow: "#f6efdc", soft: "#afa9a4",
            blend: "normal", grain: "0 0 0 0 0.96  0 0 0 0 0.91  0 0 0 0 0.85  0 0 0 0.07 0" },
 };
 
