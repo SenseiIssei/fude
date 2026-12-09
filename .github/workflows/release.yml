@@ -1,0 +1,30 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds fude.exe and attaches it to a draft release.
+# Nothing is published until the draft is released by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Checksum
+        shell: pwsh
+        run: |
+          Copy-Item target/release/fude.exe fude.exe
+          (Get-FileHash fude.exe -Algorithm SHA256).Hash.ToLower() + "  fude.exe" | Out-File -Encoding ascii fude.exe.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            fude.exe
+            fude.exe.sha256

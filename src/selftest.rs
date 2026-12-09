@@ -9,6 +9,9 @@ use std::time::Instant;
 use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
+#[cfg(feature = "demo")]
+mod demo;
+
 const W: u32 = 1600;
 const H: u32 = 1000;
 
@@ -1257,6 +1260,10 @@ impl App {
         self.dialog = crate::app::Dialog::Preferences { tab: 2 };
         settle(self);
         let _ = self.shot(&dir.join("preferences.png"));
+        self.dialog = crate::app::Dialog::About;
+        settle(self);
+        check(r, matches!(self.dialog, crate::app::Dialog::About), "Help, About shows the version and links");
+        let _ = self.shot(&dir.join("about.png"));
         self.dialog = crate::app::Dialog::None;
 
         // ---- Guides, grid and snapping; perspective strokes.

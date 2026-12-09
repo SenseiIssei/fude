@@ -29,10 +29,21 @@ struct Args {
     selftest: Option<std::path::PathBuf>,
     pos: Option<(i32, i32)>,
     size: Option<(u32, u32)>,
+    version: bool,
+    #[cfg(feature = "demo")]
+    demo: Option<std::path::PathBuf>,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { open: None, selftest: None, pos: None, size: None };
+    let mut a = Args {
+        open: None,
+        selftest: None,
+        pos: None,
+        size: None,
+        version: false,
+        #[cfg(feature = "demo")]
+        demo: None,
+    };
     let mut it = std::env::args_os().skip(1);
     let pair = |s: Option<std::ffi::OsString>, sep: char| -> Option<(String, String)> {
         let s = s?.to_string_lossy().to_string();
@@ -41,7 +52,10 @@ fn parse_args() -> Args {
     };
     while let Some(arg) = it.next() {
         match arg.to_str() {
+            Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
+            #[cfg(feature = "demo")]
+            Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
             Some("--size") => a.size = pair(it.next(), 'x').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
             _ => a.open = Some(arg.into()),
@@ -91,10 +105,13 @@ impl ApplicationHandler for Runner {
         if let Some((w, h)) = self.args.size {
             attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h));
         }
+        let quiet = self.args.selftest.is_some();
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                eprintln!("could not create window: {e}");
+                fatal(&format!("Fude could not open its window.
+
+{e}"), quiet);
                 el.exit();
                 return;
             }
@@ -107,7 +124,16 @@ impl ApplicationHandler for Runner {
         let gpu = match gpu::Gpu::new(window.clone()) {
             Ok(g) => g,
             Err(e) => {
-                eprintln!("GPU init failed: {e}");
+                fatal(
+                    &format!(
+                        "Fude could not start the graphics card.
+
+{e}
+
+Updating the graphics driver usually helps.                          Fude needs Direct3D 12 or Vulkan."
+                    ),
+                    quiet,
+                );
                 el.exit();
                 return;
             }
@@ -126,6 +152,12 @@ impl ApplicationHandler for Runner {
         if let Some(dir) = self.args.selftest.take() {
             let report = app.selftest(&dir);
             println!("{report}");
+            el.exit();
+            return;
+        }
+        #[cfg(feature = "demo")]
+        if let Some(dir) = self.args.demo.take() {
+            println!("{}", app.demo(&dir));
             el.exit();
             return;
         }
@@ -211,16 +243,64 @@ impl ApplicationHandler for Runner {
     }
 }
 
+/// The release build has no console, so anything that stops the app is shown in a message
+/// box as well (not in the self test, which runs unattended).
+fn fatal(msg: &str, quiet: bool) {
+    eprintln!("{msg}");
+    #[cfg(windows)]
+    if !quiet {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (text, title) = (wide(msg), wide("Fude"));
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
+    }
+    #[cfg(not(windows))]
+    let _ = quiet;
+}
+
+/// A panic writes `crash.txt` next to the recovery file and says so, instead of the window
+/// just vanishing.
+fn crash_report(quiet: bool) {
+    std::panic::set_hook(Box::new(move |info| {
+        let path = settings::dir("LOCALAPPDATA").join("crash.txt");
+        let text = format!("Fude {} ({})
+{info}
+", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
+        let _ = std::fs::create_dir_all(settings::dir("LOCALAPPDATA"));
+        let written = std::fs::write(&path, &text).is_ok();
+        let mut msg = format!("Fude ran into a bug and has to close.
+
+{info}
+
+");
+        msg.push_str("Unsaved work is kept as a recovery copy every few minutes and is offered on the next start.");
+        if written {
+            msg.push_str(&format!("
+
+Details: {}", path.display()));
+        }
+        fatal(&msg, quiet);
+    }));
+}
+
 fn main() {
+    let args = parse_args();
+    if args.version {
+        println!("fude {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    let quiet = args.selftest.is_some();
+    crash_report(quiet);
     let event_loop = match EventLoop::new() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("{e}");
+            fatal(&format!("Fude could not start.
+
+{e}"), quiet);
             return;
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let args = parse_args();
     let mut runner = Runner { state: None, args, wake_at: None, frame: std::time::Duration::from_micros(16_667) };
     let _ = event_loop.run_app(&mut runner);
 }

@@ -17,6 +17,25 @@ const PANEL_DARK: Color32 = Color32::from_rgb(24, 25, 28);
 const LINE: Color32 = Color32::from_rgb(48, 50, 56);
 const TEXT_DIM: Color32 = Color32::from_rgb(140, 143, 152);
 
+const REPO_URL: &str = "https://github.com/SenseiIssei/fude";
+const ISSUES_URL: &str = "https://github.com/SenseiIssei/fude/issues";
+const KOFI_URL: &str = "https://ko-fi.com/senseiissei";
+
+/// Opens a link in the default browser. The shell call can take a moment, so it runs on a
+/// short-lived thread and never stalls a frame.
+fn open_url(url: &'static str) {
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (verb, target) = (wide("open"), wide(url));
+        unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    });
+    #[cfg(not(windows))]
+    let _ = url;
+}
+
 #[derive(Default)]
 pub struct UiState {
     pub rename: Option<(u64, String)>,
@@ -263,12 +282,7 @@ impl App {
         });
         if self.home {
             // Nothing to edit yet: only File and Help on the start screen.
-            ui.menu_button("Help", |ui| {
-                if ui.button("Shortcuts and tablet setup").clicked() {
-                    self.dialog = Dialog::Shortcuts;
-                    ui.close();
-                }
-            });
+            ui.menu_button("Help", |ui| self.help_menu(ui));
             return;
         }
         ui.menu_button("Edit", |ui| {
@@ -390,12 +404,27 @@ impl App {
             ui.separator();
             self.item(ui, "Hide panels", "Tab", Action::ToggleUi);
         });
-        ui.menu_button("Help", |ui| {
-            if ui.button("Shortcuts and tablet setup").clicked() {
-                self.dialog = Dialog::Shortcuts;
-                ui.close();
-            }
-        });
+        ui.menu_button("Help", |ui| self.help_menu(ui));
+    }
+
+    fn help_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Shortcuts and tablet setup").clicked() {
+            self.dialog = Dialog::Shortcuts;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Report a problem...").clicked() {
+            open_url(ISSUES_URL);
+            ui.close();
+        }
+        if ui.button("Support Fude on Ko-fi...").clicked() {
+            open_url(KOFI_URL);
+            ui.close();
+        }
+        if ui.button("About Fude").clicked() {
+            self.dialog = Dialog::About;
+            ui.close();
+        }
     }
 
     fn tool_options(&mut self, ui: &mut Ui) {
@@ -1131,7 +1160,7 @@ Right click removes it" } else { "" };
         let mut on = self.wintab;
         if ui
             .checkbox(&mut on, "Read the pen through Wintab (full pressure range)")
-            .on_hover_text("The GAOMON driver reports 8192 pressure levels through Wintab. Windows Ink is used when this is off or Wintab is missing.")
+            .on_hover_text("Most tablet drivers (Wacom, Huion, XP-Pen, GAOMON and others) report their full pressure range, often 8192 levels, through Wintab. Windows Ink is used when this is off or Wintab is missing.")
             .changed()
         {
             let open = crate::pen::set_wintab(on);
@@ -1192,20 +1221,20 @@ Right click removes it" } else { "" };
         let mut lefty = self.lefty;
         if ui
             .checkbox(&mut lefty, "Tablet turned 180° (left-handed)")
-            .on_hover_text("Express keys on the right. Leave this off if the GAOMON driver already rotates the work area by 180°, otherwise it flips twice.")
+            .on_hover_text("Express keys on the right. Leave this off if the tablet driver already rotates the work area by 180°, otherwise it flips twice.")
             .changed()
         {
             self.set_lefty(lefty);
         }
         if self.lefty {
-            ui.label(egui::RichText::new("Fude flips pen position and tilt. Best results with the tablet mapped to the screen Fude runs on. For every other app, set Rotate 180° in the GAOMON driver instead.").color(TEXT_DIM).size(11.0));
+            ui.label(egui::RichText::new("Fude flips pen position and tilt. Best results with the tablet mapped to the screen Fude runs on. For every other app, rotate the work area in the tablet driver instead.").color(TEXT_DIM).size(11.0));
         }
 ui.add_space(4.0);
         self.tablet_prefs(ui);
                 let (txt, col) = if crate::pen::seen() {
             ("Windows Ink pen detected", Color32::from_rgb(120, 200, 140))
         } else {
-            ("No pen input yet. Enable Windows Ink in the GAOMON driver.", TEXT_DIM)
+            ("No pen input yet. Touch the tablet, or enable Windows Ink in the tablet driver.", TEXT_DIM)
         };
         ui.label(egui::RichText::new(txt).color(col).size(11.0));
     }
@@ -2745,6 +2774,38 @@ ui.add_space(4.0);
                     keep = false;
                 }
             }
+            Dialog::About => {
+                let mut open = true;
+                egui::Window::new("About Fude").open(&mut open).collapsible(false).resizable(false).default_width(360.0).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+                    ui.label(egui::RichText::new(format!("Fude {}", env!("CARGO_PKG_VERSION"))).size(18.0).strong());
+                    ui.label("A fast, lean painting app for pen tablets.");
+                    ui.add_space(6.0);
+                    ui.label("Free and open source under the MIT licence. Made by SenseiIssei.");
+                    ui.add_space(6.0);
+                    let tablet = match crate::pen::wintab_info() {
+                        Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+                        None => "Wintab: none, Windows Ink only".to_string(),
+                    };
+                    for line in [format!("Graphics: {}", self.gpu.adapter_name), tablet] {
+                        ui.label(egui::RichText::new(line).color(TEXT_DIM).size(11.0));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Source code").clicked() {
+                            open_url(REPO_URL);
+                        }
+                        if ui.button("Report a problem").clicked() {
+                            open_url(ISSUES_URL);
+                        }
+                        if ui.button("Support on Ko-fi").clicked() {
+                            open_url(KOFI_URL);
+                        }
+                    });
+                });
+                if !open {
+                    keep = false;
+                }
+            }
             Dialog::Shortcuts => {
                 let mut open = true;
                 egui::Window::new("Shortcuts and tablet setup").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
@@ -2795,10 +2856,10 @@ ui.add_space(4.0);
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("GAOMON M10K").strong());
-                    ui.label("In the GAOMON driver, keep \"Windows Ink\" switched on: Fude reads pressure and tilt through it. Map the 8 express keys to keystrokes, for example Ctrl+Z, [, ], B, E, Space, Alt and Tab. The lower pen button can stay on its default; choose what it does under Pen and pressure.");
+                    ui.label(egui::RichText::new("Tablet setup").strong());
+                    ui.label("Fude reads the pen through Wintab when the tablet driver offers it (full pressure range) and through Windows Ink otherwise. In the driver, keep \"Windows Ink\" switched on so both work. Map the express keys to keystrokes, for example Ctrl+Z, [, ], B, E, Space, Alt and Tab. Choose what the pen button does under Pen and pressure.");
                     ui.add_space(4.0);
-                    ui.label("Left-handed with the keys on the right: the system-wide way is the GAOMON driver, Work Area, Rotate 180°. If you do that, leave Fude's \"Tablet turned 180°\" switch off. The switch is for when the driver stays unrotated: then Fude flips the pen by itself, inside Fude only.");
+                    ui.label("Left-handed with the keys on the right: the system-wide way is the driver's work area setting, rotated by 180°. If you do that, leave Fude's \"Tablet turned 180°\" switch off. The switch is for when the driver stays unrotated: then Fude flips the pen by itself, inside Fude only.");
                 });
                 if !open {
                     keep = false;

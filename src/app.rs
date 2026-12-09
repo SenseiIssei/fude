@@ -260,6 +260,7 @@ pub enum Dialog {
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
     Shortcuts,
+    About,
     /// Input black, input white, gamma, output black, output white; histogram of the layer.
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point

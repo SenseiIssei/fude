@@ -373,48 +373,46 @@ impl Gpu {
 
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            // DX12 first: it is native on Windows and does not load the Vulkan loader.
-            // FUDE_BACKEND=vulkan switches, for drivers where that behaves better.
-            backends: if std::env::var("FUDE_BACKEND").map(|v| v.eq_ignore_ascii_case("vulkan")).unwrap_or(false) {
-                wgpu::Backends::VULKAN
-            } else {
-                wgpu::Backends::DX12
-            },
-            flags: wgpu::InstanceFlags::empty(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            display: None,
-        });
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }));
-        let (surface, adapter) = match adapter {
-            Ok(a) => (surface, a),
-            Err(_) => {
-                drop(surface);
-                let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                    backends: wgpu::Backends::VULKAN,
-                    flags: wgpu::InstanceFlags::empty(),
-                    memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-                    backend_options: wgpu::BackendOptions::default(),
-                    display: None,
-                });
-                let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-                let a = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                    apply_limit_buckets: false,
-                }))
-                .map_err(|e| format!("no GPU adapter: {e}"))?;
-                (surface, a)
-            }
+        // DX12 first: it is native on Windows and does not load the Vulkan loader. Then
+        // Vulkan, and last WARP, Windows' software renderer: slow, but the app still opens
+        // on a machine whose driver is broken. FUDE_BACKEND=vulkan or =warp picks one.
+        let want = std::env::var("FUDE_BACKEND").unwrap_or_default().to_ascii_lowercase();
+        let order: &[(wgpu::Backends, bool)] = match want.as_str() {
+            "vulkan" => &[(wgpu::Backends::VULKAN, false)],
+            "warp" => &[(wgpu::Backends::DX12, true)],
+            _ => &[(wgpu::Backends::DX12, false), (wgpu::Backends::VULKAN, false), (wgpu::Backends::DX12, true)],
         };
+        let mut last = String::from("no graphics backend");
+        let mut found = None;
+        for &(backends, software) in order {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                flags: wgpu::InstanceFlags::empty(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                backend_options: wgpu::BackendOptions::default(),
+                display: None,
+            });
+            let surface = match instance.create_surface(window.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: software,
+                apply_limit_buckets: false,
+            })) {
+                Ok(a) => {
+                    found = Some((surface, a));
+                    break;
+                }
+                Err(e) => last = format!("no GPU adapter: {e}"),
+            }
+        }
+        let (surface, adapter) = found.ok_or(last)?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let limits = adapter.limits();

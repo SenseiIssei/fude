@@ -65,11 +65,21 @@ fn encode_gray_png(px: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic_with(path, |f| f.write_all(bytes))
+}
+
+/// Writes to a temporary file next to `path` and renames it over `path` only when every
+/// byte reached the disk, so a failed save never leaves half a file behind.
+fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>) -> Result<(), String> {
     let tmp = path.with_extension("tmp-save");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+        write(&mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
     }
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
@@ -298,14 +308,86 @@ fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
     recs
 }
 
-/// Layered Photoshop file, 8 bit RGB, uncompressed channels.
+/// PackBits for one row, appended to `out`: runs of three or more equal bytes become one
+/// repeat, everything else goes in literal runs of up to 128 bytes.
+fn pack_row(row: &[u8], out: &mut Vec<u8>) {
+    fn literal(row: &[u8], out: &mut Vec<u8>) {
+        for part in row.chunks(128) {
+            out.push((part.len() - 1) as u8);
+            out.extend_from_slice(part);
+        }
+    }
+    let (mut i, mut lit) = (0, 0);
+    while i < row.len() {
+        let mut run = 1;
+        while i + run < row.len() && run < 128 && row[i + run] == row[i] {
+            run += 1;
+        }
+        if run >= 3 {
+            literal(&row[lit..i], out);
+            out.push((1 - run as i32) as i8 as u8);
+            out.push(row[i]);
+            lit = i + run;
+        }
+        i += run;
+    }
+    literal(&row[lit..], out);
+}
+
+/// RLE rows of one channel of an RGBA plane: big-endian byte counts to `counts`, packed rows
+/// to `data`. `row` is scratch space.
+fn rle_rows(rgba: &[u8], w: usize, ch: usize, row: &mut Vec<u8>, counts: &mut Vec<u8>, data: &mut Vec<u8>) {
+    for line in rgba.chunks_exact(w * 4) {
+        row.clear();
+        row.extend(line.chunks_exact(4).map(|p| p[ch]));
+        let before = data.len();
+        pack_row(row, data);
+        counts.extend_from_slice(&((data.len() - before) as u16).to_be_bytes());
+    }
+}
+
+/// Layered Photoshop file, 8 bit RGB, RLE compressed like Photoshop's own files. Only the
+/// compressed channels are held in memory, the file is written through a buffer.
 pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(), String> {
     let (w, h) = (doc.w, doc.h);
-    let plane = (w * h) as usize;
+    if w > 30000 || h > 30000 {
+        return Err("PSD files can be at most 30000 x 30000 pixels".into());
+    }
     let be16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_be_bytes());
     let be32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_be_bytes());
 
-    let mut out = Vec::with_capacity(plane * 4 * (doc.layers.len() + 1) + 4096);
+    // Pixel layers first, so the records can carry each channel's length.
+    let recs = psd_records(&doc.layers);
+    let (mut buf, mut row, mut counts) = (Vec::new(), Vec::with_capacity(w as usize), Vec::new());
+    let mut blobs: Vec<[Vec<u8>; 4]> = Vec::new();
+    for rec in &recs {
+        let Rec::Pixels(l) = rec else { continue };
+        buf.clear();
+        buf.extend_from_slice(&l.rgba);
+        // Photoshop masks are not written: a mask that is on is baked into the pixels so
+        // the picture looks the same.
+        if let (Some(m), true) = (&l.mask, l.mask_on) {
+            for (p, &v) in buf.chunks_exact_mut(4).zip(m) {
+                for c in p.iter_mut() {
+                    *c = ((*c as u32 * v as u32 + 127) / 255) as u8;
+                }
+            }
+        }
+        unpremultiply(&mut buf);
+        blobs.push([3usize, 0, 1, 2].map(|ch| {
+            counts.clear();
+            let mut data = Vec::new();
+            rle_rows(&buf, w as usize, ch, &mut row, &mut counts, &mut data);
+            let mut c = Vec::with_capacity(2 + counts.len() + data.len());
+            be16(&mut c, 1);
+            c.extend_from_slice(&counts);
+            c.extend_from_slice(&data);
+            c
+        }));
+    }
+    drop(buf);
+
+    let mut out = Vec::with_capacity(4096);
     out.extend_from_slice(b"8BPS");
     be16(&mut out, 1);
     out.extend_from_slice(&[0; 6]);
@@ -317,9 +399,9 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     be32(&mut out, 0); // colour mode data
     be32(&mut out, 0); // image resources
 
-    let recs = psd_records(&doc.layers);
     let mut info = Vec::new();
     be16(&mut info, recs.len() as u16);
+    let mut pixel_blobs = blobs.iter();
     for rec in &recs {
         let (l, section) = match rec {
             Rec::Pixels(l) => (Some(*l), None),
@@ -327,14 +409,15 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             Rec::End => (None, Some(3)),
         };
         // Groups and their end markers carry no pixels.
-        let (bh, bw, chan) = if section.is_none() { (h, w, 2 + plane as u32) } else { (0, 0, 2) };
+        let pixels = if section.is_none() { pixel_blobs.next() } else { None };
+        let (bh, bw) = if pixels.is_some() { (h, w) } else { (0, 0) };
         for v in [0u32, 0, bh, bw] {
             be32(&mut info, v);
         }
         be16(&mut info, 4);
-        for id in [-1i16, 0, 1, 2] {
+        for (k, id) in [-1i16, 0, 1, 2].into_iter().enumerate() {
             info.extend_from_slice(&id.to_be_bytes());
-            be32(&mut info, chan);
+            be32(&mut info, pixels.map_or(2, |b| b[k].len() as u32));
         }
         info.extend_from_slice(b"8BIM");
         info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)]);
@@ -380,46 +463,43 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         info.extend_from_slice(&pascal);
         info.extend_from_slice(&lsct);
     }
-    let mut buf = Vec::new();
-    for rec in &recs {
-        let Rec::Pixels(l) = rec else {
-            for _ in 0..4 {
-                be16(&mut info, 0);
-            }
-            continue;
-        };
-        buf.clear();
-        buf.extend_from_slice(&l.rgba);
-        // Photoshop masks are not written: a mask that is on is baked into the pixels so
-        // the picture looks the same.
-        if let (Some(m), true) = (&l.mask, l.mask_on) {
-            for (p, &v) in buf.chunks_exact_mut(4).zip(m) {
-                for c in p.iter_mut() {
-                    *c = ((*c as u32 * v as u32 + 127) / 255) as u8;
-                }
-            }
-        }
-        unpremultiply(&mut buf);
-        for ch in [3usize, 0, 1, 2] {
-            be16(&mut info, 0);
-            info.extend(buf.chunks_exact(4).map(|p| p[ch]));
-        }
+    let blob_len: usize = blobs.iter().flatten().map(Vec::len).sum::<usize>() + 8 * (recs.len() - blobs.len());
+    let pad = (info.len() + blob_len) % 2;
+    let section = info.len() + blob_len + pad;
+    if section as u64 + 8 > u32::MAX as u64 {
+        return Err("the picture is too big for a PSD file".into());
     }
-    if info.len() % 2 != 0 {
-        info.push(0);
-    }
-    be32(&mut out, info.len() as u32 + 8);
-    be32(&mut out, info.len() as u32);
-    out.extend_from_slice(&info);
-    drop(info);
-    be32(&mut out, 0); // global layer mask
+    be32(&mut out, section as u32 + 8);
+    be32(&mut out, section as u32);
 
+    // The flattened image at the end: all row counts first, then all rows.
     unpremultiply(&mut merged);
-    be16(&mut out, 0);
+    let (mut mcounts, mut mdata) = (Vec::with_capacity(8 * h as usize), Vec::new());
     for ch in [0usize, 1, 2, 3] {
-        out.extend(merged.chunks_exact(4).map(|p| p[ch]));
+        rle_rows(&merged, w as usize, ch, &mut row, &mut mcounts, &mut mdata);
     }
-    write_atomic(path, &out)
+    drop(merged);
+
+    write_atomic_with(path, |f| {
+        f.write_all(&out)?;
+        f.write_all(&info)?;
+        let mut pixel_blobs = blobs.iter();
+        for rec in &recs {
+            match rec {
+                Rec::Pixels(_) => {
+                    for c in pixel_blobs.next().into_iter().flatten() {
+                        f.write_all(c)?;
+                    }
+                }
+                _ => f.write_all(&[0; 8])?,
+            }
+        }
+        f.write_all(&[0; 1][..pad])?;
+        f.write_all(&[0; 4])?; // global layer mask
+        f.write_all(&[0, 1])?;
+        f.write_all(&mcounts)?;
+        f.write_all(&mdata)
+    })
 }
 
 const PSD_TRUNC: &str = "PSD file is truncated";
@@ -1013,6 +1093,31 @@ mod tests {
         let back = load_psd(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(back.layers[0].rgba, [255, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn pack_row_unpacks_to_the_same_bytes() {
+        let mut rows: Vec<Vec<u8>> = vec![vec![], vec![7], vec![1, 1], vec![2, 2, 2], vec![0; 300], (0..=255).collect()];
+        // Mixed runs and literals across the 128 byte limits.
+        let mut seed = 12345u32;
+        for len in [127usize, 128, 129, 255, 256, 257, 1000, 2400] {
+            let mut r = Vec::with_capacity(len);
+            while r.len() < len {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let run = 1 + (seed >> 24) as usize % 140;
+                let v = (seed >> 8) as u8;
+                r.extend(std::iter::repeat_n(v, run.min(len - r.len())));
+            }
+            rows.push(r);
+        }
+        let (mut packed, mut back) = (Vec::new(), Vec::new());
+        for row in &rows {
+            packed.clear();
+            pack_row(row, &mut packed);
+            assert!(packed.len() <= row.len() + row.len().div_ceil(128), "PackBits grew too much");
+            unpack_bits(&packed, row.len(), &mut back);
+            assert_eq!(&back, row);
+        }
     }
 
     #[test]
