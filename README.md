@@ -1,28 +1,41 @@
-# fude
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.png">
+    <img src="docs/readme/banner-light.png" alt="fude, a painting app for pen tablets" width="100%">
+  </picture>
+</p>
 
-**A painting app for pen tablets that opens in a blink, keeps up with your pen and leaves your RAM alone.**
+<p align="center"><b>A painting app for pen tablets that opens in a blink, keeps up with your pen and leaves your RAM alone.</b></p>
 
-![fude with a painting open](docs/screenshot.png)
+<p align="center">
+  <a href="https://github.com/SenseiIssei/fude/releases/latest"><img src="docs/readme/download.png" alt="Download fude for Windows" width="340"></a>
+</p>
 
-![A wave stroke being drawn with pen pressure](docs/stroke.gif)
+<p align="center">
+  <a href="https://github.com/SenseiIssei/fude/releases/latest"><img src="https://img.shields.io/github/v/release/SenseiIssei/fude?style=flat-square&color=e5533f&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/SenseiIssei/fude?style=flat-square&color=2b4a78" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-24344f?style=flat-square" alt="Windows 10 and 11">
+  <a href="https://github.com/SenseiIssei/fude/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SenseiIssei/fude/ci.yml?style=flat-square&label=tests" alt="Tests"></a>
+</p>
 
-*Fude (筆) is Japanese for brush. Both pictures were painted in fude by its own demo mode, which replays pen strokes with pressure through the normal brush engine.*
+<p align="center">
+  <img src="docs/stroke.gif" alt="A painting of Mount Fuji, the sun and the sea being drawn stroke by stroke in fude" width="100%">
+  <br><sub><i>Fude (筆) is Japanese for brush. This picture was painted by fude's own demo mode, which replays pen strokes with pressure through the normal brush engine.</i></sub>
+</p>
 
-## Install
+## Why fude
 
-Download `fude.exe` from [Releases](https://github.com/SenseiIssei/fude/releases) and run it. One 11 MB file, no installer, Windows 10 and 11.
+I wanted a painting app I can open the moment an idea shows up. Krita and Clip Studio are great, but they are big, and on an older laptop you feel it. fude starts before you have put the pen down, and when you stop to think it stops too.
 
-Or build it yourself with Rust:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/compare-dark.png">
+  <img src="docs/readme/compare-light.png" alt="fude next to Krita 5.3.5: window on screen after 25 ms instead of 4.6 s, 164 MB of memory instead of 505 MB, 11 MB on disk instead of 575 MB" width="100%">
+</picture>
 
-```
-cargo install --git https://github.com/SenseiIssei/fude
-```
+<details>
+<summary>All measurements and how they were taken</summary>
 
-## Why another painting app
-
-Krita and Clip Studio are great, but they are big. fude is for the moments when you just want to draw: it starts before you have put the pen down and it does not make an older laptop sweat.
-
-Measured on Windows 11 with an RTX 4080, release build, against Krita 5.3.5:
+Windows 11, RTX 4080, release build, against Krita 5.3.5:
 
 | | fude | Krita |
 |---|---|---|
@@ -37,7 +50,14 @@ An empty DX12 window with nothing in it already takes about 150 MB on this drive
 
 Every pen sample goes straight into the frame: compositing all layers plus the interface takes about 1 ms, and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
 
+</details>
+
 ## What it does
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/features-dark.png">
+  <img src="docs/readme/features-light.png" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
+</picture>
 
 - **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, paper grain, scatter and jitter, your own tip images, a stabiliser and a mirror mode.
 - **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser or rotate.
@@ -47,6 +67,16 @@ Every pen sample goes straight into the frame: compositing all layers plus the i
 - **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping), PNG and JPEG export, image import, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
 - **Smooth view**: zoom toward the pointer, rotate and mirror the canvas, a right-click palette for brushes and colours, every shortcut can be changed.
 - **Undo** for everything, with a history panel.
+
+## Install
+
+Download `fude.exe` from [Releases](https://github.com/SenseiIssei/fude/releases/latest) and run it. One 11 MB file, no installer, Windows 10 and 11.
+
+Or build it yourself with Rust:
+
+```
+cargo install --git https://github.com/SenseiIssei/fude
+```
 
 ## Tablet setup
 
@@ -61,6 +91,8 @@ cargo build --release
 The release profile uses fat LTO, one codegen unit and a stripped binary. `fude --selftest <folder>` drives the real app without a pen: it paints, fills, transforms, saves, loads and exports, checks the pixels and writes screenshots and a report. `cargo test` runs the unit tests.
 
 If the graphics driver gives trouble, `FUDE_BACKEND=vulkan` switches to Vulkan and `FUDE_BACKEND=warp` to the slow software renderer.
+
+The pictures in this README are drawn by `node docs/readme/src/build.mjs` (headless Chrome and Pillow).
 
 ## Status
 
