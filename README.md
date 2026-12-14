@@ -1,14 +1,14 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.png">
-    <img src="docs/readme/banner-light.png" alt="fude, a painting app for pen tablets" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.svg">
+    <img src="docs/readme/banner-light.svg" alt="fude, a painting app for pen tablets" width="100%">
   </picture>
 </p>
 
 <p align="center"><b>A painting app for pen tablets that opens in a blink, keeps up with your pen and leaves your RAM alone.</b></p>
 
 <p align="center">
-  <a href="https://github.com/SenseiIssei/fude/releases/latest"><img src="docs/readme/download.png" alt="Download fude for Windows" width="340"></a>
+  <a href="https://github.com/SenseiIssei/fude/releases/latest"><img src="docs/readme/download.svg" alt="Download fude for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@
 I wanted a painting app I can open the moment an idea shows up. Krita and Clip Studio are great, but they are big, and on an older laptop you feel it. fude starts before you have put the pen down, and when you stop to think it stops too.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/compare-dark.png">
-  <img src="docs/readme/compare-light.png" alt="fude next to Krita 5.3.5: window on screen after 25 ms instead of 4.6 s, 164 MB of memory instead of 505 MB, 11 MB on disk instead of 575 MB" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/compare-dark.svg">
+  <img src="docs/readme/compare-light.svg" alt="fude next to Krita 5.3.5: window on screen after 25 ms instead of 4.6 s, 164 MB of memory instead of 505 MB, 11 MB on disk instead of 575 MB" width="100%">
 </picture>
 
 <details>
@@ -55,8 +55,8 @@ Every pen sample goes straight into the frame: compositing all layers plus the i
 ## What it does
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/features-dark.png">
-  <img src="docs/readme/features-light.png" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/features-dark.svg">
+  <img src="docs/readme/features-light.svg" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
 </picture>
 
 - **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, paper grain, scatter and jitter, your own tip images, a stabiliser and a mirror mode.
@@ -92,7 +92,7 @@ The release profile uses fat LTO, one codegen unit and a stripped binary. `fude 
 
 If the graphics driver gives trouble, `FUDE_BACKEND=vulkan` switches to Vulkan and `FUDE_BACKEND=warp` to the slow software renderer.
 
-The pictures in this README are drawn by `node docs/readme/src/build.mjs` (headless Chrome and Pillow).
+The pictures in this README are drawn by `node docs/readme/src/build.mjs <fonts>` as SVG, with the text stored as outlines (fontTools, Klee One and Zen Maru Gothic).
 
 ## Status
 

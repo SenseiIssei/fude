@@ -1,19 +1,17 @@
-// Draws the README pictures in docs/readme/ (light and dark).
-// Each picture is a small SVG page that headless Chrome renders to PNG,
-// then Pillow cuts it down to a few print colours so the files stay small.
-// Run: node docs/readme/src/build.mjs          (all)
-//      node docs/readme/src/build.mjs banner   (one)
-import { writeFileSync, mkdirSync, statSync } from "node:fs";
+// Draws the README pictures in docs/readme/ as SVG (light and dark).
+// GitHub shows SVGs as images, which load no web fonts, so outline.py turns
+// the text into glyph outlines afterwards (each glyph stored once).
+// Run: node docs/readme/src/build.mjs <fonts>          (all)
+//      node docs/readme/src/build.mjs <fonts> banner   (one)
+// <fonts> is a folder with KleeOne-Regular.ttf, KleeOne-SemiBold.ttf and
+// ZenMaruGothic-Bold.ttf from github.com/google/fonts (OFL); outline.py needs fontTools.
+import { writeFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(here, "..");
-const work = join(tmpdir(), "fude-readme");
-mkdirSync(work, { recursive: true });
-const chrome = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 
 // Two inks and paper, like a riso print. The dark version turns the paper to night blue.
 const THEMES = {
@@ -22,9 +20,6 @@ const THEMES = {
   dark:  { bg: "#100c28", ink: "#f6efdc", blue: "#5d82bd", red: "#e5533f", snow: "#f6efdc", soft: "#afa9a4",
            blend: "normal", grain: "0 0 0 0 0.96  0 0 0 0 0.91  0 0 0 0 0.85  0 0 0 0.07 0" },
 };
-
-const FONTS = `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Zen+Maru+Gothic:wght@500;700&display=block" rel="stylesheet">`;
 
 const defs = (T) => `
 <filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
@@ -49,20 +44,14 @@ const defs = (T) => `
   <circle cx="4.5" cy="4.5" r="1.7" fill="${T.red}"/>
 </pattern>`;
 
-const page = (T, w, h, body, transparent = false) => `<!doctype html><html><head><meta charset="utf-8">${FONTS}
-<style>
-html,body{margin:0;padding:0;background:${transparent ? "transparent" : T.bg};}
-body{width:${w}px;height:${h}px;overflow:hidden}
-svg text{font-family:"Klee One",serif;fill:${T.ink}}
-svg .kick{font-family:"Zen Maru Gothic",sans-serif;font-weight:700;letter-spacing:.16em;fill:${T.red}}
-svg .soft{fill:${T.soft}}
-.ink{mix-blend-mode:${T.blend}}
-</style></head><body><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+const page = (T, w, h, body, transparent = false) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+<style>.ink{mix-blend-mode:${T.blend}}</style>
 <defs>${defs(T)}</defs>
 ${transparent ? "" : `<rect width="${w}" height="${h}" fill="${T.bg}"/>`}
 ${body}
 ${transparent ? "" : `<rect width="${w}" height="${h}" filter="url(#paper)"/>`}
-</svg></body></html>`;
+</svg>
+`;
 
 // ---------- pieces ----------
 let uid = 0;
@@ -275,52 +264,24 @@ P.download = (T) => {
 };
 
 // ---------- render ----------
-const only = process.argv[2];
-const quant = `
-import sys, json
-from PIL import Image
-src, dst, pal = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
-im = Image.open(src)
-if not pal:
-    q = im.quantize(32, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-else:
-    h = lambda c: [int(c[i:i+2], 16) for i in (1, 3, 5)]
-    bg = h(pal[0]); cols = [bg]
-    for k in (0.94, 0.97, 1.03, 1.06):
-        cols.append([min(255, round(v * k)) for v in bg])
-    cols.append([round(v * v / 255) for v in bg])
-    for i, c in enumerate(pal[1:]):
-        c = h(c)
-        for a in ((0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0) if i == 0 else (0.5, 0.75, 1.0)):
-            cols.append([round(b + (v - b) * a) for b, v in zip(bg, c)])
-    flat = [v for c in cols for v in c]
-    pi = Image.new("P", (1, 1)); pi.putpalette(flat + flat[:3] * (256 - len(cols)))
-    q = im.convert("RGB").quantize(palette=pi, dither=Image.Dither.NONE)
-q.save(dst, optimize=True)
-`;
-const quantPy = join(work, "quant.py");
-writeFileSync(quantPy, quant);
-
+const [fonts, only] = process.argv.slice(2);
+if (!fonts) throw new Error("usage: node build.mjs <fonts folder> [picture]");
 const jobs = [
-  ["banner", 1600, 400, ["light", "dark"], 16],
-  ["compare", 1600, 700, ["light", "dark"], 16],
-  ["features", 1600, 920, ["light", "dark"], 16],
-  ["download", 620, 150, ["light"], 24],
+  ["banner", ["light", "dark"]],
+  ["compare", ["light", "dark"]],
+  ["features", ["light", "dark"]],
+  ["download", ["light"]],
 ];
-for (const [name, w, h, themes] of jobs) {
+let total = 0;
+for (const [name, themes] of jobs) {
   if (only && only !== name) continue;
   for (const th of themes) {
     const T = THEMES[th];
-    const html = join(work, `${name}-${th}.html`);
-    const raw = join(work, `${name}-${th}.png`);
-    writeFileSync(html, P[name](T));
-    const args = ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
-      "--allow-file-access-from-files", "--virtual-time-budget=8000", `--window-size=${w},${h}`, `--screenshot=${raw}`];
-    if (name === "download") args.push("--default-background-color=00000000");
-    execFileSync(chrome, [...args, pathToFileURL(html).href], { stdio: "ignore" });
-    const dst = join(out, themes.length > 1 ? `${name}-${th}.png` : `${name}.png`);
-    const pal = name === "download" ? [] : [T.bg, T.ink, T.blue, T.red, T.snow];
-    execFileSync("python", ["-I", quantPy, raw, dst, JSON.stringify(pal)]);
+    const dst = join(out, themes.length > 1 ? `${name}-${th}.svg` : `${name}.svg`);
+    writeFileSync(dst, P[name](T));
+    execFileSync("python", ["-I", join(here, "outline.py"), fonts, JSON.stringify(T), dst]);
+    total += statSync(dst).size;
     console.log(`${dst}  ${(statSync(dst).size / 1024).toFixed(0)} KB`);
   }
 }
+console.log(`together  ${(total / 1024).toFixed(0)} KB`);
