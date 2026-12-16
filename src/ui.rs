@@ -702,6 +702,9 @@ impl App {
                 self.fill_tolerance = t as u8;
                 ui.label("Grow");
                 ui.add(egui::Slider::new(&mut self.fill_expand, 0..=8).suffix(" px"));
+                ui.label("Close gaps");
+                ui.add(egui::Slider::new(&mut self.fill_gap, 0..=32).suffix(" px"))
+                    .on_hover_text("Openings in the lines up to this wide count as closed. 0 turns it off");
                 ui.checkbox(&mut self.fill_merged, "Sample all layers");
             }
             Tool::Wand => {

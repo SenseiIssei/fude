@@ -410,6 +410,8 @@ pub struct App {
     pen_ui: bool,
     pub fill_tolerance: u8,
     pub fill_expand: i32,
+    /// Openings in line art up to this many pixels wide count as closed (0: off).
+    pub fill_gap: u32,
     pub fill_merged: bool,
     pub pick_merged: bool,
     pub sel_mode: SelMode,
@@ -707,6 +709,7 @@ impl App {
             pen_ui: false,
             fill_tolerance: 24,
             fill_expand: 2,
+            fill_gap: 0,
             fill_merged: true,
             pick_merged: true,
             sel_mode: SelMode::Replace,
@@ -1854,7 +1857,7 @@ impl App {
             self.canvas.read_layer(&self.gpu, self.canvas.active)
         };
         let sel = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
-        let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_expand, sel);
+        let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_gap, self.fill_expand, sel);
         drop(pixels);
         if let Some((r, cov)) = res {
             let style = StrokeStyle::plain(self.color, 1.0, false);

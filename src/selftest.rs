@@ -11,6 +11,7 @@ use crate::gpu::Tex;
 
 #[cfg(feature = "demo")]
 mod demo;
+mod parity;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -877,6 +878,7 @@ impl App {
         }
 
         self.new_features(dir, &mut r, &mut check);
+        self.parity_features(dir, &mut r, &mut check);
 
         // Screenshots
         self.tool = Tool::Brush;

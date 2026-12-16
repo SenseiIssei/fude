@@ -45,7 +45,7 @@ They touch line art and painting in every session and cost no memory until used.
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
 | Bucket fill with tolerance, grow, sample all layers | yes | yes | yes | Done |
-| Fill that closes gaps in line art | no | yes (close gap) | no, the fill leaks through any gap | P1 |
+| Fill that closes gaps in line art | no | yes (close gap) | yes, "Close gaps" treats openings up to 32 px as closed | Done |
 | Lasso fill / enclose and fill | no | yes (enclose and fill) | no | P1 |
 | Rectangle, ellipse, lasso selection | yes | yes | yes, with add, subtract, intersect | Done |
 | Polygonal lasso | yes | yes | freehand lasso only | P2 |
