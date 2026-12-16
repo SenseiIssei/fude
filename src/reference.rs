@@ -98,7 +98,8 @@ impl App {
             .collapsible(true)
             .resizable(true)
             .default_pos(anchor)
-            .default_size(vec2(320.0, 320.0 / aspect))
+            // Width of the picture; the height adds the title bar so the picture fills it.
+            .default_size(vec2(340.0, 340.0 / aspect.max(0.5) + 44.0))
             .min_size(vec2(120.0, 80.0))
             .show(ctx, |ui| {
                 let size = ui.available_size().max(vec2(120.0, 80.0));

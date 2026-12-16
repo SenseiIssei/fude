@@ -1922,8 +1922,9 @@ ui.add_space(4.0);
             .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
             .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
             .collect();
-        let extra: [(&'static str, &'static str, Action); 44] = [
+        let extra: [(&'static str, &'static str, Action); 45] = [
             ("File", "Place image as layer", A::PlaceImage),
+            ("View", "Reference image", A::OpenReference),
             ("File", "Export JPEG", A::ExportJpeg),
             ("File", "Export Photoshop PSD", A::ExportPsd),
             ("File", "Quit", A::Quit),
