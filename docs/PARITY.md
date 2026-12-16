@@ -79,7 +79,7 @@ They touch line art and painting in every session and cost no memory until used.
 | Mirror the view | yes | yes | yes, F | Done |
 | Navigator | yes | yes (overview) | yes | Done |
 | Rulers, guides, grid | yes | yes | yes, with snapping | Done |
-| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | no | P1 |
+| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a floating reference window (View menu), click to pick colours | Done |
 | Second view of the same document | yes | yes | no | P2 |
 | Canvas only mode | yes | yes | yes, Tab hides the UI | Done |
 

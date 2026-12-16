@@ -6,8 +6,53 @@ use std::time::Instant;
 use crate::app::{Action, App, Tool};
 
 impl App {
-    pub(super) fn parity_features(&mut self, _dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+    pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.gap_fill(r, check);
+        self.reference_image(dir, r, check);
+    }
+
+    /// Opens a picture as reference, picks both halves' colours from its window, closes it.
+    fn reference_image(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let check_before = self.reference.is_none();
+        let textures = self.ctx.tex_manager().read().num_allocated();
+        let (w, h) = (2400u32, 1200u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            let left = (i as u32 % w) < w / 2;
+            p.copy_from_slice(if left { &[200, 40, 30, 255] } else { &[30, 60, 210, 255] });
+        }
+        let path = dir.join("reference.png");
+        let _ = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8);
+        drop(px);
+        let t0 = Instant::now();
+        self.open_reference(&path);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.test_frame();
+        self.test_frame();
+        let size = self.reference.as_ref().map(|r| (r.w, r.h));
+        check(
+            r,
+            check_before && size == Some((crate::reference::MAX_SIDE, crate::reference::MAX_SIDE / 2)),
+            &format!("a 2400 x 1200 reference opens scaled to {size:?} ({ms:.0} ms)"),
+        );
+        let rect = self.reference.as_ref().map_or(egui::Rect::NOTHING, |r| r.rect);
+        let tool = self.tool;
+        self.set_color([0.5, 0.5, 0.5]);
+        self.click(egui::pos2(rect.min.x + rect.width() * 0.25, rect.center().y));
+        let left = self.color;
+        self.click(egui::pos2(rect.min.x + rect.width() * 0.75, rect.center().y));
+        let right = self.color;
+        let near = |c: [f32; 3], t: [u8; 3]| c.iter().zip(t).all(|(a, b)| (a * 255.0 - b as f32).abs() < 3.0);
+        check(
+            r,
+            rect.width() > 100.0 && near(left, [200, 40, 30]) && near(right, [30, 60, 210]) && self.tool == tool,
+            &format!("clicks on the reference pick its colours (rect {:.0} x {:.0}, {left:?}, {right:?})", rect.width(), rect.height()),
+        );
+        let _ = self.shot(&dir.join("reference-window.png"));
+        self.reference = None;
+        self.test_frame();
+        let after = self.ctx.tex_manager().read().num_allocated();
+        check(r, after == textures, &format!("closing the reference frees its texture ({textures} textures before, {after} after)"));
     }
 
     /// A ring with an opening: an ordinary fill runs out, "Close gaps" keeps it inside.

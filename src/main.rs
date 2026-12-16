@@ -13,6 +13,7 @@ mod theme;
 mod tips;
 mod pen;
 mod raster;
+mod reference;
 mod selftest;
 mod settings;
 mod ui;

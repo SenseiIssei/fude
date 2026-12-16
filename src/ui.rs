@@ -337,6 +337,7 @@ impl App {
             }
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
+        self.reference_window(&ctx);
         self.popup_palette(&ctx);
         self.command_palette(&ctx);
         self.dialogs(&ctx);
@@ -563,6 +564,7 @@ impl App {
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
             self.item(ui, &tick(self.show_navigator, "Navigator"), "", Action::ToggleNavigator);
+            self.item(ui, "Reference image...", "", Action::OpenReference);
             ui.checkbox(&mut self.snap, "Snap to guides and grid");
             if !self.guides.is_empty() {
                 self.item(ui, "Clear guides", "", Action::ClearGuides);

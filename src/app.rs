@@ -352,6 +352,7 @@ pub enum Action {
     ToggleGuides,
     ToggleRulers,
     ToggleNavigator,
+    OpenReference,
     ClearGuides,
     /// Perspective guide: 0 off, 1 one vanishing point, 2 two, 3 three.
     Perspective(u8),
@@ -480,6 +481,8 @@ pub struct App {
     pub snap: bool,
     pub show_rulers: bool,
     pub show_navigator: bool,
+    /// Reference image window, None until one is opened.
+    pub reference: Option<crate::reference::Reference>,
     /// Perspective guide: how many vanishing points (0 off), where they are, and whether
     /// strokes snap to it.
     pub persp: u8,
@@ -760,6 +763,7 @@ impl App {
             snap: settings.usize("snap", 1) == 1,
             show_rulers: settings.usize("rulers", 0) == 1,
             show_navigator: settings.usize("navigator", 0) == 1,
+            reference: None,
             persp: 0,
             vps: [[0.0; 2]; 3],
             persp_snap: true,
@@ -2264,6 +2268,7 @@ impl App {
                 | Action::ToggleGuides
                 | Action::ToggleRulers
                 | Action::ToggleNavigator
+                | Action::OpenReference
                 | Action::Perspective(_)
                 | Action::CommandPalette
                 | Action::Theme(_)
@@ -2412,6 +2417,11 @@ impl App {
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
                 if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
                     self.export(io::ensure_ext(p, ext), ext);
+                }
+            }
+            Action::OpenReference => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                    self.open_reference(&p);
                 }
             }
             Action::PlaceImage => {
