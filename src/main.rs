@@ -16,6 +16,7 @@ mod raster;
 mod reference;
 mod selftest;
 mod settings;
+mod stabilizer;
 mod ui;
 
 use std::sync::Arc;

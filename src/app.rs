@@ -418,6 +418,8 @@ pub struct App {
     pub sel_mode: SelMode,
     pub sym_x: bool,
     pub sym_y: bool,
+    /// Pulled string stabiliser length in points on screen, 0 for off.
+    pub string_len: f32,
     pub ui_hidden: bool,
     pub dialog: Dialog,
     pub actions: Vec<Action>,
@@ -508,7 +510,7 @@ pub struct App {
     paper_loaded: Option<(u32, String)>,
     paper_on: bool,
 
-    engine: StrokeEngine,
+    pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
     drag: Drag,
@@ -761,6 +763,7 @@ impl App {
             show_guides: true,
             guides: Vec::new(),
             snap: settings.usize("snap", 1) == 1,
+            string_len: settings.f32("string_len", 0.0).clamp(0.0, crate::stabilizer::MAX_STRING),
             show_rulers: settings.usize("rulers", 0) == 1,
             show_navigator: settings.usize("navigator", 0) == 1,
             reference: None,
@@ -1266,6 +1269,7 @@ impl App {
         }
         let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] };
         self.stamps.clear();
+        self.engine.string = 0.0;
         self.engine.begin(s(pts[0]), &brush, &mut self.stamps);
         for &q in &pts[1..] {
             self.engine.add(s(q), &brush, &mut self.stamps);
@@ -1454,6 +1458,8 @@ impl App {
                 self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5).filter(|_| !smudge);
                 let s = self.sample(&p);
                 self.stamps.clear();
+                // A Shift line goes straight to the pen; the string applies from there on.
+                self.engine.string = 0.0;
                 match self.last_end.filter(|_| self.mods.shift_key()) {
                     Some(last) => {
                         let straight = Brush { smoothing: 0.0, ..b.clone() };
@@ -1462,6 +1468,7 @@ impl App {
                     }
                     None => self.engine.begin(s, &b, &mut self.stamps),
                 }
+                self.engine.string = self.string_doc_len();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
                 self.persp_dir = None;
@@ -3212,6 +3219,7 @@ impl App {
         s.set("grid_size", self.grid_size);
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);
+        s.set("string_len", self.string_len);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);

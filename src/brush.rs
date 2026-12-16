@@ -280,11 +280,17 @@ pub struct StrokeEngine {
     dir: f32,
     pub mirror_x: Option<f32>,
     pub mirror_y: Option<f32>,
+    /// Pulled string stabiliser: length of the string in document pixels, 0 for off.
+    /// The brush only moves when the pen is further away than that, and then is pulled
+    /// along behind it, so small wobbles never reach the paper.
+    pub string: f32,
+    /// The brush end of the string.
+    nozzle: Option<Sample>,
 }
 
 impl Default for StrokeEngine {
     fn default() -> Self {
-        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None }
+        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None }
     }
 }
 
@@ -306,6 +312,7 @@ impl StrokeEngine {
         self.prev = Some(s);
         self.smooth = Some(s);
         self.raw_last = Some(s);
+        self.nozzle = Some(s);
         self.to_next = 0.0;
         self.dir = 0.0;
         self.stamp(s, b, out);
@@ -316,8 +323,33 @@ impl StrokeEngine {
         1.0 - b.smoothing.clamp(0.0, 1.0).powf(0.7) * 0.93
     }
 
+    /// Where the brush is pulled along by the string: None while the pen is still within
+    /// the string's length of it.
+    fn pull(&mut self, s: Sample) -> Option<Sample> {
+        let Some(n) = self.nozzle.filter(|_| self.string > 0.0) else {
+            self.nozzle = Some(s);
+            return Some(s);
+        };
+        let (dx, dy) = (s.x - n.x, s.y - n.y);
+        let d = dx.hypot(dy);
+        if d <= self.string {
+            return None;
+        }
+        let t = (d - self.string) / d;
+        let moved = Sample { x: n.x + dx * t, y: n.y + dy * t, pressure: s.pressure, tilt: s.tilt };
+        self.nozzle = Some(moved);
+        Some(moved)
+    }
+
+    /// The brush and the pen end of the string while a stroke with a string is drawn.
+    pub fn string_ends(&self) -> Option<([f32; 2], [f32; 2])> {
+        let (n, p) = (self.nozzle?, self.raw_last?);
+        (self.string > 0.0 && self.prev.is_some()).then_some(([n.x, n.y], [p.x, p.y]))
+    }
+
     pub fn add(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
         self.raw_last = Some(s);
+        let Some(s) = self.pull(s) else { return };
         let k = Self::smooth_factor(b);
         let sm = match self.smooth {
             Some(p) => Sample {
@@ -335,7 +367,7 @@ impl StrokeEngine {
     /// Lets the stabilised point catch up with the pen so the line ends where the pen left.
     pub fn end(&mut self, b: &Brush, out: &mut Vec<StampInstance>) {
         if let Some(raw) = self.raw_last {
-            if b.smoothing > 0.0 {
+            if b.smoothing > 0.0 || self.string > 0.0 {
                 for _ in 0..60 {
                     let Some(p) = self.smooth else { break };
                     if (p.x - raw.x).abs() + (p.y - raw.y).abs() < 0.3 {
@@ -356,6 +388,7 @@ impl StrokeEngine {
         self.prev = None;
         self.smooth = None;
         self.raw_last = None;
+        self.nozzle = None;
     }
 
     fn step(&self, pressure: f32, b: &Brush) -> f32 {
@@ -464,5 +497,44 @@ mod tests {
         let back = Brush::from_line(&b.to_line()).unwrap();
         assert_eq!((back.tip, back.tip_file.as_str(), back.texture, back.name.as_str()), (TIP_IMAGE, "tip-1.png", 2, "Withtab"));
         assert!(Brush::from_line("broken").is_none());
+    }
+
+    #[test]
+    fn pulled_string_ignores_wobbles_shorter_than_the_string() {
+        let b = Brush { smoothing: 0.0, spacing: 0.1, ..presets()[3].clone() };
+        let at = |x: f32, y: f32| Sample { x, y, pressure: 1.0, tilt: [0.0, 0.0] };
+        let mut e = StrokeEngine { string: 20.0, ..Default::default() };
+        let mut out = Vec::new();
+        e.begin(at(0.0, 0.0), &b, &mut out);
+        let first = out.len();
+        // Shaking within the string's length paints nothing.
+        for k in 0..40 {
+            let a = k as f32 * 0.7;
+            e.add(at(15.0 * a.cos(), 15.0 * a.sin()), &b, &mut out);
+        }
+        assert_eq!(out.len(), first, "no dabs while the pen stays inside the string");
+        // Pulling right: the brush trails 20 px behind the pen.
+        for k in 1..=10 {
+            e.add(at(k as f32 * 10.0, 0.0), &b, &mut out);
+        }
+        let (n, p) = e.string_ends().expect("string in use");
+        assert!(((p[0] - n[0]).hypot(p[1] - n[1]) - 20.0).abs() < 0.01, "the string stays taut: {n:?} {p:?}");
+        assert!(out.iter().all(|d| d.pos[0] <= 80.5), "nothing painted past the brush end");
+        // Lifting the pen finishes the line to where the pen was.
+        e.end(&b, &mut out);
+        let last = out.last().unwrap().pos;
+        assert!(last[0] > 95.0, "the line ends at the pen ({last:?})");
+        assert!(e.string_ends().is_none());
+    }
+
+    #[test]
+    fn no_string_means_the_brush_follows_the_pen() {
+        let b = Brush { smoothing: 0.0, ..presets()[3].clone() };
+        let at = |x: f32| Sample { x, y: 0.0, pressure: 1.0, tilt: [0.0, 0.0] };
+        let mut e = StrokeEngine::default();
+        let mut out = Vec::new();
+        e.begin(at(0.0), &b, &mut out);
+        e.add(at(5.0), &b, &mut out);
+        assert!(out.len() > 1 && e.string_ends().is_none());
     }
 }

@@ -9,6 +9,72 @@ impl App {
     pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.gap_fill(r, check);
         self.reference_image(dir, r, check);
+        self.pulled_string(dir, r, check);
+    }
+
+    /// A zigzag stroke: without the string the brush hits every peak, with a string longer
+    /// than the zigzag the line comes out straight and still ends where the pen lifted.
+    fn pulled_string(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let n_layers = self.canvas.layers.len();
+        self.tool = Tool::Brush;
+        self.brush = self.brushes[1].clone();
+        self.brush.size = 6.0;
+        self.brush.size_pressure = 0.0;
+        self.brush.smoothing = 0.0;
+        self.set_color([0.1, 0.1, 0.12]);
+        let string0 = self.string_len;
+        let (x0, x1, amp) = (300.0f32, 1300.0f32, 25.0f32);
+        let zigzag = |app: &mut App, y: f32| {
+            app.pointer_down(app.pen([x0, y], 0.8));
+            let mut k = 1;
+            let mut x = x0 + 10.0;
+            while x < x1 {
+                let p = app.pen([x, y + if k % 2 == 1 { amp } else { -amp }], 0.8);
+                app.pointer_move(p);
+                if k % 20 == 0 {
+                    app.test_frame();
+                }
+                x += 10.0;
+                k += 1;
+            }
+            let last = app.pen([x1, y], 0.8);
+            app.pointer_move(last);
+            app.pointer_up(last);
+            app.test_frame();
+        };
+        // Peaks sit at odd steps: x = x0 + 10 k, y + amp.
+        let peak_x = (x0 + 10.0 * 51.0) as i32;
+        self.string_len = 0.0;
+        zigzag(self, 200.0);
+        let plain_peak = self.layer_px(peak_x, 200 + amp as i32)[3];
+        self.string_len = 60.0;
+        let len = self.string_doc_len();
+        zigzag(self, 400.0);
+        let peak = self.layer_px(peak_x, 400 + amp as i32)[3];
+        let row = (385..=415).filter(|&y| self.layer_px(peak_x, y)[3] > 128).count();
+        let end = self.layer_px(x1 as i32 - 3, 400)[3];
+        check(r, plain_peak > 128, &format!("without a string the zigzag reaches its peaks (alpha {plain_peak})"));
+        check(
+            r,
+            len > 2.0 * amp && peak == 0 && (1..=12).contains(&row) && end > 128,
+            &format!("a {len:.0} px string draws the zigzag as a straight line ({row} px thick at a peak, peak alpha {peak}, end alpha {end})"),
+        );
+        // The string shows on the canvas while drawing.
+        self.pointer_down(self.pen([x0, 600.0], 0.8));
+        for i in 1..=30 {
+            let p = self.pen([x0 + i as f32 * 12.0, 600.0], 0.8);
+            self.pointer_move(p);
+        }
+        let shown = self.engine.string_ends().is_some_and(|(n, p)| ((p[0] - n[0]).hypot(p[1] - n[1]) - len).abs() < 0.5);
+        let _ = self.shot(&dir.join("string.png"));
+        self.pointer_up(self.pen([x0 + 360.0, 600.0], 0.8));
+        check(r, shown && self.engine.string_ends().is_none(), "the string is taut while drawing and gone after");
+        self.string_len = string0;
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        check(r, self.canvas.layers.len() == n_layers - 1, "string test layer removed");
     }
 
     /// Opens a picture as reference, picks both halves' colours from its window, closes it.

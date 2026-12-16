@@ -338,6 +338,7 @@ impl App {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
         self.reference_window(&ctx);
+        self.string_overlay(&ctx);
         self.popup_palette(&ctx);
         self.command_palette(&ctx);
         self.dialogs(&ctx);
@@ -695,6 +696,9 @@ impl App {
                 pct_slider(ui, &mut b.hardness, "");
                 ui.label("Stabilizer");
                 pct_slider(ui, &mut b.smoothing, "");
+                ui.label("String");
+                ui.add(egui::Slider::new(&mut self.string_len, 0.0..=crate::stabilizer::MAX_STRING).max_decimals(0).suffix(" pt"))
+                    .on_hover_text("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
                 ui.toggle_value(&mut self.sym_x, "Mirror X").on_hover_text("Symmetry around the vertical centre line");
             }
             Tool::Fill => {

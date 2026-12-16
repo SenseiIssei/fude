@@ -9,8 +9,9 @@ what painters working with a pen tablet miss first when they switch.
 - **P3**: nice to have, or mostly for photo work.
 - **Done**: fude has it.
 
-Next up, in this order: fill that closes gaps, reference images, pulled string stabiliser.
-They touch line art and painting in every session and cost no memory until used.
+Built first: fill that closes gaps, reference images, pulled string stabiliser. They touch
+line art and painting in every session and cost no memory until used. Next in line: lasso
+fill, liquify, adjustment layers, ABR brush import.
 
 ## Painting
 
@@ -18,7 +19,7 @@ They touch line art and painting in every session and cost no memory until used.
 |---|---|---|---|---|
 | Pressure for size and flow, custom pressure curve | yes | yes | yes, size and flow pressure, bezier pressure curve | Done |
 | Tilt (angle follows the pen) | yes | yes | yes, angle mode "Tilt" | Done |
-| Stabiliser / smoothing | yes (smoothing, pulled string) | yes (basic, weighted, stabiliser with dead zone) | weighted smoothing only (one slider), the line catches up at the end | P1 |
+| Stabiliser / smoothing | yes (smoothing, pulled string) | yes (basic, weighted, stabiliser with dead zone) | weighted smoothing plus a pulled string (up to 80 pt, drawn while painting), the line finishes at the pen | Done |
 | Brush tips: round, image tips, tip from selection | yes | yes | 5 built in tips, picture tips, "define tip" from a selection | Done |
 | Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
 | Scatter, size and angle jitter | yes | yes | yes | Done |
