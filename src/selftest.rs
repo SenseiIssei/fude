@@ -15,14 +15,29 @@ mod demo;
 const W: u32 = 1600;
 const H: u32 = 1000;
 
+// Size of the offscreen frame. W x H, except while the screen size check runs.
+static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(((W as u64) << 32) | H as u64);
+
+fn frame_size() -> (u32, u32) {
+    let v = FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    ((v >> 32) as u32, v as u32)
+}
+
+fn set_frame_size(w: u32, h: u32) {
+    FRAME.store(((w as u64) << 32) | h as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl App {
     /// One full UI + canvas frame, rendered offscreen.
     fn test_frame(&mut self) -> Tex {
         self.tick();
         let mut events = self.process_pen();
         events.append(&mut self.test_events);
+        // Same as egui-winit: the screen in points shrinks with the interface size.
+        let z = self.ctx.zoom_factor();
+        let (fw, fh) = frame_size();
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W as f32, H as f32))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(fw as f32 / z, fh as f32 / z))),
             events,
             ..Default::default()
         };
@@ -61,15 +76,16 @@ impl App {
     }
 
     fn offscreen(&mut self, full: egui::FullOutput) -> Tex {
+        let (fw, fh) = frame_size();
         let t = Tex::new(
             &self.gpu.device,
             "offscreen",
-            W,
-            H,
+            fw,
+            fh,
             self.gpu.config.format,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        self.draw_frame(&t.view, [W, H], full);
+        self.draw_frame(&t.view, [fw, fh], full);
         t
     }
 
@@ -77,7 +93,8 @@ impl App {
         // Two frames so thumbnails and layout settle.
         self.test_frame();
         let t = self.test_frame();
-        let mut px = self.gpu.read_rgba(&t.texture, 0, 0, W, H);
+        let (fw, fh) = frame_size();
+        let mut px = self.gpu.read_rgba(&t.texture, 0, 0, fw, fh);
         if matches!(self.gpu.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
             for p in px.chunks_exact_mut(4) {
                 p.swap(0, 2);
@@ -86,7 +103,7 @@ impl App {
         for p in px.chunks_exact_mut(4) {
             p[3] = 255;
         }
-        image::save_buffer(path, &px, W, H, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
+        image::save_buffer(path, &px, fw, fh, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())
     }
 
     /// A primary click on the UI at `p` (points).
@@ -1279,6 +1296,8 @@ impl App {
         self.test_frame();
         let found = self.ui.cmd.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
         check(r, found, "the command palette finds a filter by name and Enter opens it");
+        settle(self);
+        let _ = self.shot(&dir.join("filter.png"));
         self.canvas.cancel_preview();
         self.dialog = crate::app::Dialog::None;
         self.test_frame();
@@ -1302,6 +1321,74 @@ impl App {
         d.store(&mut s);
         let back = crate::ui::Dock::load(&s);
         check(r, open_hist && back.folded[0] && back.groups == d.groups, "dock layout, open tabs and folds survive a restart");
+
+        // ---- Workspaces: a built-in one, a saved one, and focus mode.
+        let before = self.ui.dock.encode();
+        self.actions.push(Action::Workspace("Editing".into()));
+        settle(self);
+        let editing = self.ui.dock.groups[2] == vec![crate::ui::Pane::Layers];
+        let _ = self.shot(&dir.join("workspace-editing.png"));
+        let mut fake = crate::settings::Settings::default();
+        self.ui.dock.save_workspace(&mut fake, "Mine");
+        let mine = crate::ui::Dock::workspace(&fake, "Mine").map(|d| d.encode()) == Some(self.ui.dock.encode()) && crate::ui::Dock::saved_names(&fake) == ["Mine"];
+        crate::ui::Dock::delete_workspace(&mut fake, "Mine");
+        let gone = crate::ui::Dock::saved_names(&fake).is_empty();
+        self.actions.push(Action::Workspace("Painting".into()));
+        self.test_frame();
+        let painting = self.ui.dock.encode() == crate::ui::Dock::default().encode();
+        check(r, editing && mine && gone && painting, "workspaces: Editing and Painting load, a saved one comes back and can be deleted");
+        self.ui.dock = crate::ui::Dock::decode(&before).unwrap_or_default();
+        self.actions.push(Action::FocusMode);
+        settle(self);
+        let focused = self.focus_mode && self.ui_hidden;
+        let _ = self.shot(&dir.join("focus.png"));
+        self.actions.push(Action::FocusMode);
+        self.test_frame();
+        check(r, focused && !self.focus_mode && !self.ui_hidden, "focus mode shows only the picture and comes back");
+
+        // ---- Interface size: 150 % whatever Windows says, then back.
+        let old = self.ui_scale;
+        self.ui_scale = 1.5;
+        settle(self);
+        let ppp = self.ctx.pixels_per_point();
+        let _ = self.shot(&dir.join("scale-150.png"));
+        self.ui_scale = old;
+        settle(self);
+        check(r, (ppp - 1.5).abs() < 0.01, &format!("interface size 150 % gives {:.0} %", ppp * 100.0));
+
+        // ---- Common screens: everything has to fit, the picture keeps a usable area.
+        for (sw, sh, k) in [(1920u32, 1080u32, 1.0f32), (1920, 1080, 1.25), (2560, 1440, 1.25), (2560, 1440, 1.5), (2560, 1440, 2.0)] {
+            set_frame_size(sw, sh);
+            self.ui_scale = k;
+            settle(self);
+            let pct = (k * 100.0).round() as u32;
+            let _ = self.shot(&dir.join(format!("screen-{sh}p-{pct}.png")));
+            let screen = self.ctx.content_rect();
+            let canvas = self.canvas_rect.get();
+            let ok = (screen.width() - sw as f32 / k).abs() < 1.0 && canvas.width() > 400.0 && canvas.height() > 300.0;
+            check(r, ok, &format!("{sw} x {sh} at {pct} %: {:.0} x {:.0} points for the picture", canvas.width(), canvas.height()));
+        }
+        set_frame_size(W, H);
+        self.ui_scale = old;
+        settle(self);
+
+        // ---- Tooltips name the command and its keys, like Visual Studio.
+        self.test_events.push(egui::Event::PointerMoved(egui::pos2(22.0, 86.0)));
+        for _ in 0..45 {
+            self.test_frame();
+        }
+        let tip = self.ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip));
+        let _ = self.shot(&dir.join("tooltip.png"));
+        self.test_events.push(egui::Event::PointerGone);
+        self.test_frame();
+        check(r, tip, "resting on a tool shows its tooltip with the key");
+
+        // ---- Dialogs in the house style.
+        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0 };
+        settle(self);
+        let _ = self.shot(&dir.join("new-canvas.png"));
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
 
         // ---- Guides, grid and snapping; perspective strokes.
         self.fit_view();

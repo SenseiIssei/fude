@@ -139,3 +139,38 @@ Messung (gleiches Bild 1800 x 1100, Fenster 1600 x 950, Release-Build):
 
 Kein Neuzeichnen ohne Eingabe, keine neue Bibliothek. Der Selbsttest prüft zusätzlich
 die Befehlspalette, das helle Theme und das Speichern der Dock-Anordnung.
+
+### Zweite Runde: übrige Flächen, Arbeitsbereiche, Skalierung
+
+- Alle Dialoge haben jetzt denselben Aufbau: Titelzeile mit 1 px Linie darunter,
+  Felder im Raster, unten rechts die Knöpfe in Windows-Reihenfolge, der Hauptknopf in
+  Akzentblau. Enter löst ihn aus, Esc bricht ab. Das gilt für Neues Bild, Bild- und
+  Leinwandgröße, Auswahl ändern, Tonwerte, Kurven, alle Filter, Einstellungen,
+  Text, Ungespeicherte Änderungen, Wiederherstellen und Über. Exportieren nutzt
+  weiter den Dateidialog von Windows.
+- Startbildschirm mit Kacheln wie im Startfenster von Visual Studio: Symbol, Titel,
+  eine Zeile Beschreibung.
+- Tooltips zeigen den Befehl und daneben gedämpft das Tastenkürzel.
+- Pop-up-Palette und Zoom-Anzeige nehmen die Farben des Themes.
+- Arbeitsbereiche unter Ansicht > Workspace: „Painting“ (Farbe und Pinsel vorne) und
+  „Editing“ (Navigator, Verlauf und eine hohe Ebenenliste) sind dabei, eigene lassen
+  sich unter einem Namen speichern und wieder löschen. Alle stehen auch in der
+  Befehlspalette.
+- Fokus-Modus mit F11: nur das Bild, randloses Vollbild. F11 oder Esc holt alles zurück.
+- Oberflächengröße 100 bis 200 % in den Einstellungen, vorgegeben ist „wie Windows“.
+  Eine feste Größe bleibt auch auf einem Bildschirm mit anderer Windows-Skalierung
+  gleich. Alte Einstellungen werden übernommen. Zum Testen gibt es `--ui-scale 150`.
+
+Der Selbsttest rendert dazu 1920 x 1080 bei 100 und 125 % sowie 2560 x 1440 bei
+125, 150 und 200 % und prüft, dass alles passt und das Bild genug Platz behält.
+Bilder in `docs/design/r2-*.png`, zusammen 200 KB.
+
+Messung (Release-Build, Fenster 1600 x 950, eigene Einstellungsordner):
+
+| | vorher (046a3d6) | nachher |
+|---|---|---|
+| Private Bytes Startbildschirm | 164,1 MB | 164,0 MB |
+| Private Bytes mit Bild 1800 x 1100 | 226,9 MB | 226,9 MB |
+| CPU in 20 bis 30 s Ruhe | 31 bis 94 ms | 0 bis 78 ms |
+| Programmgröße | 10,89 MB | 10,94 MB |
+| Selbsttest | 123 von 123 | 132 von 132 |

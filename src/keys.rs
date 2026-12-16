@@ -69,6 +69,7 @@ pub fn commands() -> Vec<Cmd> {
         c("toggle_ui", "View", "Hide all panels", "Tab", Act(A::ToggleUi)),
         c("palette", "View", "Command palette", "Ctrl+Shift+P", Act(A::CommandPalette)),
         c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", Act(A::ToggleDock)),
+        c("focus", "View", "Focus mode", "F11", Act(A::FocusMode)),
         c("grid", "View", "Show grid", "Ctrl+'", Act(A::ToggleGrid)),
         c("guides", "View", "Show guides", "Ctrl+;", Act(A::ToggleGuides)),
         c("rulers", "View", "Show rulers", "Ctrl+R", Act(A::ToggleRulers)),

@@ -11,7 +11,7 @@ use crate::app::{hsv_to_rgb, rgb_to_hsv, wrap_pi, Action, After, App, BarrelActi
 use crate::brush::{AngleMode, PressureCurve};
 use crate::canvas::BLEND_NAMES;
 use crate::raster::SelMode;
-use crate::theme::{self, th, Icon};
+use crate::theme::{self, th, Btn, Icon, Tip};
 
 
 const REPO_URL: &str = "https://github.com/SenseiIssei/fude";
@@ -156,6 +156,91 @@ impl Dock {
         s.set("dock_width", self.width.round());
     }
 
+    /// One line: `colour,navigator;brushes,brush,pen;layers,history|0,0,0|000|0`.
+    pub fn encode(&self) -> String {
+        let groups: Vec<String> = self.groups.iter().map(|g| g.iter().map(|p| p.key()).collect::<Vec<_>>().join(",")).collect();
+        let open: Vec<String> = self.open.iter().map(|v| v.to_string()).collect();
+        let folded: String = self.folded.iter().map(|f| if *f { '1' } else { '0' }).collect();
+        format!("{}|{}|{}|{}", groups.join(";"), open.join(","), folded, self.hidden as u8)
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.split('|');
+        let g: Vec<&str> = parts.next()?.split(';').collect();
+        if g.len() != 3 {
+            return None;
+        }
+        let mut d = Self { groups: Default::default(), ..Self::default() };
+        for (k, part) in g.iter().enumerate() {
+            for key in part.split(',') {
+                if let Some(p) = Pane::ALL.iter().find(|p| p.key() == key.trim()) {
+                    if !d.groups.iter().any(|v| v.contains(p)) {
+                        d.groups[k].push(*p);
+                    }
+                }
+            }
+        }
+        for p in Pane::ALL {
+            if !d.groups.iter().any(|v| v.contains(&p)) {
+                d.groups[2].push(p);
+            }
+        }
+        let open: Vec<usize> = parts.next().unwrap_or("").split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let folded = parts.next().unwrap_or("").as_bytes().to_vec();
+        for k in 0..3 {
+            d.open[k] = open.get(k).copied().unwrap_or(0).min(d.groups[k].len().saturating_sub(1));
+            d.folded[k] = folded.get(k) == Some(&b'1');
+        }
+        d.hidden = parts.next() == Some("1");
+        Some(d)
+    }
+
+    /// Workspaces that come with fude.
+    pub const BUILTIN: [&'static str; 2] = ["Painting", "Editing"];
+
+    pub fn is_builtin(name: &str) -> bool {
+        Self::BUILTIN.contains(&name)
+    }
+
+    /// Painting: colour and brushes up front. Editing: navigator, history and a tall layer list.
+    fn builtin(name: &str) -> Option<Self> {
+        match name {
+            "Painting" => Some(Self::default()),
+            "Editing" => Self::decode("navigator,colour;history,brushes,brush,pen;layers|0,0,0|000|0"),
+            _ => None,
+        }
+    }
+
+    /// Names of the saved workspaces, in the order they were made.
+    pub fn saved_names(s: &crate::settings::Settings) -> Vec<String> {
+        s.text("workspaces").split('|').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
+    }
+
+    pub fn workspace(s: &crate::settings::Settings, name: &str) -> Option<Self> {
+        Self::builtin(name).or_else(|| Self::decode(s.text(&format!("workspace.{name}"))))
+    }
+
+    /// Keeps this layout under `name` (a built-in name gets its own saved copy).
+    pub fn save_workspace(&self, s: &mut crate::settings::Settings, name: &str) {
+        let name = name.replace(['|', '='], " ").trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        s.set(&format!("workspace.{name}"), self.encode());
+        let mut names = Self::saved_names(s);
+        if !names.contains(&name) && !Self::is_builtin(&name) {
+            names.push(name.clone());
+        }
+        s.set("workspaces", names.join("|"));
+        s.set("workspace", name);
+    }
+
+    pub fn delete_workspace(s: &mut crate::settings::Settings, name: &str) {
+        let names: Vec<String> = Self::saved_names(s).into_iter().filter(|n| n != name).collect();
+        s.set("workspaces", names.join("|"));
+        s.remove(&format!("workspace.{name}"));
+    }
+
     fn group_of(&self, p: Pane) -> Option<usize> {
         self.groups.iter().position(|g| g.contains(&p))
     }
@@ -200,6 +285,8 @@ pub struct UiState {
     /// Private bytes of the process and when they were read (read at most every 2 s,
     /// and only while frames are drawn anyway).
     pub mem: Option<(std::time::Instant, u64)>,
+    /// Interface size while its slider is being dragged (applied when let go).
+    pub scale_edit: Option<f32>,
     pub rename: Option<(u64, String)>,
     pub props_before: Option<(u64, crate::canvas::LayerProps)>,
     pub layer_drag: Option<usize>,
@@ -216,6 +303,19 @@ pub struct UiState {
     pub text_sig: String,
     /// The Japanese font is in the UI fonts (only while the text dialog needs it).
     pub cjk_font: bool,
+}
+
+static SCALE_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `--ui-scale 150` from the command line: interface size for this run only (tests on
+/// other screen sizes without touching the settings).
+pub fn set_scale_override(v: f32) {
+    SCALE_OVERRIDE.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn scale_override() -> Option<f32> {
+    let v = f32::from_bits(SCALE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
+    (v > 0.0).then_some(v)
 }
 
 impl UiState {
@@ -288,6 +388,50 @@ fn private_bytes() -> u64 {
     0
 }
 
+/// A modal dialog in the house style: title row, then `body` with even margins.
+fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    let mut body = Some(body);
+    egui::Modal::new(egui::Id::unique(id)).frame(theme::dialog_frame()).show(ctx, |ui| {
+        ui.set_width(width);
+        theme::dialog_header(ui, title, false);
+        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 14 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(theme::PAD, 6.0);
+            if let Some(f) = body.take() {
+                out = Some(f(ui));
+            }
+        });
+    });
+    out.expect("a modal draws its body every frame")
+}
+
+/// A dialog that leaves the picture usable behind it (filters, preferences). Returns
+/// whether its close button was clicked, and what `body` returned.
+#[allow(clippy::too_many_arguments)]
+fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
+    let mut out = None;
+    let mut closed = false;
+    let mut body = Some(body);
+    egui::Window::new(title)
+        .id(egui::Id::unique(id))
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .frame(theme::dialog_frame())
+        .anchor(anchor, offset)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            closed = theme::dialog_header(ui, title, closable);
+            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 14 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(theme::PAD, 6.0);
+                if let Some(f) = body.take() {
+                    out = Some(f(ui));
+                }
+            });
+        });
+    (closed, out)
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(egui::RichText::new(title).size(theme::SMALL).color(th().text_dim).strong());
@@ -304,6 +448,11 @@ impl App {
         let ctx = ui.ctx().clone();
         let t = th();
         self.ui.nav_shown = false;
+        // A fixed interface size stays the same on a screen with another Windows scale.
+        let z = if self.ui_scale > 0.0 { self.ui_scale / ctx.native_pixels_per_point().unwrap_or(1.0) } else { 1.0 };
+        if (ctx.zoom_factor() - z).abs() > 0.001 {
+            ctx.set_zoom_factor(z);
+        }
         let bar = |fill: Color32, x: i8, y: i8| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y));
         if self.home {
             self.canvas_rect.set(Rect::NOTHING);
@@ -576,6 +725,25 @@ impl App {
             });
             ui.separator();
             self.item(ui, "Command palette...", "", Action::CommandPalette);
+            ui.menu_button("Workspace", |ui| {
+                let cur = self.settings.text("workspace").to_string();
+                let saved = crate::ui::Dock::saved_names(&self.settings);
+                for n in crate::ui::Dock::BUILTIN.iter().map(|s| s.to_string()).chain(saved.iter().cloned()) {
+                    let label = tick(cur == n, &n);
+                    self.item(ui, &label, "", Action::Workspace(n));
+                }
+                ui.separator();
+                self.item(ui, "Save workspace as...", "", Action::SaveWorkspaceDialog);
+                if !saved.is_empty() {
+                    ui.menu_button("Delete workspace", |ui| {
+                        for n in &saved {
+                            self.item(ui, n, "", Action::DeleteWorkspace(n.clone()));
+                        }
+                    });
+                }
+                ui.separator();
+                self.item(ui, &tick(self.focus_mode, "Focus mode"), "F11", Action::FocusMode);
+            });
             ui.menu_button("Tool windows", |ui| {
                 for pane in Pane::ALL {
                     if ui.button(pane.name()).clicked() {
@@ -616,9 +784,9 @@ impl App {
             ui.label(egui::RichText::new("Transform").strong());
             ui.add_space(6.0);
             let mut mode = x.mode;
-            ui.selectable_value(&mut mode, XMode::Free, "Free").on_hover_text("Move, scale and rotate");
-            ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").on_hover_text("Drag the four corners");
-            ui.selectable_value(&mut mode, XMode::Warp, "Warp").on_hover_text("Bend the pixels with 16 points");
+            ui.selectable_value(&mut mode, XMode::Free, "Free").tip("Move, scale and rotate");
+            ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").tip("Drag the four corners");
+            ui.selectable_value(&mut mode, XMode::Warp, "Warp").tip("Bend the pixels with 16 points");
             let switched = mode != x.mode;
             if switched {
                 x.set_mode(mode);
@@ -629,10 +797,10 @@ impl App {
                     self.canvas.update_transform();
                 }
                 ui.add_space(8.0);
-                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Enter").clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).tip("Enter").clicked() {
                     self.actions.push(Action::TransformApply);
                 }
-                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                if ui.button("Cancel").tip("Esc").clicked() {
                     self.actions.push(Action::TransformCancel);
                 }
                 ui.label(egui::RichText::new("Drag the points, drag anywhere else to move").color(th().text_dim));
@@ -668,10 +836,10 @@ impl App {
                 self.canvas.update_transform();
             }
             ui.add_space(8.0);
-            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Enter").clicked() {
+            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).tip("Enter").clicked() {
                 self.actions.push(Action::TransformApply);
             }
-            if ui.button("Cancel").on_hover_text("Esc").clicked() {
+            if ui.button("Cancel").tip("Esc").clicked() {
                 self.actions.push(Action::TransformCancel);
             }
             ui.label(egui::RichText::new("Shift: free corners, 15° steps").color(th().text_dim));
@@ -693,7 +861,7 @@ impl App {
                 pct_slider(ui, &mut b.hardness, "");
                 ui.label("Stabilizer");
                 pct_slider(ui, &mut b.smoothing, "");
-                ui.toggle_value(&mut self.sym_x, "Mirror X").on_hover_text("Symmetry around the vertical centre line");
+                ui.toggle_value(&mut self.sym_x, "Mirror X").tip("Symmetry around the vertical centre line");
             }
             Tool::Fill => {
                 let mut t = self.fill_tolerance as f32;
@@ -812,7 +980,7 @@ impl App {
                 if resp.clicked() {
                     self.tool = *tool;
                 }
-                resp.on_hover_text(format!("{name}   {keys}"));
+                resp.tip(format!("{name}   {keys}"));
             }
             ui.add_space(10.0);
             // Foreground / background colours.
@@ -831,7 +999,7 @@ impl App {
                 let c = self.color;
                 self.set_color(c);
             }
-            resp.on_hover_text("Swap colours   X\nReset   D");
+            resp.tip("Swap colours   X\nReset   D");
         });
     }
 
@@ -1128,7 +1296,7 @@ impl App {
             });
             match self.palette_sel {
                 Some(i) => {
-                    if ui.small_button("+").on_hover_text("Add the current colour").clicked() {
+                    if ui.small_button("+").tip("Add the current colour").clicked() {
                         let c = self.color;
                         let cols = &mut self.palettes[i].colors;
                         if !cols.iter().any(|x| (0..3).all(|k| (x[k] - c[k]).abs() < 0.002)) {
@@ -1136,19 +1304,19 @@ impl App {
                             save = true;
                         }
                     }
-                    if ui.small_button("Delete").on_hover_text("Delete this palette").clicked() {
+                    if ui.small_button("Delete").tip("Delete this palette").clicked() {
                         self.palettes.remove(i);
                         self.palette_sel = None;
                         save = true;
                     }
                 }
                 None => {
-                    if ui.small_button("Save").on_hover_text("Keep the recent colours as a palette").clicked() {
+                    if ui.small_button("Save").tip("Keep the recent colours as a palette").clicked() {
                         self.actions.push(Action::SavePalette);
                     }
                 }
             }
-            if ui.small_button("Import").on_hover_text("Load a .gpl palette (GIMP, Krita, Inkscape)").clicked() {
+            if ui.small_button("Import").tip("Load a .gpl palette (GIMP, Krita, Inkscape)").clicked() {
                 self.actions.push(Action::ImportPalette);
             }
         });
@@ -1189,7 +1357,7 @@ impl App {
             }
             let tip = if self.palette_sel.is_some() { "
 Right click removes it" } else { "" };
-            if resp.on_hover_text(format!("#{:02X}{:02X}{:02X}{tip}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)).clicked() {
+            if resp.tip(format!("#{:02X}{:02X}{:02X}{tip}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)).clicked() {
                 pick = Some(*c);
             }
         }
@@ -1374,15 +1542,15 @@ Right click removes it" } else { "" };
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            if ui.button("Define tip").on_hover_text("The selected part of the picture becomes the tip (dark paints)").clicked() {
+            if ui.button("Define tip").tip("The selected part of the picture becomes the tip (dark paints)").clicked() {
                 self.actions.push(Action::DefineTip);
             }
-            if ui.button("Define texture").on_hover_text("The selected part of the picture becomes the paper texture").clicked() {
+            if ui.button("Define texture").tip("The selected part of the picture becomes the paper texture").clicked() {
                 self.actions.push(Action::DefineTexture);
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Reset brush").on_hover_text("Back to the stored preset").clicked() {
+            if ui.button("Reset brush").tip("Back to the stored preset").clicked() {
                 if eraser {
                     if let Some(b) = self.erasers.get(self.eraser_idx) {
                         self.eraser = b.clone();
@@ -1391,7 +1559,7 @@ Right click removes it" } else { "" };
                     self.brush = b.clone();
                 }
             }
-            if ui.button("Store as preset").on_hover_text("Replace the selected preset with these settings (kept after closing)").clicked() {
+            if ui.button("Store as preset").tip("Replace the selected preset with these settings (kept after closing)").clicked() {
                 if eraser {
                     self.erasers[self.eraser_idx] = self.eraser.clone();
                 } else {
@@ -1399,7 +1567,7 @@ Right click removes it" } else { "" };
                 }
                 self.store_presets();
             }
-            if ui.button("New preset").on_hover_text("Keep these settings as a new preset").clicked() {
+            if ui.button("New preset").tip("Keep these settings as a new preset").clicked() {
                 if eraser {
                     let mut b = self.eraser.clone();
                     b.name = format!("{} copy", b.name);
@@ -1428,7 +1596,7 @@ Right click removes it" } else { "" };
                 }
                 self.store_presets();
             }
-            if ui.button("Factory presets").on_hover_text("Bring back the built-in presets").clicked() {
+            if ui.button("Factory presets").tip("Bring back the built-in presets").clicked() {
                 self.brushes = crate::brush::presets();
                 self.erasers = crate::brush::eraser_presets();
                 self.brush_idx = 0;
@@ -1450,7 +1618,7 @@ Right click removes it" } else { "" };
         let mut on = self.wintab;
         if ui
             .checkbox(&mut on, "Read the pen through Wintab (full pressure range)")
-            .on_hover_text("Most tablet drivers (Wacom, Huion, XP-Pen, GAOMON and others) report their full pressure range, often 8192 levels, through Wintab. Windows Ink is used when this is off or Wintab is missing.")
+            .tip("Most tablet drivers (Wacom, Huion, XP-Pen, GAOMON and others) report their full pressure range, often 8192 levels, through Wintab. Windows Ink is used when this is off or Wintab is missing.")
             .changed()
         {
             let open = crate::pen::set_wintab(on);
@@ -1511,7 +1679,7 @@ Right click removes it" } else { "" };
         let mut lefty = self.lefty;
         if ui
             .checkbox(&mut lefty, "Tablet turned 180° (left-handed)")
-            .on_hover_text("Express keys on the right. Leave this off if the tablet driver already rotates the work area by 180°, otherwise it flips twice.")
+            .tip("Express keys on the right. Leave this off if the tablet driver already rotates the work area by 180°, otherwise it flips twice.")
             .changed()
         {
             self.set_lefty(lefty);
@@ -1554,9 +1722,9 @@ ui.add_space(4.0);
             });
             let group = l.group;
             ui.horizontal(|ui| {
-                ui.add_enabled(!group, egui::Checkbox::new(&mut lock, "Lock alpha")).on_hover_text("Paint only where the layer already has pixels");
+                ui.add_enabled(!group, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
                 ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
-                    .on_hover_text("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
+                    .tip("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
             });
             let changed = blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5;
             // One history step per opacity drag, written once the pointer is released.
@@ -1724,7 +1892,7 @@ ui.add_space(4.0);
                             p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
                             p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
                         }
-                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).on_hover_text("Layer mask: click to paint on it, Shift+click switches it off and on");
+                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on");
                         if r.clicked() {
                             self.canvas.active = i;
                             if ui.input(|i| i.modifiers.shift) {
@@ -1853,7 +2021,7 @@ ui.add_space(4.0);
                     self.actions.push(Action::ToggleDock);
                 }
                 sep(ui);
-                if ui.add(egui::Button::new(dim("Fit".into())).frame_when_inactive(false)).on_hover_text("Fit to window   Ctrl+0").clicked() {
+                if ui.add(egui::Button::new(dim("Fit".into())).frame_when_inactive(false)).tip("Fit to window   Ctrl+0").clicked() {
                     self.actions.push(Action::Fit);
                 }
                 if theme::icon_button(ui, Icon::Add, 20.0, false, "Zoom in   Ctrl++").clicked() {
@@ -1862,7 +2030,7 @@ ui.add_space(4.0);
                 let mut pct = self.view.zoom * 100.0;
                 let r = ui
                     .add(egui::DragValue::new(&mut pct).range(MIN_ZOOM * 100.0..=MAX_ZOOM * 100.0).speed(1.0).max_decimals(0).suffix("%"))
-                    .on_hover_text("Zoom   (wheel, Ctrl+Space drag, Ctrl+0 fit, Ctrl+1 100%)");
+                    .tip("Zoom   (wheel, Ctrl+Space drag, Ctrl+0 fit, Ctrl+1 100%)");
                 if r.changed() {
                     self.goal = None;
                     self.set_zoom(pct / 100.0);
@@ -1872,7 +2040,7 @@ ui.add_space(4.0);
                 }
                 sep(ui);
                 let mut flip = self.view.flip;
-                if ui.toggle_value(&mut flip, dim("Mirror".into())).on_hover_text("Mirror the view to check proportions   F").changed() {
+                if ui.toggle_value(&mut flip, dim("Mirror".into())).tip("Mirror the view to check proportions   F").changed() {
                     self.actions.push(Action::FlipView);
                 }
                 let mut deg = wrap_pi(self.view.rot).to_degrees();
@@ -1881,7 +2049,7 @@ ui.add_space(4.0);
                 }
                 let r = ui
                     .add(egui::DragValue::new(&mut deg).range(-180.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))
-                    .on_hover_text("Rotation   (Shift+Space or R + drag, Ctrl+[ / Ctrl+], Shift+R reset)");
+                    .tip("Rotation   (Shift+Space or R + drag, Ctrl+[ / Ctrl+], Shift+R reset)");
                 if r.changed() {
                     self.goal = None;
                     self.set_rotation(deg.to_radians());
@@ -1891,9 +2059,9 @@ ui.add_space(4.0);
                 }
                 sep(ui);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
-                ui.label(dim(format!("{mb:.0} MB"))).on_hover_text(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
+                ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim("sRGB  8 bit".into())).on_hover_text("Colour space and depth of the layers");
+                ui.label(dim("sRGB  8 bit".into())).tip("Colour space and depth of the layers");
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
@@ -1913,7 +2081,7 @@ ui.add_space(4.0);
             .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
             .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
             .collect();
-        let extra: [(&'static str, &'static str, Action); 44] = [
+        let extra: [(&'static str, &'static str, Action); 47] = [
             ("File", "Place image as layer", A::PlaceImage),
             ("File", "Export JPEG", A::ExportJpeg),
             ("File", "Export Photoshop PSD", A::ExportPsd),
@@ -1956,6 +2124,9 @@ ui.add_space(4.0);
             ("View", "Perspective guide, three point", A::Perspective(3)),
             ("View", "Dark theme", A::Theme(false)),
             ("View", "Light theme", A::Theme(true)),
+            ("View", "Workspace: Painting", A::Workspace("Painting".into())),
+            ("View", "Workspace: Editing", A::Workspace("Editing".into())),
+            ("View", "Save workspace as", A::SaveWorkspaceDialog),
             ("Help", "Shortcuts and tablet setup", A::Shortcuts),
             ("Help", "About Fude", A::About),
         ];
@@ -1963,6 +2134,9 @@ ui.add_space(4.0);
             if !v.iter().any(|e| matches!(&e.3, Target::Act(x) if *x == a)) {
                 v.push((g, l.to_string(), String::new(), Target::Act(a)));
             }
+        }
+        for n in crate::ui::Dock::saved_names(&self.settings) {
+            v.push(("View", format!("Workspace: {n}"), String::new(), Target::Act(A::Workspace(n))));
         }
         v
     }
@@ -2388,12 +2562,12 @@ ui.add_space(4.0);
         }
         let alpha = if age < HOLD { 1.0 } else { 1.0 - (age - HOLD) / FADE };
         let painter = ui.painter_at(area);
-        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(15.0), Color32::WHITE.gamma_multiply(alpha));
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), th().text.gamma_multiply(alpha));
         let size = galley.size() + vec2(28.0, 14.0);
         let r = Rect::from_center_size(pos2(area.center().x, area.top() + 18.0 + size.y * 0.5), size);
-        painter.rect_filled(r, CornerRadius::same(255), Color32::from_rgba_unmultiplied(18, 19, 22, (215.0 * alpha) as u8));
+        painter.rect_filled(r, CornerRadius::same(theme::RADIUS + 1), th().raised.gamma_multiply(alpha * 0.95));
         painter.rect_stroke(r, CornerRadius::same(255), Stroke::new(1.0, th().line.gamma_multiply(alpha)), StrokeKind::Inside);
-        painter.galley(r.center() - galley.size() * 0.5, galley, Color32::WHITE);
+        painter.galley(r.center() - galley.size() * 0.5, galley, th().text);
         let next = if age < HOLD { HOLD - age } else { 1.0 / 60.0 };
         ui.ctx().request_repaint_after(Duration::from_secs_f32(next));
     }
@@ -2465,10 +2639,11 @@ ui.add_space(4.0);
                 }
                 if let Some(name) = hovered_name {
                     let t = pos2(rect.center().x, rect.bottom() + 10.0);
-                    let g = p.layout_no_wrap(name, FontId::proportional(12.5), Color32::WHITE);
+                    let g = p.layout_no_wrap(name, FontId::proportional(theme::SMALL), th().text);
                     let r = Rect::from_center_size(t + vec2(0.0, g.size().y * 0.5), g.size() + vec2(16.0, 8.0));
-                    p.rect_filled(r, CornerRadius::same(255), Color32::from_rgba_unmultiplied(18, 19, 22, 230));
-                    p.galley(r.center() - g.size() * 0.5, g, Color32::WHITE);
+                    p.rect_filled(r, CornerRadius::same(theme::RADIUS), th().raised);
+                    p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, th().line), StrokeKind::Inside);
+                    p.galley(r.center() - g.size() * 0.5, g, th().text);
                 }
                 // A click on the plate itself, outside every control, closes the palette.
                 let d = bg.interact_pointer_pos().map(|q| (q - rect.center()).length()).unwrap_or(0.0);
@@ -2523,26 +2698,31 @@ ui.add_space(4.0);
                 });
             });
             ui.add_space(26.0);
-            let big = |ui: &mut Ui, text: &str, hint: &str, primary: bool| {
+            // Tiles like the start window of Visual Studio: icon, title, one line about it.
+            let big = |ui: &mut Ui, ic: Icon, title: &str, desc: &str, keys: &str| {
                 let t = th();
-                let b = egui::Button::new(egui::RichText::new(text).size(14.0).color(if primary { t.on_accent } else { t.text }))
-                    .fill(if primary { t.accent } else { t.raised })
-                    .corner_radius(CornerRadius::same(theme::RADIUS))
-                    .min_size(vec2(col_w, 36.0));
-                ui.add(b).on_hover_text(hint).clicked()
+                let (r, resp) = ui.allocate_exact_size(vec2(col_w, 60.0), Sense::click());
+                let p = ui.painter();
+                let hov = resp.hovered();
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS), if hov { t.hover } else { t.raised });
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if hov { t.accent } else { t.line }), StrokeKind::Inside);
+                theme::icon(p, Rect::from_center_size(pos2(r.min.x + 30.0, r.center().y), vec2(22.0, 22.0)), ic, if hov { t.accent } else { t.text });
+                p.text(pos2(r.min.x + 58.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text);
+                p.text(pos2(r.min.x + 58.0, r.center().y + 10.0), Align2::LEFT_CENTER, desc, FontId::proportional(theme::SMALL), t.text_dim);
+                resp.on_hover_cursor(CursorIcon::PointingHand).tip(keys).clicked()
             };
-            if big(ui, "New canvas", "Ctrl+N", true) {
+            if big(ui, Icon::Add, "New canvas", "Start from an empty picture", "New canvas   Ctrl+N") {
                 self.actions.push(Action::New);
             }
             ui.add_space(4.0);
-            if big(ui, "Open...", "Ctrl+O   (or drop a file here)", false) {
+            if big(ui, Icon::Folder, "Open", "Pick a file, or drop one onto the window", "Open   Ctrl+O") {
                 self.actions.push(Action::Open);
             }
             if let Some(last) = self.recent_files.first().cloned() {
                 if last.exists() {
                     ui.add_space(4.0);
                     let name = crate::io::file_stem(&last);
-                    if big(ui, &format!("Continue \"{name}\""), &last.display().to_string(), false) {
+                    if big(ui, Icon::Tool(Tool::Brush), &format!("Continue \"{name}\""), "Pick up where you left off", &last.display().to_string()) {
                         open = Some(last);
                     }
                 }
@@ -2635,8 +2815,8 @@ ui.add_space(4.0);
                             } else if resp.clicked() && e.exists {
                                 open = Some(p.clone());
                             }
-                            resp.on_hover_text(p.display().to_string());
-                            xresp.on_hover_text("Remove from this list (the file stays)");
+                            resp.tip(p.display().to_string());
+                            xresp.tip("Remove from this list (the file stays)");
                         }
                     });
                     ui.add_space(14.0);
@@ -2659,42 +2839,44 @@ ui.add_space(4.0);
         match &mut d {
             Dialog::None => {}
             Dialog::ImageSize { w, h, keep: ratio } => {
-                egui::Modal::new(egui::Id::unique("imagesize")).show(ctx, |ui| {
-                    ui.set_width(340.0);
-                    ui.heading("Image size");
-                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. Every layer is resampled.")).color(th().text_dim));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
+                    theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));
+                    ui.add_space(4.0);
+                    egui::Grid::new("imagesize-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Width");
                         let rw = ui.add(egui::DragValue::new(w).range(1..=max).suffix(" px"));
+                        ui.end_row();
                         ui.label("Height");
                         let rh = ui.add(egui::DragValue::new(h).range(1..=max).suffix(" px"));
+                        ui.end_row();
                         if *ratio && rw.changed() {
                             *h = ((*w as f64 * oh as f64 / ow as f64).round() as u32).clamp(1, max);
                         } else if *ratio && rh.changed() {
                             *w = ((*h as f64 * ow as f64 / oh as f64).round() as u32).clamp(1, max);
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.checkbox(ratio, "Keep proportions");
-                        for (label, k) in [("50%", 0.5), ("100%", 1.0), ("200%", 2.0)] {
-                            if ui.small_button(label).clicked() {
-                                *w = ((ow as f64 * k).round() as u32).clamp(1, max);
-                                *h = ((oh as f64 * k).round() as u32).clamp(1, max);
+                        ui.label("");
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (label, k) in [("50%", 0.5), ("100%", 1.0), ("200%", 2.0)] {
+                                if ui.small_button(label).clicked() {
+                                    *w = ((ow as f64 * k).round() as u32).clamp(1, max);
+                                    *h = ((oh as f64 * k).round() as u32).clamp(1, max);
+                                }
                             }
-                        }
+                        });
+                        ui.end_row();
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Resize").clicked() {
-                            self.actions.push(Action::ResizeImage { w: *w, h: *h });
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+                    ui.checkbox(ratio, "Keep proportions");
+                    theme::footer(ui, "Resize", Some("Cancel"), &[])
                 });
+                match b {
+                    Btn::Primary => {
+                        self.actions.push(Action::ResizeImage { w: *w, h: *h });
+                        keep = false;
+                    }
+                    Btn::Cancel => keep = false,
+                    _ => {}
+                }
             }
             Dialog::SelModify { kind, r } => {
                 let (title, what) = match kind {
@@ -2702,43 +2884,34 @@ ui.add_space(4.0);
                     1 => ("Shrink selection", "Shrink by"),
                     _ => ("Feather selection", "Soft edge"),
                 };
-                egui::Modal::new(egui::Id::unique("selmodify")).show(ctx, |ui| {
-                    ui.set_width(280.0);
-                    ui.heading(title);
-                    ui.add_space(6.0);
+                let b = modal(ctx, "selmodify", title, 300.0, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(what);
                         ui.add(egui::DragValue::new(r).range(1.0..=500.0).speed(0.2).max_decimals(1).suffix(" px"));
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            let r = match kind {
-                                1 => -*r,
-                                _ => *r,
-                            };
-                            self.actions.push(Action::ModifySel { r, soft: *kind == 2 });
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+                    theme::footer(ui, "OK", Some("Cancel"), &[])
                 });
+                match b {
+                    Btn::Primary => {
+                        let r = if *kind == 1 { -*r } else { *r };
+                        self.actions.push(Action::ModifySel { r, soft: *kind == 2 });
+                        keep = false;
+                    }
+                    Btn::Cancel => keep = false,
+                    _ => {}
+                }
             }
             Dialog::CanvasSize { w, h, anchor } => {
-                egui::Modal::new(egui::Id::unique("canvassize")).show(ctx, |ui| {
-                    ui.set_width(340.0);
-                    ui.heading("Canvas size");
-                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. The picture keeps its scale.")).color(th().text_dim));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                let b = modal(ctx, "canvassize", "Canvas size", 360.0, |ui| {
+                    theme::hint(ui, &format!("Now {ow} x {oh} px. The picture keeps its scale."));
+                    ui.add_space(4.0);
+                    egui::Grid::new("canvassize-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Width");
                         ui.add(egui::DragValue::new(w).range(1..=max).suffix(" px"));
+                        ui.end_row();
                         ui.label("Height");
                         ui.add(egui::DragValue::new(h).range(1..=max).suffix(" px"));
-                    });
-                    ui.horizontal(|ui| {
+                        ui.end_row();
                         ui.label("Picture sits");
                         // 3 x 3 anchor grid
                         let (r, _) = ui.allocate_exact_size(vec2(66.0, 66.0), Sense::hover());
@@ -2747,88 +2920,122 @@ ui.add_space(4.0);
                             let resp = ui.interact(cell, ui.scope_id().with(("anchor", k)), Sense::click());
                             let on = *anchor == k;
                             let fill = if on { th().accent } else if resp.hovered() { th().hover } else { th().raised };
-                            ui.painter().rect_filled(cell, CornerRadius::same(3), fill);
+                            ui.painter().rect_filled(cell, CornerRadius::same(theme::RADIUS), fill);
+                            ui.painter().rect_stroke(cell, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, th().line), StrokeKind::Inside);
                             if resp.clicked() {
                                 *anchor = k;
                             }
                         }
+                        ui.end_row();
                     });
-                    let (dx, dy) = canvas_offset(ow, oh, *w, *h, *anchor);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Resize").clicked() {
-                            self.actions.push(Action::ResizeCanvas { w: *w, h: *h, dx, dy });
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+                    theme::footer(ui, "Resize", Some("Cancel"), &[])
                 });
+                let (dx, dy) = canvas_offset(ow, oh, *w, *h, *anchor);
+                match b {
+                    Btn::Primary => {
+                        self.actions.push(Action::ResizeCanvas { w: *w, h: *h, dx, dy });
+                        keep = false;
+                    }
+                    Btn::Cancel => keep = false,
+                    _ => {}
+                }
             }
             Dialog::NewDoc { w, h, bg } => {
-                egui::Modal::new(egui::Id::unique("newdoc")).show(ctx, |ui| {
-                    ui.set_width(340.0);
-                    ui.heading("New canvas");
-                    ui.add_space(6.0);
-                    egui::ComboBox::from_label("Preset").selected_text("Choose a size").width(200.0).show_ui(ui, |ui| {
-                        for (n, pw, ph) in [
-                            ("Full HD 1920 x 1080", 1920, 1080),
-                            ("QHD 2560 x 1440", 2560, 1440),
-                            ("4K 3840 x 2160", 3840, 2160),
-                            ("A4 portrait, 300 dpi", 2480, 3508),
-                            ("A5 portrait, 300 dpi", 1748, 2480),
-                            ("Comic page B5, 350 dpi", 2508, 3543),
-                            ("Square 2048", 2048, 2048),
-                            ("Square 4096", 4096, 4096),
-                            ("Phone wallpaper", 1290, 2796),
-                        ] {
-                            if ui.selectable_label(false, n).clicked() {
-                                *w = pw;
-                                *h = ph;
+                let b = modal(ctx, "newdoc", "New canvas", 380.0, |ui| {
+                    egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                        ui.label("Preset");
+                        egui::ComboBox::from_id_salt("newdoc-preset").selected_text("Choose a size").width(220.0).show_ui(ui, |ui| {
+                            for (n, pw, ph) in [
+                                ("Full HD 1920 x 1080", 1920, 1080),
+                                ("QHD 2560 x 1440", 2560, 1440),
+                                ("4K 3840 x 2160", 3840, 2160),
+                                ("A4 portrait, 300 dpi", 2480, 3508),
+                                ("A5 portrait, 300 dpi", 1748, 2480),
+                                ("Comic page B5, 350 dpi", 2508, 3543),
+                                ("Square 2048", 2048, 2048),
+                                ("Square 4096", 4096, 4096),
+                                ("Phone wallpaper", 1290, 2796),
+                            ] {
+                                if ui.selectable_label(false, n).clicked() {
+                                    *w = pw;
+                                    *h = ph;
+                                }
                             }
-                        }
-                    });
-                    ui.horizontal(|ui| {
+                        });
+                        ui.end_row();
                         ui.label("Width");
-                        ui.add(egui::DragValue::new(w).range(16..=16384).suffix(" px"));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(w).range(16..=16384).suffix(" px"));
+                            if ui.small_button("Swap").tip("Swap width and height").clicked() {
+                                std::mem::swap(w, h);
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Height");
                         ui.add(egui::DragValue::new(h).range(16..=16384).suffix(" px"));
-                        if ui.small_button("Swap").clicked() {
-                            std::mem::swap(w, h);
-                        }
-                    });
-                    ui.horizontal(|ui| {
+                        ui.end_row();
                         ui.label("Background");
-                        for (i, n) in ["White", "Warm paper", "Transparent", "Dark"].iter().enumerate() {
-                            ui.selectable_value(bg, i, *n);
-                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (i, n) in ["White", "Warm paper", "Transparent", "Dark"].iter().enumerate() {
+                                ui.selectable_value(bg, i, *n);
+                            }
+                        });
+                        ui.end_row();
                     });
                     let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
-                    ui.label(egui::RichText::new(format!("About {mb} MB of video memory per layer")).color(th().text_dim).size(11.0));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Create").clicked() {
-                            let col = match *bg {
-                                0 => Some([1.0, 1.0, 1.0]),
-                                1 => Some([0.97, 0.95, 0.9]),
-                                3 => Some([0.12, 0.12, 0.14]),
-                                _ => None,
-                            };
-                            self.new_document(*w, *h, col);
-                            keep = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
+                    theme::hint(ui, &format!("About {mb} MB of video memory per layer"));
+                    theme::footer(ui, "Create", Some("Cancel"), &[])
                 });
+                match b {
+                    Btn::Primary => {
+                        let col = match *bg {
+                            0 => Some([1.0, 1.0, 1.0]),
+                            1 => Some([0.97, 0.95, 0.9]),
+                            3 => Some([0.12, 0.12, 0.14]),
+                            _ => None,
+                        };
+                        self.new_document(*w, *h, col);
+                        keep = false;
+                    }
+                    Btn::Cancel => keep = false,
+                    _ => {}
+                }
+            }
+            Dialog::SaveWorkspace { name } => {
+                let saved = crate::ui::Dock::saved_names(&self.settings);
+                let b = modal(ctx, "saveworkspace", "Save workspace", 340.0, |ui| {
+                    ui.label("Name");
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(6.0, 4.0)));
+                    if !r.has_focus() && name == "My workspace" {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if !saved.is_empty() {
+                        theme::hint(ui, &format!("Saved: {}. The same name replaces it.", saved.join(", ")));
+                    }
+                    theme::hint(ui, "A workspace keeps which panels sit where, which tab is open and what is folded.");
+                    let b = theme::footer(ui, "Save", Some("Cancel"), &[]);
+                    if enter { Btn::Primary } else { b }
+                });
+                match b {
+                    Btn::Primary if !name.trim().is_empty() => {
+                        let n = name.trim().to_string();
+                        self.ui.dock.save_workspace(&mut self.settings, &n);
+                        if self.persist {
+                            self.save_settings();
+                        }
+                        self.say(format!("Workspace \"{n}\" saved"));
+                        keep = false;
+                    }
+                    Btn::Cancel => keep = false,
+                    _ => {}
+                }
             }
             Dialog::Levels { v, hist } => {
                 let mut changed = false;
-                let (mut apply, mut cancel) = (false, false);
-                egui::Window::new("Levels").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(280.0, 110.0), Sense::hover());
+                let (closed, b) = tool_dialog(ctx, "levels", "Levels", 300.0, Align2::CENTER_TOP, vec2(0.0, 70.0), true, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), Sense::hover());
                     draw_histogram(ui.painter(), r, hist);
                     let p = ui.painter();
                     for (x, col) in [(v[0], Color32::BLACK), (v[1], Color32::WHITE)] {
@@ -2836,7 +3043,7 @@ ui.add_space(4.0);
                         p.add(Shape::convex_polygon(vec![pos2(px, r.max.y), pos2(px - 5.0, r.max.y + 8.0), pos2(px + 5.0, r.max.y + 8.0)], col, Stroke::new(1.0, th().text_dim)));
                     }
                     ui.add_space(10.0);
-                    ui.spacing_mut().slider_width = 200.0;
+                    ui.spacing_mut().slider_width = 180.0;
                     changed |= ui.add(egui::Slider::new(&mut v[0], 0.0..=253.0).text("Black point").max_decimals(0)).changed();
                     changed |= ui.add(egui::Slider::new(&mut v[2], 0.1..=9.99).logarithmic(true).text("Midtones").max_decimals(2)).changed();
                     changed |= ui.add(egui::Slider::new(&mut v[1], 2.0..=255.0).text("White point").max_decimals(0)).changed();
@@ -2847,27 +3054,26 @@ ui.add_space(4.0);
                         v[1] = v[0] + 2.0;
                     }
                     if self.canvas.sel.is_some() {
-                        ui.label(egui::RichText::new("Applies inside the selection").color(th().text_dim).size(11.0));
+                        theme::hint(ui, "Applies inside the selection");
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Auto").on_hover_text("Stretch the darkest and lightest 0.1% to black and white").clicked() {
-                            let total: u64 = hist.iter().map(|&c| c as u64).sum();
-                            let cut = (total / 1000).max(1);
-                            let mut acc = 0;
-                            let lo = hist.iter().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
-                            acc = 0;
-                            let hi = 255 - hist.iter().rev().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
-                            *v = [lo as f32, (hi as f32).max(lo as f32 + 2.0), 1.0, 0.0, 255.0];
-                            changed = true;
-                        }
-                        apply = ui.button("Apply").clicked();
-                        cancel = ui.button("Cancel").clicked();
-                    });
+                    theme::footer(ui, "Apply", Some("Cancel"), &["Auto"])
                 });
-                if apply {
+                let b = if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) };
+                if b == Btn::Extra(0) {
+                    // Stretch the darkest and lightest 0.1% to black and white.
+                    let total: u64 = hist.iter().map(|&c| c as u64).sum();
+                    let cut = (total / 1000).max(1);
+                    let mut acc = 0;
+                    let lo = hist.iter().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
+                    acc = 0;
+                    let hi = 255 - hist.iter().rev().position(|&c| { acc += c as u64; acc > cut }).unwrap_or(0);
+                    *v = [lo as f32, (hi as f32).max(lo as f32 + 2.0), 1.0, 0.0, 255.0];
+                    changed = true;
+                }
+                if b == Btn::Primary {
                     self.canvas.apply_preview(&mut self.gpu, "Levels");
                     keep = false;
-                } else if cancel {
+                } else if b == Btn::Cancel {
                     self.canvas.cancel_preview();
                     keep = false;
                 } else if changed {
@@ -2878,30 +3084,29 @@ ui.add_space(4.0);
             }
             Dialog::Curves { pts, ch, drag, hist } => {
                 let mut changed = false;
-                let (mut apply, mut cancel) = (false, false);
-                egui::Window::new("Curves").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
+                let (closed, b) = tool_dialog(ctx, "curves", "Curves", 300.0, Align2::CENTER_TOP, vec2(0.0, 70.0), true, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         for (k, name) in ["RGB", "Red", "Green", "Blue"].iter().enumerate() {
-                            if ui.selectable_label(*ch == k, *name).clicked() {
+                            if theme::tab(ui, name, *ch == k).clicked() {
                                 *ch = k;
                             }
                         }
                     });
+                    ui.add_space(4.0);
                     changed |= curves_editor(ui, &mut pts[*ch], *ch, drag, hist);
-                    ui.label(egui::RichText::new("Click to add a point, drag it off the side to remove it").color(th().text_dim).size(11.0));
-                    ui.horizontal(|ui| {
-                        if ui.button("Reset channel").clicked() {
-                            pts[*ch] = vec![[0.0, 0.0], [1.0, 1.0]];
-                            changed = true;
-                        }
-                        apply = ui.button("Apply").clicked();
-                        cancel = ui.button("Cancel").clicked();
-                    });
+                    theme::hint(ui, "Click to add a point, drag it off the side to remove it");
+                    theme::footer(ui, "Apply", Some("Cancel"), &["Reset"])
                 });
-                if apply {
+                let b = if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) };
+                if b == Btn::Extra(0) {
+                    pts[*ch] = vec![[0.0, 0.0], [1.0, 1.0]];
+                    changed = true;
+                }
+                if b == Btn::Primary {
                     self.canvas.apply_preview(&mut self.gpu, "Curves");
                     keep = false;
-                } else if cancel {
+                } else if b == Btn::Cancel {
                     self.canvas.cancel_preview();
                     keep = false;
                 } else if changed {
@@ -2924,82 +3129,74 @@ ui.add_space(4.0);
                     FilterKind::GradientMap => "Gradient map",
                 };
                 let mut changed = false;
-                let mut apply = false;
-                let mut cancel = false;
-                egui::Window::new(title)
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(Align2::CENTER_TOP, [0.0, 70.0])
-                    .show(ctx, |ui| {
-                        ui.spacing_mut().slider_width = 220.0;
-                        let mut s = |ui: &mut Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, t: &str| {
-                            changed |= ui.add(egui::Slider::new(v, r).text(t).max_decimals(1)).changed();
-                        };
-                        match kind {
-                            FilterKind::HueSat => {
-                                s(ui, a, -180.0..=180.0, "Hue");
-                                s(ui, b, -100.0..=100.0, "Saturation");
-                                s(ui, c, -100.0..=100.0, "Lightness");
+                let (closed, btn) = tool_dialog(ctx, "filter", title, 340.0, Align2::CENTER_TOP, vec2(0.0, 70.0), true, |ui| {
+                    ui.spacing_mut().slider_width = 200.0;
+                    let mut s = |ui: &mut Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, t: &str| {
+                        changed |= ui.add(egui::Slider::new(v, r).text(t).max_decimals(1)).changed();
+                    };
+                    match kind {
+                        FilterKind::HueSat => {
+                            s(ui, a, -180.0..=180.0, "Hue");
+                            s(ui, b, -100.0..=100.0, "Saturation");
+                            s(ui, c, -100.0..=100.0, "Lightness");
+                        }
+                        FilterKind::BrightContrast => {
+                            s(ui, a, -100.0..=100.0, "Brightness");
+                            s(ui, b, -100.0..=100.0, "Contrast");
+                        }
+                        FilterKind::Blur => s(ui, a, 1.0..=100.0, "Radius px"),
+                        FilterKind::Posterize => s(ui, a, 2.0..=32.0, "Levels"),
+                        FilterKind::Sharpen => s(ui, a, 0.0..=3.0, "Amount"),
+                        FilterKind::MotionBlur => {
+                            s(ui, a, -180.0..=180.0, "Angle °");
+                            s(ui, b, 1.0..=200.0, "Distance px");
+                        }
+                        FilterKind::Noise => {
+                            s(ui, a, 0.0..=100.0, "Amount %");
+                            let mut mono = *b > 0.5;
+                            if ui.checkbox(&mut mono, "Grey noise").changed() {
+                                *b = mono as u8 as f32;
+                                changed = true;
                             }
-                            FilterKind::BrightContrast => {
-                                s(ui, a, -100.0..=100.0, "Brightness");
-                                s(ui, b, -100.0..=100.0, "Contrast");
+                            if ui.button("New pattern").clicked() {
+                                *c = (*c * 7.31 + 13.0) % 997.0 + 1.0;
+                                changed = true;
                             }
-                            FilterKind::Blur => s(ui, a, 1.0..=100.0, "Radius px"),
-                            FilterKind::Posterize => s(ui, a, 2.0..=32.0, "Levels"),
-                            FilterKind::Sharpen => s(ui, a, 0.0..=3.0, "Amount"),
-                            FilterKind::MotionBlur => {
-                                s(ui, a, -180.0..=180.0, "Angle °");
-                                s(ui, b, 1.0..=200.0, "Distance px");
-                            }
-                            FilterKind::Noise => {
-                                s(ui, a, 0.0..=100.0, "Amount %");
-                                let mut mono = *b > 0.5;
-                                if ui.checkbox(&mut mono, "Grey noise").changed() {
-                                    *b = mono as u8 as f32;
-                                    changed = true;
-                                }
-                                if ui.button("New pattern").clicked() {
-                                    *c = (*c * 7.31 + 13.0) % 997.0 + 1.0;
-                                    changed = true;
-                                }
-                            }
-                            FilterKind::Unsharp => {
-                                s(ui, a, 1.0..=100.0, "Radius px");
-                                s(ui, b, 0.0..=500.0, "Amount %");
-                                s(ui, c, 0.0..=255.0, "Threshold");
-                            }
-                            FilterKind::Pixelate => s(ui, a, 2.0..=200.0, "Cell size px"),
-                            FilterKind::GradientMap => {
-                                let k = (a.round().max(0.0) as usize).min(crate::app::GRADIENT_MAPS.len() - 1);
-                                egui::ComboBox::from_id_salt("gradient map").selected_text(crate::app::GRADIENT_MAPS[k].0).width(200.0).show_ui(ui, |ui| {
-                                    for (i, (n, _)) in crate::app::GRADIENT_MAPS.iter().enumerate() {
-                                        if ui.selectable_label(i == k, *n).clicked() {
-                                            *a = i as f32;
-                                            changed = true;
-                                        }
+                        }
+                        FilterKind::Unsharp => {
+                            s(ui, a, 1.0..=100.0, "Radius px");
+                            s(ui, b, 0.0..=500.0, "Amount %");
+                            s(ui, c, 0.0..=255.0, "Threshold");
+                        }
+                        FilterKind::Pixelate => s(ui, a, 2.0..=200.0, "Cell size px"),
+                        FilterKind::GradientMap => {
+                            let k = (a.round().max(0.0) as usize).min(crate::app::GRADIENT_MAPS.len() - 1);
+                            egui::ComboBox::from_id_salt("gradient map").selected_text(crate::app::GRADIENT_MAPS[k].0).width(220.0).show_ui(ui, |ui| {
+                                for (i, (n, _)) in crate::app::GRADIENT_MAPS.iter().enumerate() {
+                                    if ui.selectable_label(i == k, *n).clicked() {
+                                        *a = i as f32;
+                                        changed = true;
                                     }
-                                });
-                                let mut rev = *b > 0.5;
-                                if ui.checkbox(&mut rev, "Reverse").changed() {
-                                    *b = rev as u8 as f32;
-                                    changed = true;
                                 }
-                                ui.label(egui::RichText::new("Dark parts take the left colour, light parts the right").color(th().text_dim).size(11.0));
+                            });
+                            let mut rev = *b > 0.5;
+                            if ui.checkbox(&mut rev, "Reverse").changed() {
+                                *b = rev as u8 as f32;
+                                changed = true;
                             }
+                            theme::hint(ui, "Dark parts take the left colour, light parts the right");
                         }
-                        if self.canvas.sel.is_some() {
-                            ui.label(egui::RichText::new("Applies inside the selection").color(th().text_dim).size(11.0));
-                        }
-                        ui.horizontal(|ui| {
-                            apply = ui.button("Apply").clicked();
-                            cancel = ui.button("Cancel").clicked();
-                        });
-                    });
-                if apply {
+                    }
+                    if self.canvas.sel.is_some() {
+                        theme::hint(ui, "Applies inside the selection");
+                    }
+                    theme::footer(ui, "Apply", Some("Cancel"), &[])
+                });
+                let btn = if closed { Btn::Cancel } else { btn.unwrap_or(Btn::None) };
+                if btn == Btn::Primary {
                     self.canvas.apply_preview(&mut self.gpu, title);
                     keep = false;
-                } else if cancel {
+                } else if btn == Btn::Cancel {
                     self.canvas.cancel_preview();
                     keep = false;
                 } else if changed {
@@ -3011,193 +3208,215 @@ ui.add_space(4.0);
             Dialog::Confirm { after } => {
                 let after = *after;
                 let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
-                egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
-                    ui.set_width(320.0);
-                    ui.heading(format!("Save changes to \"{name}\"?"));
-                    ui.label("Your changes will be lost if you do not save them.");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            keep = false;
-                            if self.save_blocking() {
-                                self.after_confirm(after);
-                            }
-                        }
-                        if ui.button("Don't save").clicked() {
-                            keep = false;
-                            self.saved_revision = self.canvas.revision;
+                let b = modal(ctx, "confirm", "Unsaved changes", 380.0, |ui| {
+                    ui.label(format!("Save the changes to \"{name}\"?"));
+                    theme::hint(ui, "Your changes will be lost if you do not save them.");
+                    theme::footer(ui, "Save", Some("Cancel"), &["Don't save"])
+                });
+                match b {
+                    Btn::Primary => {
+                        keep = false;
+                        if self.save_blocking() {
                             self.after_confirm(after);
                         }
-                        if ui.button("Cancel").clicked() {
-                            keep = false;
-                        }
-                    });
-                });
+                    }
+                    Btn::Extra(_) => {
+                        keep = false;
+                        self.saved_revision = self.canvas.revision;
+                        self.after_confirm(after);
+                    }
+                    Btn::Cancel => keep = false,
+                    Btn::None => {}
+                }
             }
             Dialog::Recovery => {
-                egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
-                    ui.set_width(320.0);
-                    ui.heading("Unsaved work found");
+                let b = modal(ctx, "recovery", "Unsaved work found", 360.0, |ui| {
                     ui.label("Fude closed with unsaved changes last time. Restore them?");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Restore").clicked() {
-                            self.actions.push(Action::RestoreRecovery);
-                        }
-                        if ui.button("Discard").clicked() {
-                            self.actions.push(Action::DiscardRecovery);
-                        }
-                    });
+                    theme::footer(ui, "Restore", None, &["Discard"])
                 });
+                match b {
+                    Btn::Primary => self.actions.push(Action::RestoreRecovery),
+                    Btn::Extra(_) => self.actions.push(Action::DiscardRecovery),
+                    _ => {}
+                }
             }
             Dialog::Preferences { tab } => {
-                let mut open = true;
                 let mut save = false;
-                egui::Window::new("Preferences")
-                    .open(&mut open)
-                    .collapsible(false)
-                    .default_size([520.0, 480.0])
-                    .anchor(Align2::CENTER_TOP, [0.0, 60.0])
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            for (i, n) in ["General", "Canvas", "Shortcuts", "Tablet"].iter().enumerate() {
-                                ui.selectable_value(tab, i, *n);
-                            }
-                        });
-                        ui.separator();
-                        match *tab {
-                            0 => {
-                                egui::Grid::new("prefs-general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                                    ui.label("Interface size");
-                                    let r = ui.add(egui::Slider::new(&mut self.ui_scale, 0.75..=1.75).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                                        ctx.set_zoom_factor(self.ui_scale);
-                                        save = true;
-                                    }
-                                    ui.end_row();
-                                    ui.label("Recovery copy every");
-                                    save |= ui.add(egui::DragValue::new(&mut self.autosave_min).range(0.5..=60.0).speed(0.1).suffix(" min")).changed();
-                                    ui.end_row();
-                                    ui.label("Undo memory");
-                                    if ui.add(egui::DragValue::new(&mut self.undo_mb).range(64..=4096).speed(4).suffix(" MB")).changed() {
-                                        self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
-                                        save = true;
-                                    }
-                                    ui.end_row();
-                                });
-                                ui.label(egui::RichText::new("Undo memory is the most the history may keep in RAM. Older steps are dropped first.").color(th().text_dim).size(11.0));
-                            }
-                            1 => {
-                                egui::Grid::new("prefs-canvas").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                                    ui.label("Grid spacing");
-                                    save |= ui.add(egui::DragValue::new(&mut self.grid_size).range(4.0..=2000.0).speed(1.0).suffix(" px")).changed();
-                                    ui.end_row();
-                                    ui.label("Grid subdivisions");
-                                    save |= ui.add(egui::DragValue::new(&mut self.grid_sub).range(1..=16)).changed();
-                                    ui.end_row();
-                                    ui.label("Show");
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut self.show_grid, "Grid");
-                                        ui.checkbox(&mut self.show_guides, "Guides");
-                                        save |= ui.checkbox(&mut self.show_rulers, "Rulers").changed();
-                                        save |= ui.checkbox(&mut self.show_navigator, "Navigator").changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("Snapping");
-                                    save |= ui.checkbox(&mut self.snap, "Selections, shapes and moves snap to guides and grid").changed();
-                                    ui.end_row();
-                                    ui.label("Perspective");
-                                    ui.checkbox(&mut self.persp_snap, "Strokes follow the perspective lines");
-                                    ui.end_row();
-                                });
-                                ui.label(egui::RichText::new("Drag from a ruler onto the canvas to make a guide, drag it back to remove it.").color(th().text_dim).size(11.0));
-                            }
-                            2 => {
-                                ui.label(egui::RichText::new("Click a key to change it, then press the new combination (Esc cancels).").color(th().text_dim).size(11.0));
-                                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                                    let mut group = "";
-                                    egui::Grid::new("prefs-keys").num_columns(3).spacing([12.0, 3.0]).striped(true).show(ui, |ui| {
-                                        for i in 0..self.keymap.cmds.len() {
-                                            let (g, label) = (self.keymap.cmds[i].group, self.keymap.cmds[i].label);
-                                            if g != group {
-                                                group = g;
-                                                ui.label(egui::RichText::new(g).strong().color(th().accent));
-                                                ui.label("");
-                                                ui.label("");
-                                                ui.end_row();
-                                            }
-                                            ui.label(label);
-                                            let waiting = self.key_capture == Some(i);
-                                            let keys = self.keymap.keys(i);
-                                            let text = if waiting { "Press keys...".to_string() } else if keys.is_empty() { "-".to_string() } else { keys.replace("Plus", "+") };
-                                            if ui.add(egui::Button::new(text).selected(waiting).min_size(vec2(150.0, 0.0))).clicked() {
-                                                self.key_capture = if waiting { None } else { Some(i) };
-                                            }
-                                            if ui.small_button("Clear").clicked() {
-                                                self.keymap.clear(i, &mut self.settings);
-                                                save = true;
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
-                                });
-                                if ui.button("Reset all shortcuts").clicked() {
-                                    self.keymap.reset_all(&mut self.settings);
-                                    self.key_capture = None;
-                                    save = true;
-                                }
-                            }
-                            _ => {
-                                self.tablet_prefs(ui);
+                let mut done = false;
+                let (closed, _) = tool_dialog(ctx, "preferences", "Preferences", 520.0, Align2::CENTER_TOP, vec2(0.0, 60.0), true, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (i, n) in ["General", "Canvas", "Shortcuts", "Tablet"].iter().enumerate() {
+                            if theme::tab(ui, n, *tab == i).clicked() {
+                                *tab = i;
                             }
                         }
                     });
+                    let r = ui.available_rect_before_wrap();
+                    ui.painter().hline(r.x_range(), r.top() - 3.5, Stroke::new(1.0, th().line));
+                    ui.add_space(6.0);
+                    match *tab {
+                        0 => {
+                            egui::Grid::new("prefs-general").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                                ui.label("Interface size");
+                                ui.vertical(|ui| {
+                                    let native = ctx.native_pixels_per_point().unwrap_or(1.0);
+                                    let mut follow = self.ui_scale <= 0.0;
+                                    let mut v = self.ui.scale_edit.unwrap_or(if follow { native } else { self.ui_scale });
+                                    ui.spacing_mut().slider_width = 200.0;
+                                    let r = ui.add_enabled(!follow, egui::Slider::new(&mut v, 1.0..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                                    if r.changed() {
+                                        self.ui.scale_edit = Some(v);
+                                    }
+                                    // The size changes once the slider is let go, so it does not run away under the pointer.
+                                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                                        self.ui_scale = v;
+                                        self.ui.scale_edit = None;
+                                        save = true;
+                                    }
+                                    if ui.checkbox(&mut follow, format!("Same as Windows ({:.0}%)", native * 100.0)).changed() {
+                                        self.ui_scale = if follow { 0.0 } else { native.clamp(1.0, 2.0) };
+                                        self.ui.scale_edit = None;
+                                        save = true;
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Recovery copy every");
+                                save |= ui.add(egui::DragValue::new(&mut self.autosave_min).range(0.5..=60.0).speed(0.1).suffix(" min")).changed();
+                                ui.end_row();
+                                ui.label("Undo memory");
+                                if ui.add(egui::DragValue::new(&mut self.undo_mb).range(64..=4096).speed(4).suffix(" MB")).changed() {
+                                    self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+                                    save = true;
+                                }
+                                ui.end_row();
+                                ui.label("Theme");
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let light = theme::is_light();
+                                    if ui.selectable_label(!light, "Dark").clicked() && light {
+                                        self.actions.push(Action::Theme(false));
+                                    }
+                                    if ui.selectable_label(light, "Light").clicked() && !light {
+                                        self.actions.push(Action::Theme(true));
+                                    }
+                                });
+                                ui.end_row();
+                            });
+                            theme::hint(ui, "Undo memory is the most the history may keep in RAM. Older steps are dropped first.");
+                        }
+                        1 => {
+                            egui::Grid::new("prefs-canvas").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                                ui.label("Grid spacing");
+                                save |= ui.add(egui::DragValue::new(&mut self.grid_size).range(4.0..=2000.0).speed(1.0).suffix(" px")).changed();
+                                ui.end_row();
+                                ui.label("Grid subdivisions");
+                                save |= ui.add(egui::DragValue::new(&mut self.grid_sub).range(1..=16)).changed();
+                                ui.end_row();
+                                ui.label("Show");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.show_grid, "Grid");
+                                    ui.checkbox(&mut self.show_guides, "Guides");
+                                    save |= ui.checkbox(&mut self.show_rulers, "Rulers").changed();
+                                    save |= ui.checkbox(&mut self.show_navigator, "Navigator").changed();
+                                });
+                                ui.end_row();
+                                ui.label("Snapping");
+                                save |= ui.checkbox(&mut self.snap, "Selections, shapes and moves snap to guides and grid").changed();
+                                ui.end_row();
+                                ui.label("Perspective");
+                                ui.checkbox(&mut self.persp_snap, "Strokes follow the perspective lines");
+                                ui.end_row();
+                            });
+                            theme::hint(ui, "Drag from a ruler onto the canvas to make a guide, drag it back to remove it.");
+                        }
+                        2 => {
+                            theme::hint(ui, "Click a key to change it, then press the new combination (Esc cancels).");
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                                let mut group = "";
+                                egui::Grid::new("prefs-keys").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                                    for i in 0..self.keymap.cmds.len() {
+                                        let (g, label) = (self.keymap.cmds[i].group, self.keymap.cmds[i].label);
+                                        if g != group {
+                                            group = g;
+                                            ui.label(egui::RichText::new(g).size(theme::SMALL).color(th().text_dim));
+                                            ui.label("");
+                                            ui.label("");
+                                            ui.end_row();
+                                        }
+                                        ui.label(label);
+                                        let waiting = self.key_capture == Some(i);
+                                        let keys = self.keymap.keys(i);
+                                        let text = if waiting { "Press keys...".to_string() } else if keys.is_empty() { "-".to_string() } else { keys.replace("Plus", "+") };
+                                        if ui.add(egui::Button::new(egui::RichText::new(text).size(theme::SMALL)).selected(waiting).min_size(vec2(160.0, 22.0))).clicked() {
+                                            self.key_capture = if waiting { None } else { Some(i) };
+                                        }
+                                        if theme::icon_button(ui, Icon::Close, 22.0, false, "Remove the keys").clicked() {
+                                            self.keymap.clear(i, &mut self.settings);
+                                            save = true;
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            if ui.button("Reset all shortcuts").clicked() {
+                                self.keymap.reset_all(&mut self.settings);
+                                self.key_capture = None;
+                                save = true;
+                            }
+                        }
+                        _ => {
+                            self.tablet_prefs(ui);
+                        }
+                    }
+                    done = theme::footer(ui, "Done", None, &[]) == Btn::Primary;
+                    // Esc closes, unless it is meant for a key being captured.
+                    if self.key_capture.is_none() && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        done = true;
+                    }
+                });
                 if save && self.persist {
                     self.save_settings();
                 }
-                if !open {
+                if closed || done {
                     self.key_capture = None;
+                    self.ui.scale_edit = None;
                     keep = false;
                 }
             }
             Dialog::Text { at, text, layer } => {
-                let (mut place, mut cancel) = (false, false);
                 let fonts = crate::text::fonts();
-                egui::Window::new("Text")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(Align2::RIGHT_TOP, [-24.0, 70.0])
-                    .show(ctx, |ui| {
-                        let r = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(300.0).hint_text("Type here"));
-                        if layer.is_none() && text.is_empty() && !r.has_focus() {
-                            r.request_focus();
-                        }
-                        ui.horizontal(|ui| {
-                            let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
-                            egui::ComboBox::from_id_salt("text-font-dlg").selected_text(cur).width(150.0).show_ui(ui, |ui| {
-                                for (k, (n, _)) in fonts.iter().enumerate() {
-                                    ui.selectable_value(&mut self.text_font, k, *n);
-                                }
-                            });
-                            ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
+                let (closed, b) = tool_dialog(ctx, "text", "Text", 320.0, Align2::RIGHT_TOP, vec2(-24.0, 70.0), true, |ui| {
+                    let r = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Type here"));
+                    if layer.is_none() && text.is_empty() && !r.has_focus() {
+                        r.request_focus();
+                    }
+                    ui.horizontal(|ui| {
+                        let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
+                        egui::ComboBox::from_id_salt("text-font-dlg").selected_text(cur).width(170.0).show_ui(ui, |ui| {
+                            for (k, (n, _)) in fonts.iter().enumerate() {
+                                ui.selectable_value(&mut self.text_font, k, *n);
+                            }
                         });
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.text_align, 0, "Left");
-                            ui.selectable_value(&mut self.text_align, 1, "Centre");
-                            ui.selectable_value(&mut self.text_align, 2, "Right");
-                            let c = self.color;
-                            let (sw, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                            ui.painter().rect_filled(sw, 3.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8));
-                            ui.label(egui::RichText::new("foreground colour").color(th().text_dim).size(11.0));
-                        });
-                        ui.horizontal(|ui| {
-                            place = ui.add(egui::Button::new(egui::RichText::new("Place").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Ctrl+Enter").clicked();
-                            cancel = ui.button("Cancel").clicked();
-                        });
-                        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
-                            place = true;
-                        }
+                        ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
                     });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.selectable_value(&mut self.text_align, 0, "Left");
+                        ui.selectable_value(&mut self.text_align, 1, "Centre");
+                        ui.selectable_value(&mut self.text_align, 2, "Right");
+                        ui.add_space(8.0);
+                        let (sw, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        ui.painter().rect_filled(sw, CornerRadius::same(2), c32(self.color));
+                        theme::hint(ui, "foreground colour");
+                    });
+                    let b = theme::footer(ui, "Place", Some("Cancel"), &[]);
+                    if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) { Btn::Primary } else { b }
+                });
+                let b = b.unwrap_or(Btn::None);
+                let (place, cancel) = (b == Btn::Primary, closed || b == Btn::Cancel);
                 // Draw again only when something that changes the picture changed.
                 let font = fonts.get(self.text_font).map(|f| f.1.clone());
                 let sig = format!("{text}\u{1}{:?}\u{1}{}\u{1}{:?}\u{1}{}", font, self.text_size, self.color, self.text_align);
@@ -3229,93 +3448,105 @@ ui.add_space(4.0);
                 }
             }
             Dialog::About => {
-                let mut open = true;
-                egui::Window::new("About Fude").open(&mut open).collapsible(false).resizable(false).default_width(360.0).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-                    ui.label(egui::RichText::new(format!("Fude {}", env!("CARGO_PKG_VERSION"))).size(18.0).strong());
-                    ui.label("A fast, lean painting app for pen tablets.");
+                let (closed, b) = tool_dialog(ctx, "about", "About Fude", 380.0, Align2::CENTER_CENTER, vec2(0.0, 0.0), true, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                        draw_logo(ui.painter(), r);
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("Fude {}", env!("CARGO_PKG_VERSION"))).size(16.0).color(th().text));
+                            theme::hint(ui, "A fast, lean painting app for pen tablets.");
+                        });
+                    });
                     ui.add_space(6.0);
                     ui.label("Free and open source under the MIT licence. Made by SenseiIssei.");
-                    ui.add_space(6.0);
                     let tablet = match crate::pen::wintab_info() {
                         Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
                         None => "Wintab: none, Windows Ink only".to_string(),
                     };
-                    for line in [format!("Graphics: {}", self.gpu.adapter_name), tablet] {
-                        ui.label(egui::RichText::new(line).color(th().text_dim).size(11.0));
-                    }
-                    ui.add_space(8.0);
+                    theme::hint(ui, &format!("Graphics: {}", self.gpu.adapter_name));
+                    theme::hint(ui, &tablet);
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Source code").clicked() {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        if ui.link("Source code").clicked() {
                             open_url(REPO_URL);
                         }
-                        if ui.button("Report a problem").clicked() {
+                        if ui.link("Report a problem").clicked() {
                             open_url(ISSUES_URL);
                         }
-                        if ui.button("Support on Ko-fi").clicked() {
+                        if ui.link("Support on Ko-fi").clicked() {
                             open_url(KOFI_URL);
                         }
                     });
+                    theme::footer(ui, "OK", None, &[])
                 });
-                if !open {
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                if closed || esc || b.is_some_and(|b| b != Btn::None) {
                     keep = false;
                 }
             }
             Dialog::Shortcuts => {
-                let mut open = true;
-                egui::Window::new("Shortcuts and tablet setup").open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
-                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 3.0]).striped(true).show(ui, |ui| {
-                        for (k, v) in [
-                            ("B / E / G / I", "Brush, eraser, fill, eyedropper"),
-                            ("V / M / L / H / Z", "Move, select, lasso, hand, zoom"),
-                            ("[  ]", "Brush size"),
-                            ("Ctrl+Alt + drag", "Brush size, right is bigger"),
-                            ("Shift + [  ]", "Hardness"),
-                            ("1 ... 9, 0", "Opacity 10% ... 90%, 100%"),
-                            ("Right click", "Pop-up palette: brushes and colours"),
-                            ("Wheel", "Smooth zoom toward the pointer"),
-                            ("Space + drag", "Pan"),
-                            ("Ctrl+Space + drag", "Zoom, right or up zooms in"),
-                            ("Shift+Space + drag, R + drag", "Rotate view"),
-                            ("Ctrl+[  /  Ctrl+]", "Rotate view by 15°"),
-                            ("Shift+R", "Reset rotation"),
-                            ("F", "Mirror the view to check proportions"),
-                            ("Alt + click", "Pick colour"),
-                            ("Shift + click", "Straight line from the last stroke"),
-                            ("X / D", "Swap / reset colours"),
-                            ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                            ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
-                            ("Ctrl+Alt+G", "Clip layer to the one below"),
-                            ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup layers"),
-                            ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
-                            ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
-                            ("Ctrl+Shift+C", "Copy the whole picture"),
-                            ("Shift+G", "Gradient"),
-                            ("U", "Line, rectangle, ellipse"),
-                            ("W", "Magic wand, Shift adds, Alt subtracts"),
-                            ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
-                            ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
-                            ("Ctrl + click layer", "Select the layer's pixels"),
-                            ("Ctrl+L / Ctrl+M / Ctrl+U", "Levels / curves / hue and saturation"),
-                            ("Del / Alt+Del", "Clear / fill selection"),
-                            ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
-                            ("Tab", "Canvas only, hide every panel"),
-                            ("Ctrl+W", "Close, back to the start screen"),
-                            ("Middle mouse", "Pan"),
-                            ("T", "Text, click where it should start"),
-                            ("Ctrl+K", "Preferences: change any of these keys"),
-                        ] {
-                            ui.label(egui::RichText::new(k).strong());
-                            ui.label(v);
-                            ui.end_row();
-                        }
+                let (closed, b) = tool_dialog(ctx, "shortcuts", "Shortcuts and tablet setup", 500.0, Align2::CENTER_TOP, vec2(0.0, 60.0), true, |ui| {
+                    egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                        egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                            for (k, v) in [
+                                ("B / E / G / I", "Brush, eraser, fill, eyedropper"),
+                                ("V / M / L / H / Z", "Move, select, lasso, hand, zoom"),
+                                ("[  ]", "Brush size"),
+                                ("Ctrl+Alt + drag", "Brush size, right is bigger"),
+                                ("Shift + [  ]", "Hardness"),
+                                ("1 ... 9, 0", "Opacity 10% ... 90%, 100%"),
+                                ("Right click", "Pop-up palette: brushes and colours"),
+                                ("Wheel", "Smooth zoom toward the pointer"),
+                                ("Space + drag", "Pan"),
+                                ("Ctrl+Space + drag", "Zoom, right or up zooms in"),
+                                ("Shift+Space + drag, R + drag", "Rotate view"),
+                                ("Ctrl+[  /  Ctrl+]", "Rotate view by 15°"),
+                                ("Shift+R", "Reset rotation"),
+                                ("F", "Mirror the view to check proportions"),
+                                ("Alt + click", "Pick colour"),
+                                ("Shift + click", "Straight line from the last stroke"),
+                                ("X / D", "Swap / reset colours"),
+                                ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
+                                ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
+                                ("Ctrl+Alt+G", "Clip layer to the one below"),
+                                ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup layers"),
+                                ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
+                                ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
+                                ("Ctrl+Shift+C", "Copy the whole picture"),
+                                ("Shift+G", "Gradient"),
+                                ("U", "Line, rectangle, ellipse"),
+                                ("W", "Magic wand, Shift adds, Alt subtracts"),
+                                ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
+                                ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
+                                ("Ctrl + click layer", "Select the layer's pixels"),
+                                ("Ctrl+L / Ctrl+M / Ctrl+U", "Levels / curves / hue and saturation"),
+                                ("Del / Alt+Del", "Clear / fill selection"),
+                                ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
+                                ("Ctrl+Shift+P", "Command palette: every command by name"),
+                                ("Tab", "Hide every panel"),
+                                ("F11", "Focus mode: only the picture, full screen"),
+                                ("Ctrl+Shift+D", "Show or hide the dock"),
+                                ("Ctrl+W", "Close, back to the start screen"),
+                                ("Middle mouse", "Pan"),
+                                ("T", "Text, click where it should start"),
+                                ("Ctrl+K", "Preferences: change any of these keys"),
+                            ] {
+                                ui.label(egui::RichText::new(k).size(theme::SMALL).color(th().text_dim));
+                                ui.label(v);
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Tablet setup").color(th().text));
+                        theme::hint(ui, "Fude reads the pen through Wintab when the tablet driver offers it (full pressure range) and through Windows Ink otherwise. In the driver, keep \"Windows Ink\" switched on so both work. Map the express keys to keystrokes, for example Ctrl+Z, [, ], B, E, Space, Alt and Tab. Choose what the pen button does under Pen and pressure.");
+                        ui.add_space(4.0);
+                        theme::hint(ui, "Left-handed with the keys on the right: the system-wide way is the driver's work area setting, rotated by 180°. If you do that, leave Fude's \"Tablet turned 180°\" switch off. The switch is for when the driver stays unrotated: then Fude flips the pen by itself, inside Fude only.");
                     });
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Tablet setup").strong());
-                    ui.label("Fude reads the pen through Wintab when the tablet driver offers it (full pressure range) and through Windows Ink otherwise. In the driver, keep \"Windows Ink\" switched on so both work. Map the express keys to keystrokes, for example Ctrl+Z, [, ], B, E, Space, Alt and Tab. Choose what the pen button does under Pen and pressure.");
-                    ui.add_space(4.0);
-                    ui.label("Left-handed with the keys on the right: the system-wide way is the driver's work area setting, rotated by 180°. If you do that, leave Fude's \"Tablet turned 180°\" switch off. The switch is for when the driver stays unrotated: then Fude flips the pen by itself, inside Fude only.");
+                    theme::footer(ui, "OK", None, &[])
                 });
-                if !open {
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                if closed || esc || b.is_some_and(|b| b != Btn::None) {
                     keep = false;
                 }
             }
@@ -3439,7 +3670,8 @@ fn brush_dab(p: &egui::Painter, c: Pos2, max_r: f32, b: &crate::brush::Brush) {
         let a = (b.opacity.max(0.35) * (0.35 + 0.65 * (1.0 - soft)) * 255.0 / steps as f32 * 1.6).min(255.0);
         let squash = vec2(1.0, b.roundness.max(0.25));
         if (squash.y - 1.0).abs() < 0.01 {
-            p.circle_filled(c, rr, Color32::from_rgba_unmultiplied(236, 232, 224, a as u8));
+            let ink = th().text;
+            p.circle_filled(c, rr, Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), a as u8));
         } else {
             let pts: Vec<Pos2> = (0..24).map(|k| {
                 let t = k as f32 / 24.0 * std::f32::consts::TAU;
@@ -3447,7 +3679,8 @@ fn brush_dab(p: &egui::Painter, c: Pos2, max_r: f32, b: &crate::brush::Brush) {
                 let v = vec2(t.cos() * rr, t.sin() * rr * squash.y);
                 c + vec2(v.x * co - v.y * s, v.x * s + v.y * co)
             }).collect();
-            p.add(Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(236, 232, 224, a as u8), Stroke::NONE));
+            let ink = th().text;
+            p.add(Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), a as u8), Stroke::NONE));
         }
     }
 }
