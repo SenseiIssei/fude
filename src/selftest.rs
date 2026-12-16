@@ -1266,6 +1266,43 @@ impl App {
         let _ = self.shot(&dir.join("about.png"));
         self.dialog = crate::app::Dialog::None;
 
+        // ---- Command palette: type a name, Enter runs it.
+        self.actions.push(Action::CommandPalette);
+        self.test_frame();
+        self.test_frame();
+        self.test_events.push(egui::Event::Text("gaussian".into()));
+        settle(self);
+        let _ = self.shot(&dir.join("command-palette.png"));
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        self.test_events.push(enter);
+        self.test_frame();
+        self.test_frame();
+        let found = self.ui.cmd.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
+        check(r, found, "the command palette finds a filter by name and Enter opens it");
+        self.canvas.cancel_preview();
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
+
+        // ---- Light theme: every surface follows, and back to dark.
+        let dark_bg = self.ctx.global_style().visuals.panel_fill;
+        crate::theme::set_light(&self.ctx, true);
+        settle(self);
+        let light_bg = self.ctx.global_style().visuals.panel_fill;
+        let _ = self.shot(&dir.join("window-light.png"));
+        crate::theme::set_light(&self.ctx, false);
+        settle(self);
+        check(r, light_bg.r() > 200 && dark_bg.r() < 60 && !crate::theme::is_light(), "the light theme switches every panel and back");
+
+        // ---- Dock: a tab moves to another group and folds with it.
+        let mut d = crate::ui::Dock::default();
+        d.show(crate::ui::Pane::History);
+        let open_hist = d.groups[2][d.open[2]] == crate::ui::Pane::History;
+        let mut s = crate::settings::Settings::default();
+        d.folded[0] = true;
+        d.store(&mut s);
+        let back = crate::ui::Dock::load(&s);
+        check(r, open_hist && back.folded[0] && back.groups == d.groups, "dock layout, open tabs and folds survive a restart");
+
         // ---- Guides, grid and snapping; perspective strokes.
         self.fit_view();
         self.show_grid = true;

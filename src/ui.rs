@@ -1,4 +1,5 @@
-//! The interface: menus, tool options, toolbar, colour, brushes, pen and layers panels.
+//! The interface: menu bar with command search, tool options, tool strip, the dock (colour,
+//! navigator, brushes, brush, pen, layers, history), status bar and command palette.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -6,16 +7,12 @@ use std::time::Duration;
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
 
-use crate::app::{hsv_to_rgb, rgb_to_hsv, wrap_pi, zoom_label, Action, After, App, BarrelAction, Dialog, FilterKind, Tool, MAX_ZOOM, MIN_ZOOM, TOOLS};
+use crate::app::{hsv_to_rgb, rgb_to_hsv, wrap_pi, Action, After, App, BarrelAction, Dialog, FilterKind, Tool, MAX_ZOOM, MIN_ZOOM, TOOLS};
 use crate::brush::{AngleMode, PressureCurve};
 use crate::canvas::BLEND_NAMES;
 use crate::raster::SelMode;
+use crate::theme::{self, th, Icon};
 
-pub const ACCENT: Color32 = Color32::from_rgb(232, 86, 64);
-const PANEL: Color32 = Color32::from_rgb(30, 31, 35);
-const PANEL_DARK: Color32 = Color32::from_rgb(24, 25, 28);
-const LINE: Color32 = Color32::from_rgb(48, 50, 56);
-const TEXT_DIM: Color32 = Color32::from_rgb(140, 143, 152);
 
 const REPO_URL: &str = "https://github.com/SenseiIssei/fude";
 const ISSUES_URL: &str = "https://github.com/SenseiIssei/fude/issues";
@@ -36,8 +33,173 @@ fn open_url(url: &'static str) {
     let _ = url;
 }
 
+/// A tool window that lives in the dock on the right.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pane {
+    Colour,
+    Navigator,
+    Brushes,
+    Brush,
+    Pen,
+    Layers,
+    History,
+}
+
+impl Pane {
+    const ALL: [Pane; 7] = [Pane::Colour, Pane::Navigator, Pane::Brushes, Pane::Brush, Pane::Pen, Pane::Layers, Pane::History];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pane::Colour => "Colour",
+            Pane::Navigator => "Navigator",
+            Pane::Brushes => "Brushes",
+            Pane::Brush => "Brush",
+            Pane::Pen => "Pen",
+            Pane::Layers => "Layers",
+            Pane::History => "History",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Pane::Colour => "colour",
+            Pane::Navigator => "navigator",
+            Pane::Brushes => "brushes",
+            Pane::Brush => "brush",
+            Pane::Pen => "pen",
+            Pane::Layers => "layers",
+            Pane::History => "history",
+        }
+    }
+
+    /// Lists with their own scroll bar, happy to take whatever height is left.
+    fn fills(self) -> bool {
+        matches!(self, Pane::Layers | Pane::History)
+    }
+
+    /// Most height the pane takes when another group fills the rest.
+    fn cap(self) -> f32 {
+        match self {
+            Pane::Colour => 380.0,
+            Pane::Navigator => 230.0,
+            Pane::Brushes => 152.0,
+            Pane::Brush | Pane::Pen => 340.0,
+            Pane::Layers => 280.0,
+            Pane::History => 220.0,
+        }
+    }
+}
+
+/// Three stacked tab groups. Tabs move between groups by dragging them onto another
+/// group's header (or with their right-click menu); groups fold to their header.
+pub struct Dock {
+    pub groups: [Vec<Pane>; 3],
+    pub open: [usize; 3],
+    pub folded: [bool; 3],
+    pub hidden: bool,
+    pub width: f32,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            groups: [vec![Pane::Colour, Pane::Navigator], vec![Pane::Brushes, Pane::Brush, Pane::Pen], vec![Pane::Layers, Pane::History]],
+            open: [0; 3],
+            folded: [false; 3],
+            hidden: false,
+            width: 300.0,
+        }
+    }
+}
+
+impl Dock {
+    /// `dock=colour,navigator;brushes,brush,pen;layers,history`, open tabs and folds.
+    pub fn load(s: &crate::settings::Settings) -> Self {
+        let mut d = Self::default();
+        let text = s.text("dock");
+        let parts: Vec<&str> = text.split(';').collect();
+        if parts.len() == 3 {
+            let mut groups: [Vec<Pane>; 3] = Default::default();
+            for (g, part) in parts.iter().enumerate() {
+                for k in part.split(',') {
+                    if let Some(p) = Pane::ALL.iter().find(|p| p.key() == k.trim()) {
+                        if !groups.iter().any(|v| v.contains(p)) {
+                            groups[g].push(*p);
+                        }
+                    }
+                }
+            }
+            // A pane the file forgot goes back into the last group.
+            for p in Pane::ALL {
+                if !groups.iter().any(|v| v.contains(&p)) {
+                    groups[2].push(p);
+                }
+            }
+            d.groups = groups;
+        }
+        let open = s.floats("dock_open");
+        for g in 0..3 {
+            d.open[g] = open.get(g).map(|v| *v as usize).unwrap_or(0).min(d.groups[g].len().saturating_sub(1));
+            d.folded[g] = s.text("dock_folded").as_bytes().get(g) == Some(&b'1');
+        }
+        d.hidden = s.usize("dock_hidden", 0) == 1;
+        d.width = s.f32("dock_width", 300.0).clamp(240.0, 520.0);
+        d
+    }
+
+    pub fn store(&self, s: &mut crate::settings::Settings) {
+        let groups: Vec<String> = self.groups.iter().map(|g| g.iter().map(|p| p.key()).collect::<Vec<_>>().join(",")).collect();
+        s.set("dock", groups.join(";"));
+        s.set_floats("dock_open", &self.open.map(|v| v as f32));
+        s.set("dock_folded", self.folded.iter().map(|f| if *f { '1' } else { '0' }).collect::<String>());
+        s.set("dock_hidden", self.hidden as u8);
+        s.set("dock_width", self.width.round());
+    }
+
+    fn group_of(&self, p: Pane) -> Option<usize> {
+        self.groups.iter().position(|g| g.contains(&p))
+    }
+
+    /// Brings `p` to the front of its group and unfolds the group.
+    pub fn show(&mut self, p: Pane) {
+        if let Some(g) = self.group_of(p) {
+            self.open[g] = self.groups[g].iter().position(|x| *x == p).unwrap_or(0);
+            self.folded[g] = false;
+            self.hidden = false;
+        }
+    }
+
+    fn move_to(&mut self, p: Pane, to: usize) {
+        let Some(from) = self.group_of(p) else { return };
+        if from == to {
+            return;
+        }
+        self.groups[from].retain(|x| *x != p);
+        self.open[from] = self.open[from].min(self.groups[from].len().saturating_sub(1));
+        self.groups[to].push(p);
+        self.open[to] = self.groups[to].len() - 1;
+        self.folded[to] = false;
+    }
+}
+
+/// Command palette: what is typed and which row is highlighted.
+#[derive(Default)]
+pub struct CmdPalette {
+    pub query: String,
+    pub sel: usize,
+}
+
 #[derive(Default)]
 pub struct UiState {
+    pub dock: Dock,
+    /// A tab being dragged to another group.
+    pub tab_drag: Option<Pane>,
+    pub cmd: Option<CmdPalette>,
+    /// The navigator pane was drawn this frame, so its picture is kept up to date.
+    pub nav_shown: bool,
+    /// Private bytes of the process and when they were read (read at most every 2 s,
+    /// and only while frames are drawn anyway).
+    pub mem: Option<(std::time::Instant, u64)>,
     pub rename: Option<(u64, String)>,
     pub props_before: Option<(u64, crate::canvas::LayerProps)>,
     pub layer_drag: Option<usize>,
@@ -47,10 +209,6 @@ pub struct UiState {
     pub palette_zone: u8,
     /// Colour panel: 0 wheel, 1 sliders.
     pub color_mode: u8,
-    /// Lower side panel: 0 layers, 1 history.
-    pub lower_tab: u8,
-    pub brush_window: bool,
-    pub pen_window: bool,
     /// Start screen cards: preview texture and "3 days ago", loaded once per visit.
     pub home_cache: HashMap<PathBuf, HomeEntry>,
     /// What the text tool last drew (text, font, size, colour, alignment), so it is only
@@ -58,6 +216,12 @@ pub struct UiState {
     pub text_sig: String,
     /// The Japanese font is in the UI fonts (only while the text dialog needs it).
     pub cjk_font: bool,
+}
+
+impl UiState {
+    pub fn new(s: &crate::settings::Settings) -> Self {
+        Self { dock: Dock::load(s), ..Default::default() }
+    }
 }
 
 pub struct HomeEntry {
@@ -105,103 +269,76 @@ pub fn wants_cjk(text: &str) -> bool {
 
 pub fn setup_style(ctx: &egui::Context) {
     setup_fonts(ctx, false);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = Color32::from_rgb(36, 37, 42);
-    v.extreme_bg_color = PANEL_DARK;
-    v.faint_bg_color = Color32::from_rgb(34, 35, 40);
-    v.window_stroke = Stroke::new(1.0, LINE);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.55);
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
-        w.corner_radius = CornerRadius::same(6);
-    }
-    v.widgets.inactive.bg_fill = Color32::from_rgb(44, 46, 52);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 42, 47);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(56, 58, 66);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 54, 61);
-    v.widgets.active.bg_fill = ACCENT.linear_multiply(0.8);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    // Thin rails with a small round knob, like Photoshop and Krita, not chunky bars.
-    v.slider_trailing_fill = true;
-    v.selection.bg_fill = Color32::from_rgb(196, 92, 72);
-    v.handle_shape = egui::style::HandleShape::Circle;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 216, 222));
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(52, 54, 61));
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(78, 80, 90));
-    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
-    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(130) };
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 5.0);
-        s.spacing.button_padding = vec2(9.0, 4.0);
-        s.spacing.slider_width = 120.0;
-        s.spacing.slider_rail_height = 4.0;
-        s.spacing.interact_size.y = 22.0;
-        s.spacing.menu_margin = egui::Margin::same(6);
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.0));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
-    });
+    theme::apply(ctx);
+}
+
+/// Private bytes of this process (what Task Manager calls the commit size).
+#[cfg(windows)]
+fn private_bytes() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) };
+    if ok != 0 { c.PrivateUsage as u64 } else { 0 }
+}
+
+#[cfg(not(windows))]
+fn private_bytes() -> u64 {
+    0
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(title).size(theme::SMALL).color(th().text_dim).strong());
+    ui.add_space(2.0);
 }
 
 fn c32(c: [f32; 3]) -> Color32 {
     Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(title.to_uppercase()).size(10.5).color(TEXT_DIM).strong());
-    ui.add_space(2.0);
-}
 
 impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let t = th();
+        self.ui.nav_shown = false;
+        let bar = |fill: Color32, x: i8, y: i8| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y));
         if self.home {
             self.canvas_rect.set(Rect::NOTHING);
-            egui::Panel::top("menu")
-                .frame(egui::Frame::new().fill(PANEL_DARK).inner_margin(egui::Margin::symmetric(8, 4)))
-                .show(ui, |ui| self.top_bar(ui));
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(Color32::from_rgb(22, 23, 26)))
-                .show(ui, |ui| self.home_screen(ui));
+            egui::Panel::top("menu").frame(bar(t.chrome, 8, 2)).show(ui, |ui| self.top_bar(ui));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor)).show(ui, |ui| self.home_screen(ui));
+            self.command_palette(&ctx);
             self.dialogs(&ctx);
             self.pen_cursor(&ctx);
             return;
         }
         if !self.ui_hidden {
-            egui::Panel::top("menu")
-                .frame(egui::Frame::new().fill(PANEL_DARK).inner_margin(egui::Margin::symmetric(8, 4)))
-                .show(ui, |ui| self.top_bar(ui));
-            egui::Panel::top("options")
-                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(12, 5)).stroke(Stroke::new(1.0, LINE)))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| self.tool_options(ui));
+            egui::Panel::top("menu").show_separator_line(false).frame(bar(t.chrome, 8, 2)).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(24.0);
+                    self.tool_options(ui)
                 });
-            egui::Panel::bottom("status")
-                .frame(egui::Frame::new().fill(PANEL_DARK).inner_margin(egui::Margin::symmetric(10, 3)))
-                .show(ui, |ui| self.status_bar(ui));
-            egui::Panel::left("tools")
-                .resizable(false)
-                .exact_size(54.0)
-                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(6, 8)))
-                .show(ui, |ui| self.toolbar(ui));
-            egui::Panel::right("side")
-                .default_size(292.0)
-                .size_range(250.0..=480.0)
-                .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(10, 8)))
-                .show(ui, |ui| self.side_panel(ui));
+            });
+            egui::Panel::bottom("status").frame(bar(t.chrome, 8, 1)).show(ui, |ui| self.status_bar(ui));
+            egui::Panel::left("tools").resizable(false).exact_size(44.0).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui));
+            if !self.ui.dock.hidden {
+                let w = egui::Panel::right("dock")
+                    .default_size(self.ui.dock.width)
+                    .size_range(240.0..=520.0)
+                    .frame(egui::Frame::new().fill(t.panel))
+                    .show(ui, |ui| self.dock(ui))
+                    .response
+                    .rect
+                    .width();
+                self.ui.dock.width = w;
+            }
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
-        if !self.ui_hidden {
-            self.side_windows(&ctx);
-        }
         self.popup_palette(&ctx);
+        self.command_palette(&ctx);
         self.dialogs(&ctx);
         self.pen_cursor(&ctx);
     }
@@ -236,12 +373,48 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
+        let t = th();
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            ui.set_min_height(26.0);
+            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             draw_logo(ui.painter(), r);
-            ui.label(egui::RichText::new("Fude").strong().size(14.0));
-            ui.add_space(6.0);
-            egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
+            ui.add_space(2.0);
+            let full = ui.max_rect();
+            let menus_end = egui::MenuBar::new()
+                .ui(ui, |ui| {
+                    self.menus(ui);
+                    ui.cursor().min.x
+                })
+                .inner;
+            // Command search in the middle of the bar, like the search in Visual Studio.
+            let w = 340.0f32.min(full.max.x - menus_end - 240.0);
+            if w > 140.0 {
+                let x0 = (full.center().x - w * 0.5).max(menus_end + 16.0);
+                let r = Rect::from_min_size(pos2(x0, full.center().y - 11.0), vec2(w, 22.0));
+                let resp = ui.interact(r, ui.scope_id().with("command-search"), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS), if resp.hovered() { t.hover } else { t.raised });
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if resp.hovered() { t.accent } else { t.line }), StrokeKind::Inside);
+                theme::icon(p, Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(13.0, 13.0)), Icon::Search, t.text_dim);
+                p.text(pos2(r.min.x + 28.0, r.center().y), Align2::LEFT_CENTER, "Search commands", FontId::proportional(theme::SMALL), t.text_dim);
+                p.text(pos2(r.max.x - 8.0, r.center().y), Align2::RIGHT_CENTER, "Ctrl+Shift+P", FontId::proportional(11.0), t.text_faint);
+                if resp.on_hover_cursor(CursorIcon::Text).clicked() {
+                    self.actions.push(Action::CommandPalette);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let light = theme::is_light();
+                let tip = if light { "Dark theme" } else { "Light theme" };
+                if theme::icon_button(ui, if light { Icon::Moon } else { Icon::Sun }, 24.0, false, tip).clicked() {
+                    self.actions.push(Action::Theme(!light));
+                }
+                if !self.home {
+                    let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
+                    let dirty = if self.is_dirty() { "  \u{25CF}" } else { "" };
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("{name}{dirty}")).size(theme::SMALL).color(t.text_dim));
+                }
+            });
         });
     }
 
@@ -402,16 +575,28 @@ impl App {
                 ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
             });
             ui.separator();
-            self.item(ui, "Hide panels", "Tab", Action::ToggleUi);
+            self.item(ui, "Command palette...", "", Action::CommandPalette);
+            ui.menu_button("Tool windows", |ui| {
+                for pane in Pane::ALL {
+                    if ui.button(pane.name()).clicked() {
+                        self.ui.dock.show(pane);
+                        ui.close();
+                    }
+                }
+            });
+            self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
+            self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
+            ui.separator();
+            let light = theme::is_light();
+            self.item(ui, &tick(!light, "Dark theme"), "", Action::Theme(false));
+            self.item(ui, &tick(light, "Light theme"), "", Action::Theme(true));
         });
         ui.menu_button("Help", |ui| self.help_menu(ui));
     }
 
     fn help_menu(&mut self, ui: &mut Ui) {
-        if ui.button("Shortcuts and tablet setup").clicked() {
-            self.dialog = Dialog::Shortcuts;
-            ui.close();
-        }
+        self.item(ui, "Command palette...", "", Action::CommandPalette);
+        self.item(ui, "Shortcuts and tablet setup", "", Action::Shortcuts);
         ui.separator();
         if ui.button("Report a problem...").clicked() {
             open_url(ISSUES_URL);
@@ -421,10 +606,7 @@ impl App {
             open_url(KOFI_URL);
             ui.close();
         }
-        if ui.button("About Fude").clicked() {
-            self.dialog = Dialog::About;
-            ui.close();
-        }
+        self.item(ui, "About Fude", "", Action::About);
     }
 
     fn tool_options(&mut self, ui: &mut Ui) {
@@ -447,13 +629,13 @@ impl App {
                     self.canvas.update_transform();
                 }
                 ui.add_space(8.0);
-                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Enter").clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Enter").clicked() {
                     self.actions.push(Action::TransformApply);
                 }
                 if ui.button("Cancel").on_hover_text("Esc").clicked() {
                     self.actions.push(Action::TransformCancel);
                 }
-                ui.label(egui::RichText::new("Drag the points, drag anywhere else to move").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Drag the points, drag anywhere else to move").color(th().text_dim));
                 return;
             }
             if switched {
@@ -486,19 +668,19 @@ impl App {
                 self.canvas.update_transform();
             }
             ui.add_space(8.0);
-            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Enter").clicked() {
+            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Enter").clicked() {
                 self.actions.push(Action::TransformApply);
             }
             if ui.button("Cancel").on_hover_text("Esc").clicked() {
                 self.actions.push(Action::TransformCancel);
             }
-            ui.label(egui::RichText::new("Shift: free corners, 15° steps").color(TEXT_DIM));
+            ui.label(egui::RichText::new("Shift: free corners, 15° steps").color(th().text_dim));
             return;
         }
         match self.tool {
             Tool::Brush | Tool::Eraser => {
                 let name = self.current_brush().name.clone();
-                ui.label(egui::RichText::new(name).color(TEXT_DIM));
+                ui.label(egui::RichText::new(name).color(th().text_dim));
                 let b = self.current_brush_mut();
                 ui.add_space(6.0);
                 ui.label("Size");
@@ -549,8 +731,8 @@ impl App {
                 }
                 ui.separator();
                 let name = self.brush.name.clone();
-                ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(TEXT_DIM));
-                ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(TEXT_DIM));
+                ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(th().text_dim));
+                ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(th().text_dim));
             }
             Tool::Gradient => {
                 ui.selectable_value(&mut self.grad_radial, false, "Linear");
@@ -561,7 +743,7 @@ impl App {
                 ui.separator();
                 ui.label("Opacity");
                 pct_slider(ui, &mut self.grad_opacity, "");
-                ui.label(egui::RichText::new("Drag across the canvas, Shift snaps to 15°").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Drag across the canvas, Shift snaps to 15°").color(th().text_dim));
             }
             Tool::Picker => {
                 ui.checkbox(&mut self.pick_merged, "Sample all layers");
@@ -570,10 +752,10 @@ impl App {
                 for (m, l) in [(SelMode::Replace, "New"), (SelMode::Add, "Add"), (SelMode::Subtract, "Subtract"), (SelMode::Intersect, "Intersect")] {
                     ui.selectable_value(&mut self.sel_mode, m, l);
                 }
-                ui.label(egui::RichText::new("Shift adds, Alt subtracts").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Shift adds, Alt subtracts").color(th().text_dim));
             }
             Tool::Move => {
-                ui.label(egui::RichText::new("Drag to move the active layer").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Drag to move the active layer").color(th().text_dim));
             }
             Tool::Text => {
                 let fonts = crate::text::fonts();
@@ -589,50 +771,61 @@ impl App {
                 ui.selectable_value(&mut self.text_align, 0, "Left");
                 ui.selectable_value(&mut self.text_align, 1, "Centre");
                 ui.selectable_value(&mut self.text_align, 2, "Right");
-                ui.label(egui::RichText::new("Click on the canvas to place text in the foreground colour").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Click on the canvas to place text in the foreground colour").color(th().text_dim));
             }
             Tool::Hand | Tool::Zoom | Tool::Rotate => {
-                ui.label(egui::RichText::new("Wheel zooms  ·  Space pans  ·  Shift+Space or R rotates  ·  Ctrl+Space zooms by dragging").color(TEXT_DIM));
+                ui.label(egui::RichText::new("Wheel zooms  ·  Space pans  ·  Shift+Space or R rotates  ·  Ctrl+Space zooms by dragging").color(th().text_dim));
             }
         }
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
+        let t = th();
+        let left = ui.max_rect().min.x - 4.0;
         ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
                 if i == 6 || i == 7 || i == 11 || i == 12 {
-                    ui.add_space(4.0);
+                    ui.add_space(3.0);
                     let r = ui.available_rect_before_wrap();
-                    ui.painter().hline(r.x_range().shrink(6.0), r.top(), Stroke::new(1.0, LINE));
-                    ui.add_space(5.0);
+                    ui.painter().hline(r.x_range().shrink(6.0), r.top() + 0.5, Stroke::new(1.0, t.line));
+                    ui.add_space(4.0);
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 38.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 32.0), Sense::click());
                 let selected = self.tool == *tool;
+                let p = ui.painter();
                 let bg = if selected {
-                    ACCENT.linear_multiply(0.85)
+                    t.select
+                } else if resp.is_pointer_button_down_on() {
+                    t.pressed
                 } else if resp.hovered() {
-                    Color32::from_rgb(52, 54, 61)
+                    t.hover
                 } else {
                     Color32::TRANSPARENT
                 };
-                ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
-                let fg = if selected { Color32::WHITE } else { Color32::from_rgb(200, 202, 210) };
-                draw_icon(ui.painter(), rect.shrink(9.0), *tool, fg);
+                p.rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
+                if selected {
+                    p.rect_filled(Rect::from_min_size(pos2(left, rect.min.y + 7.0), vec2(2.0, rect.height() - 14.0)), CornerRadius::same(1), t.accent);
+                }
+                let fg = if selected || resp.hovered() { t.text } else { t.text_dim };
+                theme::icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), Icon::Tool(*tool), fg);
                 if resp.clicked() {
                     self.tool = *tool;
                 }
                 resp.on_hover_text(format!("{name}   {keys}"));
             }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             // Foreground / background colours.
-            let (rect, resp) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::click());
-            let bg_r = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(24.0, 24.0));
-            let fg_r = Rect::from_min_size(rect.min + vec2(2.0, 2.0), vec2(24.0, 24.0));
+            let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+            let bg_r = Rect::from_min_size(rect.min + vec2(13.0, 13.0), vec2(20.0, 20.0));
+            let fg_r = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(20.0, 20.0));
             let p = ui.painter();
-            p.rect_filled(bg_r, CornerRadius::same(5), c32(self.bg));
-            p.rect_stroke(bg_r, CornerRadius::same(5), Stroke::new(1.5, PANEL_DARK), StrokeKind::Outside);
-            p.rect_filled(fg_r, CornerRadius::same(5), c32(self.color));
-            p.rect_stroke(fg_r, CornerRadius::same(5), Stroke::new(1.5, PANEL_DARK), StrokeKind::Outside);
+            let rim = Stroke::new(1.0, if t.light { Color32::from_black_alpha(70) } else { Color32::from_white_alpha(60) });
+            p.rect_filled(bg_r, CornerRadius::same(2), c32(self.bg));
+            p.rect_stroke(bg_r, CornerRadius::same(2), rim, StrokeKind::Inside);
+            p.rect_filled(fg_r.expand(1.5), CornerRadius::same(3), t.chrome);
+            p.rect_filled(fg_r, CornerRadius::same(2), c32(self.color));
+            p.rect_stroke(fg_r, CornerRadius::same(2), rim, StrokeKind::Inside);
             if resp.clicked() {
                 std::mem::swap(&mut self.color, &mut self.bg);
                 let c = self.color;
@@ -642,70 +835,193 @@ impl App {
         });
     }
 
-    fn side_panel(&mut self, ui: &mut Ui) {
-        let total = ui.available_height();
-        let top_h = (total * 0.58).max(300.0);
-        egui::ScrollArea::vertical().id_salt("side-top").max_height(top_h).auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                section(ui, "Colour");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (k, name) in [(1u8, "Sliders"), (0u8, "Wheel")] {
-                        let on = self.ui.color_mode == k;
-                        let t = egui::RichText::new(name).size(11.0).color(if on { Color32::WHITE } else { TEXT_DIM });
-                        if ui.add(egui::Button::new(t).selected(on).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).clicked() {
+    /// The dock: up to three stacked tab groups. The last open group that holds a list
+    /// (layers, history) takes the height that is left.
+    fn dock(&mut self, ui: &mut Ui) {
+        const HEADER: f32 = 28.0;
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let groups: Vec<usize> = (0..3).filter(|&g| !self.ui.dock.groups[g].is_empty()).collect();
+        let pane_of = |d: &Dock, g: usize| d.groups[g][d.open[g].min(d.groups[g].len() - 1)];
+        let unfolded: Vec<usize> = groups.iter().copied().filter(|&g| !self.ui.dock.folded[g]).collect();
+        let filler = unfolded.iter().rev().copied().find(|&g| pane_of(&self.ui.dock, g).fills()).or(unfolded.last().copied());
+        let mut headers: Vec<(usize, Rect)> = Vec::with_capacity(3);
+        let mut changed = false;
+        for (k, &g) in groups.iter().enumerate() {
+            let (hr, ch) = self.dock_header(ui, g, k == 0);
+            headers.push((g, hr));
+            changed |= ch;
+            if self.ui.dock.folded[g] {
+                continue;
+            }
+            let pane = pane_of(&self.ui.dock, g);
+            let later = &groups[k + 1..];
+            let mut reserve = later.len() as f32 * HEADER;
+            if filler.is_some_and(|f| later.contains(&f)) {
+                reserve += 140.0;
+            }
+            let avail = (ui.available_height() - reserve).max(60.0);
+            let fill = Some(g) == filler;
+            let h = if fill { avail } else { pane.cap().min(avail) };
+            self.pane_body(ui, pane, h, fill);
+        }
+        // A tab dragged onto another group's header moves there.
+        if let Some(pane) = self.ui.tab_drag {
+            let pos = ui.ctx().pointer_latest_pos();
+            if let Some(pos) = pos {
+                if let Some((_, r)) = headers.iter().find(|(_, r)| r.contains(pos)) {
+                    ui.painter().rect_stroke(*r, CornerRadius::ZERO, Stroke::new(1.0, th().accent), StrokeKind::Inside);
+                }
+                let g = ui.painter().layout_no_wrap(pane.name().into(), FontId::proportional(theme::SMALL), th().text);
+                let lr = Rect::from_min_size(pos + vec2(12.0, 8.0), g.size() + vec2(16.0, 8.0));
+                let fp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("tab-drag")));
+                fp.rect_filled(lr, CornerRadius::same(theme::RADIUS), th().raised);
+                fp.rect_stroke(lr, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, th().accent), StrokeKind::Inside);
+                fp.galley(lr.min + vec2(8.0, 4.0), g, th().text);
+            }
+            if !ui.input(|i| i.pointer.any_down()) {
+                if let Some((to, _)) = pos.and_then(|p| headers.iter().find(|(_, r)| r.contains(p))) {
+                    self.ui.dock.move_to(pane, *to);
+                    changed = true;
+                }
+                self.ui.tab_drag = None;
+            }
+        }
+        if changed && self.persist {
+            self.save_settings();
+        }
+    }
+
+    /// Tabs of group `g` with a fold button on the right. Returns the header rectangle and
+    /// whether the layout changed.
+    fn dock_header(&mut self, ui: &mut Ui, g: usize, first: bool) -> (Rect, bool) {
+        let t = th();
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::ZERO, t.chrome);
+        if !first {
+            p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, t.line));
+        }
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, t.line));
+        let mut changed = false;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = 0.0;
+        child.add_space(2.0);
+        let folded = self.ui.dock.folded[g];
+        let panes = self.ui.dock.groups[g].clone();
+        let names = ["top", "middle", "bottom"];
+        for (k, pane) in panes.iter().enumerate() {
+            let on = k == self.ui.dock.open[g];
+            let resp = theme::tab(&mut child, pane.name(), on && !folded);
+            if resp.clicked() {
+                if on && !folded {
+                    // A click on the open tab folds the group, like a header.
+                    self.ui.dock.folded[g] = true;
+                } else {
+                    self.ui.dock.open[g] = k;
+                    self.ui.dock.folded[g] = false;
+                }
+                changed = true;
+            }
+            if resp.drag_started() {
+                self.ui.tab_drag = Some(*pane);
+            }
+            resp.context_menu(|ui| {
+                for (to, n) in names.iter().enumerate() {
+                    if to != g && ui.button(format!("Move to the {n} group")).clicked() {
+                        self.ui.dock.move_to(*pane, to);
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+        }
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(4.0);
+            let (ic, tip) = if folded { (Icon::ChevronRight, "Unfold") } else { (Icon::ChevronDown, "Fold") };
+            if theme::icon_button(ui, ic, 20.0, false, tip).clicked() {
+                self.ui.dock.folded[g] = !folded;
+                changed = true;
+            }
+        });
+        (rect, changed)
+    }
+
+    fn pane_body(&mut self, ui: &mut Ui, pane: Pane, h: f32, fill: bool) {
+        let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6));
+        if fill || pane.fills() {
+            let w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            frame.show(&mut child, |ui| {
+                if pane.fills() {
+                    self.pane_ui(ui, pane);
+                } else {
+                    egui::ScrollArea::vertical().id_salt(pane.key()).auto_shrink([false, false]).show(ui, |ui| self.pane_ui(ui, pane));
+                }
+            });
+        } else {
+            egui::ScrollArea::vertical().id_salt(pane.key()).max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+                frame.show(ui, |ui| self.pane_ui(ui, pane));
+            });
+        }
+    }
+
+    fn pane_ui(&mut self, ui: &mut Ui, pane: Pane) {
+        ui.spacing_mut().item_spacing = vec2(theme::PAD, theme::GAP);
+        match pane {
+            Pane::Colour => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (k, name) in [(0u8, "Wheel"), (1u8, "Sliders")] {
+                        if theme::tab(ui, name, self.ui.color_mode == k).clicked() {
                             self.ui.color_mode = k;
                         }
                     }
                 });
-            });
-            self.color_panel(ui);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                section(ui, if self.tool == Tool::Eraser { "Erasers" } else { "Brushes" });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let pen = egui::RichText::new("Pen").size(11.0);
-                    if ui.add(egui::Button::new(pen).selected(self.ui.pen_window).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).on_hover_text("Pressure curve, pen button, left-handed mode").clicked() {
-                        self.ui.pen_window = !self.ui.pen_window;
-                    }
-                    let set = egui::RichText::new("Settings").size(11.0);
-                    if ui.add(egui::Button::new(set).selected(self.ui.brush_window).frame_when_inactive(false).min_size(vec2(0.0, 18.0))).on_hover_text("Everything about the current brush").clicked() {
-                        self.ui.brush_window = !self.ui.brush_window;
-                    }
-                });
-            });
-            // Whole rows only: a tile cut in half looks broken.
-            let used = ui.min_rect().height();
-            let row = 50.0;
-            let rows = (((top_h - used - 4.0) / row).floor()).max(2.0);
-            egui::ScrollArea::vertical().id_salt("brush-list").max_height(rows * row - 6.0).auto_shrink([false, true]).show(ui, |ui| self.brush_panel(ui));
-        });
-        ui.add_space(6.0);
-        let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
-        ui.add_space(6.0);
+                ui.add_space(4.0);
+                self.color_panel(ui);
+            }
+            Pane::Navigator => self.nav_pane(ui),
+            Pane::Brushes => self.brush_panel(ui),
+            Pane::Brush => self.brush_settings(ui),
+            Pane::Pen => self.pen_panel(ui),
+            Pane::Layers => self.layers_panel(ui),
+            Pane::History => self.history_panel(ui),
+        }
+    }
+
+    /// The whole picture with the visible part framed; a drag moves the view.
+    fn nav_pane(&mut self, ui: &mut Ui) {
+        self.ui.nav_shown = true;
+        let [nw, nh] = crate::app::NAV_SIZE;
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, w * nh as f32 / nw as f32), Sense::click_and_drag());
+        match self.thumbs.get(&crate::app::NAV_THUMB).map(|t| t.id) {
+            Some(tid) => self.navigator_body(ui, r, resp, tid),
+            None => {
+                ui.painter().rect_filled(r, CornerRadius::ZERO, th().editor);
+                // The picture is made with the next frame.
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (k, name) in [(0u8, "LAYERS"), (1u8, "HISTORY")] {
-                let on = self.ui.lower_tab == k;
-                let t = egui::RichText::new(name).size(10.5).strong().color(if on { Color32::WHITE } else { TEXT_DIM });
-                let resp = ui.add(egui::Button::new(t).frame_when_inactive(false).min_size(vec2(0.0, 18.0)));
-                if on {
-                    let b = resp.rect;
-                    ui.painter().hline(b.x_range().shrink(6.0), b.bottom() + 1.0, Stroke::new(2.0, ACCENT));
-                }
-                if resp.clicked() {
-                    self.ui.lower_tab = k;
-                }
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if theme::icon_button(ui, Icon::Minus, 22.0, false, "Zoom out   Ctrl+-").clicked() {
+                self.actions.push(Action::ZoomOut);
+            }
+            ui.spacing_mut().slider_width = (ui.available_width() - 30.0).max(40.0);
+            let mut z = self.view.zoom;
+            if ui.add(egui::Slider::new(&mut z, MIN_ZOOM..=MAX_ZOOM).logarithmic(true).show_value(false)).changed() {
+                self.goal = None;
+                self.set_zoom(z);
+            }
+            if theme::icon_button(ui, Icon::Add, 22.0, false, "Zoom in   Ctrl++").clicked() {
+                self.actions.push(Action::ZoomIn);
             }
         });
-        ui.add_space(4.0);
-        if self.ui.lower_tab == 1 {
-            self.history_panel(ui);
-        } else {
-            self.layers_panel(ui);
-        }
     }
 
     /// Every step that can be undone, oldest at the top; a click goes back or forward to it.
@@ -719,17 +1035,18 @@ impl App {
                 let w = ui.available_width();
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
                 let p = ui.painter();
+                let t = th();
                 let bg = if state == 1 {
-                    Color32::from_rgb(60, 47, 45)
+                    t.select
                 } else if resp.hovered() {
-                    Color32::from_rgb(42, 44, 50)
+                    t.hover
                 } else {
                     Color32::TRANSPARENT
                 };
-                p.rect_filled(r, CornerRadius::same(5), bg);
-                let col = if state == 2 { Color32::from_rgb(96, 98, 106) } else { Color32::from_rgb(220, 222, 228) };
-                p.circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, if state == 1 { ACCENT } else { col.linear_multiply(0.6) });
-                p.text(pos2(r.min.x + 24.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), col);
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS), bg);
+                let col = if state == 2 { t.text_faint } else { t.text };
+                p.circle_filled(pos2(r.min.x + 12.0, r.center().y), 3.0, if state == 1 { t.accent } else { t.text_faint });
+                p.text(pos2(r.min.x + 24.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(theme::SMALL), col);
                 resp.clicked()
             };
             let n = done.len() as isize;
@@ -759,34 +1076,6 @@ impl App {
                     self.actions.push(Action::Redo);
                 }
             }
-        }
-    }
-
-    /// Brush settings and pen settings float in their own small windows.
-    fn side_windows(&mut self, ctx: &egui::Context) {
-        let anchor = self.canvas_rect.get().right_top() + vec2(-12.0, 12.0);
-        if self.ui.brush_window {
-            let mut open = true;
-            egui::Window::new("Brush settings")
-                .open(&mut open)
-                .resizable(false)
-                .collapsible(false)
-                .default_pos(anchor - vec2(330.0, 0.0))
-                .show(ctx, |ui| self.brush_settings(ui));
-            self.ui.brush_window = open;
-        }
-        if self.ui.pen_window {
-            let mut open = true;
-            egui::Window::new("Pen and pressure")
-                .open(&mut open)
-                .resizable(false)
-                .collapsible(false)
-                .default_pos(anchor - vec2(330.0, -40.0))
-                .show(ctx, |ui| {
-                    ui.set_max_width(300.0);
-                    self.pen_panel(ui)
-                });
-            self.ui.pen_window = open;
         }
     }
 
@@ -821,7 +1110,7 @@ impl App {
                 }
             }
             let hsv = rgb_to_hsv(self.color);
-            ui.label(egui::RichText::new(format!("H{:.0} S{:.0} V{:.0}", self.hsv[0] * 360.0, hsv[1] * 100.0, hsv[2] * 100.0)).color(TEXT_DIM).size(11.0));
+            ui.label(egui::RichText::new(format!("H{:.0} S{:.0} V{:.0}", self.hsv[0] * 360.0, hsv[1] * 100.0, hsv[2] * 100.0)).color(th().text_dim).size(11.0));
         });
         ui.add_space(4.0);
         // Palette row: recent colours or a saved palette.
@@ -866,7 +1155,7 @@ impl App {
         if let Some(i) = self.palette_sel {
             if let Some(p) = self.palettes.get_mut(i) {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Name").color(TEXT_DIM).size(11.0));
+                    ui.label(egui::RichText::new("Name").color(th().text_dim).size(11.0));
                     save |= ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(140.0)).lost_focus();
                 });
             }
@@ -893,7 +1182,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with(("swatch", k)), Sense::click());
             let p = ui.painter();
             p.rect_filled(r, CornerRadius::same(4), c32(*c));
-            let rim = if resp.hovered() { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, Color32::from_white_alpha(26)) };
+            let rim = if resp.hovered() { Stroke::new(1.5, th().text) } else { Stroke::new(1.0, if th().light { Color32::from_black_alpha(40) } else { Color32::from_white_alpha(26) }) };
             p.rect_stroke(r, CornerRadius::same(4), rim, StrokeKind::Inside);
             if resp.secondary_clicked() {
                 remove = Some(k);
@@ -958,20 +1247,21 @@ Right click removes it" } else { "" };
                     }
                     let b = &list[i];
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+                    let t = th();
                     let bg = if i == sel {
-                        Color32::from_rgb(58, 46, 44)
+                        t.select
                     } else if resp.hovered() {
-                        Color32::from_rgb(46, 48, 54)
+                        t.hover
                     } else {
-                        Color32::from_rgb(38, 39, 44)
+                        t.raised
                     };
                     let p = ui.painter();
-                    p.rect_filled(r, CornerRadius::same(7), bg);
+                    p.rect_filled(r, CornerRadius::same(theme::RADIUS), bg);
                     if i == sel {
-                        p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                        p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, t.accent), StrokeKind::Inside);
                     }
                     brush_preview(p, Rect::from_min_max(r.min + vec2(8.0, 5.0), pos2(r.max.x - 8.0, r.min.y + 26.0)), b);
-                    p.text(pos2(r.min.x + 8.0, r.max.y - 5.0), Align2::LEFT_BOTTOM, &b.name, FontId::proportional(11.0), Color32::from_rgb(210, 212, 220));
+                    p.text(pos2(r.min.x + 8.0, r.max.y - 5.0), Align2::LEFT_BOTTOM, &b.name, FontId::proportional(11.0), th().text);
                     if resp.clicked() {
                         chosen = Some(i);
                     }
@@ -1176,7 +1466,7 @@ Right click removes it" } else { "" };
             Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
             None => "Wintab: no driver found (Windows Ink only)".to_string(),
         };
-        ui.label(egui::RichText::new(info).color(TEXT_DIM).size(11.0));
+        ui.label(egui::RichText::new(info).color(th().text_dim).size(11.0));
     }
 
     fn pen_panel(&mut self, ui: &mut Ui) {
@@ -1198,7 +1488,7 @@ Right click removes it" } else { "" };
                 }
             });
         });
-        ui.label(egui::RichText::new("Drag the two handles. Light touch on the left, full pressure on the right.").color(TEXT_DIM).size(11.0));
+        ui.label(egui::RichText::new("Drag the two handles. Light touch on the left, full pressure on the right.").color(th().text_dim).size(11.0));
         ui.horizontal(|ui| {
             ui.label("Pen button");
             egui::ComboBox::from_id_salt("barrel")
@@ -1227,14 +1517,14 @@ Right click removes it" } else { "" };
             self.set_lefty(lefty);
         }
         if self.lefty {
-            ui.label(egui::RichText::new("Fude flips pen position and tilt. Best results with the tablet mapped to the screen Fude runs on. For every other app, rotate the work area in the tablet driver instead.").color(TEXT_DIM).size(11.0));
+            ui.label(egui::RichText::new("Fude flips pen position and tilt. Best results with the tablet mapped to the screen Fude runs on. For every other app, rotate the work area in the tablet driver instead.").color(th().text_dim).size(11.0));
         }
 ui.add_space(4.0);
         self.tablet_prefs(ui);
                 let (txt, col) = if crate::pen::seen() {
             ("Windows Ink pen detected", Color32::from_rgb(120, 200, 140))
         } else {
-            ("No pen input yet. Touch the tablet, or enable Windows Ink in the tablet driver.", TEXT_DIM)
+            ("No pen input yet. Touch the tablet, or enable Windows Ink in the tablet driver.", th().text_dim)
         };
         ui.label(egui::RichText::new(txt).color(col).size(11.0));
     }
@@ -1293,27 +1583,27 @@ ui.add_space(4.0);
         // Buttons
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if icon_button(ui, LayerIcon::Add, "New layer   Ctrl+Shift+N") {
+            if theme::icon_button(ui, Icon::Add, 26.0, false, "New layer   Ctrl+Shift+N").clicked() {
                 self.actions.push(Action::NewLayer);
             }
-            if icon_button(ui, LayerIcon::Group, "Put the layer in a new group   Ctrl+G") {
+            if theme::icon_button(ui, Icon::Folder, 26.0, false, "Put the layer in a new group   Ctrl+G").clicked() {
                 self.actions.push(Action::GroupLayer);
             }
-            if icon_button(ui, LayerIcon::Duplicate, "Duplicate   Ctrl+J") {
+            if theme::icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate   Ctrl+J").clicked() {
                 self.actions.push(Action::DuplicateLayer);
             }
             let merge_tip = if self.canvas.active_is_group() { "Flatten the group into one layer   Ctrl+E" } else { "Merge down   Ctrl+E" };
-            if icon_button(ui, LayerIcon::Merge, merge_tip) {
+            if theme::icon_button(ui, Icon::Merge, 26.0, false, merge_tip).clicked() {
                 self.actions.push(Action::MergeDown);
             }
-            if icon_button(ui, LayerIcon::Up, "Move layer up (into and out of groups)") {
+            if theme::icon_button(ui, Icon::Up, 26.0, false, "Move layer up (into and out of groups)").clicked() {
                 self.actions.push(Action::MoveLayerUp);
             }
-            if icon_button(ui, LayerIcon::Down, "Move layer down (into and out of groups)") {
+            if theme::icon_button(ui, Icon::Down, 26.0, false, "Move layer down (into and out of groups)").clicked() {
                 self.actions.push(Action::MoveLayerDown);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, LayerIcon::Delete, "Delete layer") {
+                if theme::icon_button(ui, Icon::Delete, 26.0, false, "Delete layer").clicked() {
                     self.actions.push(Action::DeleteLayer);
                 }
             });
@@ -1350,25 +1640,25 @@ ui.add_space(4.0);
                 let selected = i == self.canvas.active;
                 let p = ui.painter().clone();
                 let bg = if selected {
-                    Color32::from_rgb(60, 47, 45)
+                    th().select
                 } else if resp.hovered() {
-                    Color32::from_rgb(42, 44, 50)
+                    th().hover
                 } else {
-                    Color32::from_rgb(35, 36, 41)
+                    Color32::TRANSPARENT
                 };
-                p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), CornerRadius::same(6), bg);
-                if selected {
-                    p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, rect.height() - 12.0)), CornerRadius::same(2), ACCENT);
+                p.rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
+                if !selected {
+                    p.hline(rect.x_range().shrink(4.0), rect.bottom() - 0.5, Stroke::new(1.0, th().line.gamma_multiply(0.5)));
                 }
                 // Guide lines show which group a row belongs to.
                 for d in 0..depth[i] {
                     let x = rect.min.x + 40.0 + d as f32 * 14.0;
-                    p.line_segment([pos2(x, rect.min.y), pos2(x, rect.max.y)], Stroke::new(1.0, LINE));
+                    p.line_segment([pos2(x, rect.min.y), pos2(x, rect.max.y)], Stroke::new(1.0, th().line));
                 }
                 // Eye
                 let eye = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(24.0, 24.0));
                 let eye_resp = ui.interact(eye, ui.scope_id().with(("eye", id)), Sense::click());
-                draw_eye(&p, eye, visible, if eye_resp.hovered() { Color32::WHITE } else { TEXT_DIM });
+                draw_eye(&p, eye, visible, if eye_resp.hovered() { th().text } else { th().text_dim });
                 if eye_resp.clicked() {
                     self.canvas.layers[i].visible = !visible;
                     self.canvas.mark_all_dirty();
@@ -1379,7 +1669,7 @@ ui.add_space(4.0);
                     // Open/close arrow and a folder in place of the thumbnail.
                     let ar = Rect::from_center_size(pos2(x0 + 9.0, rect.center().y), vec2(18.0, 22.0));
                     let r = ui.interact(ar, ui.scope_id().with(("fold", id)), Sense::click());
-                    let col = if r.hovered() { Color32::WHITE } else { TEXT_DIM };
+                    let col = if r.hovered() { th().text } else { th().text_dim };
                     let c = ar.center();
                     let tri = if open {
                         vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
@@ -1391,7 +1681,7 @@ ui.add_space(4.0);
                         self.canvas.layers[i].open = !open;
                     }
                     arrow_resp = Some(r);
-                    draw_folder(&p, pos2(x0 + 34.0, rect.center().y), 20.0, Stroke::new(1.5, Color32::from_rgb(214, 170, 92)));
+                    theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::STROKE, th().text_dim));
                     x0 + 54.0
                 } else {
                     // Thumbnail, indented with a hook arrow when clipped to the layer below
@@ -1399,40 +1689,40 @@ ui.add_space(4.0);
                     if clipped {
                         let x = x0 + 4.0;
                         let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
-                        let st = Stroke::new(1.5, ACCENT);
+                        let st = Stroke::new(1.5, th().accent);
                         p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
                         p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                     }
-                    let th = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
-                    p.rect_filled(th, CornerRadius::same(3), PANEL_DARK);
+                    let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
+                    p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
                     if let Some(t) = self.thumbs.get(&id) {
-                        p.image(t.id, th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
                     let (has_mask, mask_on) = {
                         let l = &self.canvas.layers[i];
                         (l.mask.is_some(), l.mask_on)
                     };
                     let on_mask = selected && has_mask && self.canvas.edit_mask;
-                    let frame = |on: bool| if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, LINE) };
-                    p.rect_stroke(th, CornerRadius::same(3), frame(selected && has_mask && !on_mask), StrokeKind::Outside);
+                    let frame = |on: bool| if on { Stroke::new(2.0, th().accent) } else { Stroke::new(1.0, th().line) };
+                    p.rect_stroke(thumb, CornerRadius::same(3), frame(selected && has_mask && !on_mask), StrokeKind::Outside);
                     if has_mask {
                         // Click the picture to paint pixels, the mask to paint the mask.
-                        let tr = ui.interact(th, ui.scope_id().with(("pix", id)), Sense::click());
+                        let tr = ui.interact(thumb, ui.scope_id().with(("pix", id)), Sense::click());
                         if tr.clicked() {
                             self.canvas.active = i;
                             self.actions.push(Action::EditMask(false));
                         }
-                        let mr = Rect::from_min_size(pos2(th.max.x + 5.0, th.min.y), vec2(44.0, 44.0));
+                        let mr = Rect::from_min_size(pos2(thumb.max.x + 5.0, thumb.min.y), vec2(44.0, 44.0));
                         p.rect_filled(mr, CornerRadius::same(3), Color32::BLACK);
                         if let Some(t) = self.thumbs.get(&(id ^ crate::app::MASK_THUMB)) {
                             p.image(t.id, mr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
                         p.rect_stroke(mr, CornerRadius::same(3), frame(on_mask), StrokeKind::Outside);
                         if !mask_on {
-                            p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, Color32::from_rgb(220, 70, 60)));
-                            p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, Color32::from_rgb(220, 70, 60)));
+                            p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
+                            p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
                         }
                         let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).on_hover_text("Layer mask: click to paint on it, Shift+click switches it off and on");
                         if r.clicked() {
@@ -1445,7 +1735,7 @@ ui.add_space(4.0);
                         }
                         mr.max.x + 10.0
                     } else {
-                        th.max.x + 10.0
+                        thumb.max.x + 10.0
                     }
                 };
                 let arrow_hovered = arrow_resp.as_ref().is_some_and(|r| r.hovered());
@@ -1473,7 +1763,7 @@ ui.add_space(4.0);
                         }
                     }
                 } else {
-                    p.text(pos2(text_x, ty), Align2::LEFT_TOP, &name, FontId::proportional(13.0), Color32::from_rgb(225, 227, 233));
+                    p.text(pos2(text_x, ty), Align2::LEFT_TOP, &name, FontId::proportional(theme::BODY), th().text);
                     let mut info = Vec::new();
                     if blend != 0 {
                         info.push(BLEND_NAMES[blend as usize].to_string());
@@ -1485,7 +1775,7 @@ ui.add_space(4.0);
                         info.push("locked alpha".into());
                     }
                     if !info.is_empty() {
-                        p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), TEXT_DIM);
+                        p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
                 }
                 if resp.clicked() && !eye_resp.hovered() && !arrow_hovered {
@@ -1511,7 +1801,7 @@ ui.add_space(4.0);
         if let Some(src) = self.ui.layer_drag {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 if let Some((_, r)) = rows.iter().find(|(_, r)| r.contains(pos)) {
-                    ui.painter().rect_stroke(*r, CornerRadius::same(6), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                    ui.painter().rect_stroke(*r, CornerRadius::same(6), Stroke::new(1.5, th().accent), StrokeKind::Inside);
                 }
                 let _ = src;
             }
@@ -1524,71 +1814,238 @@ ui.add_space(4.0);
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
+        let t = th();
+        let now = std::time::Instant::now();
+        if self.ui.mem.is_none_or(|(at, _)| now.duration_since(at) > Duration::from_secs(2)) {
+            self.ui.mem = Some((now, private_bytes()));
+        }
         ui.horizontal(|ui| {
-            let dim = |s: String| egui::RichText::new(s).color(TEXT_DIM).size(11.5);
-            ui.label(dim(format!("{} x {}", self.canvas.w, self.canvas.h)));
-            ui.separator();
-            // Zoom: a log slider plus the value, both follow the eased view.
-            ui.spacing_mut().slider_width = 110.0;
-            let mut z = self.view.zoom;
-            let r = ui
-                .add(egui::Slider::new(&mut z, MIN_ZOOM..=MAX_ZOOM).logarithmic(true).show_value(false).trailing_fill(true))
-                .on_hover_text("Zoom   (wheel, Ctrl+Space drag, Ctrl+0 fit, Ctrl+1 100%)");
-            if r.changed() {
-                self.goal = None;
-                self.set_zoom(z);
-                self.show_osd(zoom_label(z));
-            }
-            let mut pct = self.view.zoom * 100.0;
-            let r = ui.add(egui::DragValue::new(&mut pct).range(MIN_ZOOM * 100.0..=MAX_ZOOM * 100.0).speed(1.0).max_decimals(0).suffix("%"));
-            if r.changed() {
-                self.goal = None;
-                self.set_zoom(pct / 100.0);
-            }
-            if ui.small_button("Fit").on_hover_text("Fit to window   Ctrl+0").clicked() {
-                self.actions.push(Action::Fit);
-            }
-            ui.separator();
-            let mut deg = wrap_pi(self.view.rot).to_degrees();
-            if deg.abs() < 0.05 {
-                deg = 0.0;
-            }
-            let r = ui
-                .add(egui::DragValue::new(&mut deg).range(-180.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))
-                .on_hover_text("Rotation   (Shift+Space or R + drag, Ctrl+[ / Ctrl+], Shift+R reset)");
-            if r.changed() {
-                self.goal = None;
-                self.set_rotation(deg.to_radians());
-            }
-            if deg != 0.0 && ui.small_button("Reset").clicked() {
-                self.actions.push(Action::ResetRotation);
-            }
-            let mut flip = self.view.flip;
-            if ui.toggle_value(&mut flip, "Mirror").on_hover_text("Mirror the view to check proportions   F").changed() {
-                self.actions.push(Action::FlipView);
+            ui.set_min_height(22.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().interact_size.y = 18.0;
+            ui.spacing_mut().button_padding = vec2(6.0, 1.0);
+            let dim = |s: String| egui::RichText::new(s).color(t.text_dim).size(theme::SMALL);
+            let sep = |ui: &mut Ui| {
+                ui.add(egui::Separator::default().vertical().spacing(12.0));
+            };
+            let s = self.status_text().to_string();
+            if s.is_empty() {
+                ui.label(dim("Ready".into()));
+            } else {
+                ui.label(egui::RichText::new(s).size(theme::SMALL).color(t.text));
             }
             if let Some(h) = self.cursor_px() {
                 let d = self.view.screen_to_doc(h, self.doc_size());
-                ui.separator();
-                ui.label(dim(format!("{:.0}, {:.0}", d[0], d[1])));
+                sep(ui);
+                ui.label(dim(format!("{:.0}, {:.0} px", d[0], d[1])));
             }
             if let Some(p) = self.last_pen {
-                ui.separator();
-                let (r, _) = ui.allocate_exact_size(vec2(60.0, 8.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(3), LINE);
+                sep(ui);
+                let (r, _) = ui.allocate_exact_size(vec2(48.0, 4.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(2), t.line);
                 let fill = Rect::from_min_size(r.min, vec2(r.width() * p.pressure, r.height()));
-                ui.painter().rect_filled(fill, CornerRadius::same(3), ACCENT);
+                ui.painter().rect_filled(fill, CornerRadius::same(2), t.accent);
                 ui.label(dim(format!("{:.0}%  tilt {:.0}/{:.0}", p.pressure * 100.0, p.tilt[0], p.tilt[1])));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(dim(self.gpu.adapter_name.clone()));
-                let s = self.status_text().to_string();
-                if !s.is_empty() {
-                    ui.separator();
-                    ui.label(egui::RichText::new(s).size(11.5));
+                let hidden = self.ui.dock.hidden;
+                if theme::icon_button(ui, Icon::Panels, 20.0, !hidden, if hidden { "Show the dock   Ctrl+Shift+D" } else { "Hide the dock   Ctrl+Shift+D" }).clicked() {
+                    self.actions.push(Action::ToggleDock);
                 }
+                sep(ui);
+                if ui.add(egui::Button::new(dim("Fit".into())).frame_when_inactive(false)).on_hover_text("Fit to window   Ctrl+0").clicked() {
+                    self.actions.push(Action::Fit);
+                }
+                if theme::icon_button(ui, Icon::Add, 20.0, false, "Zoom in   Ctrl++").clicked() {
+                    self.actions.push(Action::ZoomIn);
+                }
+                let mut pct = self.view.zoom * 100.0;
+                let r = ui
+                    .add(egui::DragValue::new(&mut pct).range(MIN_ZOOM * 100.0..=MAX_ZOOM * 100.0).speed(1.0).max_decimals(0).suffix("%"))
+                    .on_hover_text("Zoom   (wheel, Ctrl+Space drag, Ctrl+0 fit, Ctrl+1 100%)");
+                if r.changed() {
+                    self.goal = None;
+                    self.set_zoom(pct / 100.0);
+                }
+                if theme::icon_button(ui, Icon::Minus, 20.0, false, "Zoom out   Ctrl+-").clicked() {
+                    self.actions.push(Action::ZoomOut);
+                }
+                sep(ui);
+                let mut flip = self.view.flip;
+                if ui.toggle_value(&mut flip, dim("Mirror".into())).on_hover_text("Mirror the view to check proportions   F").changed() {
+                    self.actions.push(Action::FlipView);
+                }
+                let mut deg = wrap_pi(self.view.rot).to_degrees();
+                if deg.abs() < 0.05 {
+                    deg = 0.0;
+                }
+                let r = ui
+                    .add(egui::DragValue::new(&mut deg).range(-180.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))
+                    .on_hover_text("Rotation   (Shift+Space or R + drag, Ctrl+[ / Ctrl+], Shift+R reset)");
+                if r.changed() {
+                    self.goal = None;
+                    self.set_rotation(deg.to_radians());
+                }
+                if r.double_clicked() || r.secondary_clicked() {
+                    self.actions.push(Action::ResetRotation);
+                }
+                sep(ui);
+                let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+                ui.label(dim(format!("{mb:.0} MB"))).on_hover_text(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
+                sep(ui);
+                ui.label(dim("sRGB  8 bit".into())).on_hover_text("Colour space and depth of the layers");
+                sep(ui);
+                ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
         });
+    }
+
+    /// Every command in one searchable list (Ctrl+Shift+P): what the keymap knows plus the
+    /// menu entries without a key.
+    fn palette_entries(&self) -> Vec<(&'static str, String, String, crate::keys::Target)> {
+        use crate::keys::Target;
+        use Action as A;
+        let mut v: Vec<(&'static str, String, String, Target)> = self
+            .keymap
+            .cmds
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
+            .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
+            .collect();
+        let extra: [(&'static str, &'static str, Action); 44] = [
+            ("File", "Place image as layer", A::PlaceImage),
+            ("File", "Export JPEG", A::ExportJpeg),
+            ("File", "Export Photoshop PSD", A::ExportPsd),
+            ("File", "Quit", A::Quit),
+            ("Image", "Crop to selection", A::CropToSelection),
+            ("Image", "Rotate image 90° clockwise", A::Reorient(1)),
+            ("Image", "Rotate image 90° counter-clockwise", A::Reorient(3)),
+            ("Image", "Rotate image 180°", A::Reorient(2)),
+            ("Image", "Flip image horizontally", A::Reorient(4)),
+            ("Image", "Flip image vertically", A::Reorient(5)),
+            ("Image", "Brightness / contrast", A::Filter(FilterKind::BrightContrast)),
+            ("Image", "Posterize", A::Filter(FilterKind::Posterize)),
+            ("Image", "Desaturate", A::Desaturate),
+            ("Filter", "Gaussian blur", A::Filter(FilterKind::Blur)),
+            ("Filter", "Sharpen", A::Filter(FilterKind::Sharpen)),
+            ("Filter", "Unsharp mask", A::Filter(FilterKind::Unsharp)),
+            ("Filter", "Motion blur", A::Filter(FilterKind::MotionBlur)),
+            ("Filter", "Add noise", A::Filter(FilterKind::Noise)),
+            ("Filter", "Pixelate", A::Filter(FilterKind::Pixelate)),
+            ("Filter", "Gradient map", A::Filter(FilterKind::GradientMap)),
+            ("Layer", "Flip layer horizontally", A::FlipLayerH),
+            ("Layer", "Flip layer vertically", A::FlipLayerV),
+            ("Layer", "Delete layer", A::DeleteLayer),
+            ("Layer", "Move layer up", A::MoveLayerUp),
+            ("Layer", "Move layer down", A::MoveLayerDown),
+            ("Layer", "Merge visible", A::MergeVisible),
+            ("Layer", "Flatten image", A::FlattenImage),
+            ("Layer", "Delete layer mask", A::DeleteMask),
+            ("Layer", "Apply layer mask", A::ApplyMask),
+            ("Layer", "Invert layer mask", A::InvertMask),
+            ("Select", "Layer pixels", A::SelectLayerPixels),
+            ("Select", "Grow selection", A::SelModifyDialog(0)),
+            ("Select", "Shrink selection", A::SelModifyDialog(1)),
+            ("Select", "Feather selection", A::SelModifyDialog(2)),
+            ("View", "Reset rotation", A::ResetRotation),
+            ("View", "Clear guides", A::ClearGuides),
+            ("View", "Perspective guide off", A::Perspective(0)),
+            ("View", "Perspective guide, one point", A::Perspective(1)),
+            ("View", "Perspective guide, two point", A::Perspective(2)),
+            ("View", "Perspective guide, three point", A::Perspective(3)),
+            ("View", "Dark theme", A::Theme(false)),
+            ("View", "Light theme", A::Theme(true)),
+            ("Help", "Shortcuts and tablet setup", A::Shortcuts),
+            ("Help", "About Fude", A::About),
+        ];
+        for (g, l, a) in extra {
+            if !v.iter().any(|e| matches!(&e.3, Target::Act(x) if *x == a)) {
+                v.push((g, l.to_string(), String::new(), Target::Act(a)));
+            }
+        }
+        v
+    }
+
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.ui.cmd.take() else { return };
+        let t = th();
+        let entries = self.palette_entries();
+        let q = st.query.to_lowercase();
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let hits: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let hay = format!("{} {}", e.0, e.1).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let (up, down, enter, esc) = ctx.input(|i| {
+            (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
+        });
+        let last = hits.len().saturating_sub(1);
+        if down {
+            st.sel = (st.sel + 1).min(last);
+        }
+        if up {
+            st.sel = st.sel.saturating_sub(1);
+        }
+        st.sel = st.sel.min(last);
+        let mut run = if enter { hits.get(st.sel).copied() } else { None };
+        let mut close = esc;
+        let screen = ctx.content_rect();
+        let w = 560.0f32.min(screen.width() - 40.0);
+        let at = pos2(screen.center().x - w * 0.5, screen.top() + 40.0);
+        let area = egui::Area::new(egui::Id::unique("command-palette")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).fill(t.panel).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                ui.set_width(w);
+                let te = ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("Type a command").desired_width(f32::INFINITY).margin(vec2(8.0, 5.0)));
+                te.request_focus();
+                if te.changed() {
+                    st.sel = 0;
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (row, &i) in hits.iter().enumerate() {
+                        let e = &entries[i];
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                        let on = row == st.sel;
+                        let p = ui.painter();
+                        let bg = if on { t.select } else if resp.hovered() { t.hover } else { Color32::TRANSPARENT };
+                        p.rect_filled(r, CornerRadius::same(theme::RADIUS), bg);
+                        p.text(pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER, e.0, FontId::proportional(theme::SMALL), t.text_dim);
+                        p.text(pos2(r.min.x + 64.0, r.center().y), Align2::LEFT_CENTER, &e.1, FontId::proportional(theme::BODY), t.text);
+                        if !e.2.is_empty() {
+                            p.text(pos2(r.max.x - 8.0, r.center().y), Align2::RIGHT_CENTER, &e.2, FontId::proportional(theme::SMALL), t.text_dim);
+                        }
+                        if on && (up || down) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            run = Some(i);
+                        }
+                    }
+                    if hits.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("No command matches").color(t.text_dim));
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() {
+            close = true;
+        }
+        if let Some(i) = run {
+            let target = entries[i].3.clone();
+            self.run_command(target);
+            close = true;
+        }
+        if !close {
+            self.ui.cmd = Some(st);
+        }
     }
 
     fn canvas_area(&mut self, ui: &mut Ui) {
@@ -1606,7 +2063,7 @@ ui.add_space(4.0);
             let s = self.view.doc_to_screen(d, doc);
             pos2(s[0] / ppp, s[1] / ppp)
         };
-        let guide = Stroke::new(1.0, ACCENT.linear_multiply(0.6));
+        let guide = Stroke::new(1.0, th().accent.linear_multiply(0.6));
         if self.sym_x {
             painter.extend(Shape::dashed_line(&[to([doc[0] * 0.5, 0.0]), to([doc[0] * 0.5, doc[1]])], guide, 6.0, 5.0));
         }
@@ -1812,7 +2269,7 @@ ui.add_space(4.0);
         let doc = self.doc_size();
         let z = self.view.zoom / ppp;
         let rw = crate::app::RULER;
-        let bg = Color32::from_rgb(30, 31, 36);
+        let bg = th().chrome;
         let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + rw));
         let left = Rect::from_min_max(rect.min, pos2(rect.min.x + rw, rect.max.y));
         painter.rect_filled(top, 0.0, bg);
@@ -1840,7 +2297,7 @@ ui.add_space(4.0);
                 let major = (v / step).round() * step == v || ((v / step) - (v / step).round()).abs() < 1e-3;
                 painter.line_segment([pos2(sx, top.max.y - if major { 10.0 } else { 4.0 }), pos2(sx, top.max.y)], tick);
                 if major {
-                    painter.text(pos2(sx + 2.0, top.min.y + 1.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), TEXT_DIM);
+                    painter.text(pos2(sx + 2.0, top.min.y + 1.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), th().text_dim);
                 }
             }
             v += minor;
@@ -1856,7 +2313,7 @@ ui.add_space(4.0);
                 let major = ((v / step) - (v / step).round()).abs() < 1e-3;
                 painter.line_segment([pos2(left.max.x - if major { 10.0 } else { 4.0 }, sy), pos2(left.max.x, sy)], tick);
                 if major {
-                    painter.text(pos2(left.min.x + 1.0, sy + 2.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), TEXT_DIM);
+                    painter.text(pos2(left.min.x + 1.0, sy + 2.0), Align2::LEFT_TOP, format!("{}", v.round() as i64), font.clone(), th().text_dim);
                 }
             }
             v += minor;
@@ -1864,13 +2321,13 @@ ui.add_space(4.0);
         // Where the pointer is.
         if let Some(h) = self.hover {
             let hp = pos2(h[0] / ppp, h[1] / ppp);
-            let mark = Stroke::new(1.0, ACCENT);
+            let mark = Stroke::new(1.0, th().accent);
             painter.line_segment([pos2(hp.x, top.min.y), pos2(hp.x, top.max.y)], mark);
             painter.line_segment([pos2(left.min.x, hp.y), pos2(left.max.x, hp.y)], mark);
         }
         painter.rect_filled(Rect::from_min_size(rect.min, vec2(rw, rw)), 0.0, bg);
-        painter.line_segment([pos2(top.min.x, top.max.y), pos2(top.max.x, top.max.y)], Stroke::new(1.0, LINE));
-        painter.line_segment([pos2(left.max.x, left.min.y), pos2(left.max.x, left.max.y)], Stroke::new(1.0, LINE));
+        painter.line_segment([pos2(top.min.x, top.max.y), pos2(top.max.x, top.max.y)], Stroke::new(1.0, th().line));
+        painter.line_segment([pos2(left.max.x, left.min.y), pos2(left.max.x, left.max.y)], Stroke::new(1.0, th().line));
     }
 
     /// Small picture of the whole document with the visible part marked. Click or drag
@@ -1909,8 +2366,8 @@ ui.add_space(4.0);
             .map(|q| to_nav(self.view.screen_to_doc([q.x * ppp, q.y * ppp], doc)));
         let mut ring = corners.to_vec();
         ring.push(corners[0]);
-        p.add(Shape::line(ring, Stroke::new(1.5, ACCENT)));
-        p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, LINE), StrokeKind::Outside);
+        p.add(Shape::line(ring, Stroke::new(1.5, th().accent)));
+        p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, th().line), StrokeKind::Outside);
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on()) {
             let d = [(pos.x - r.center().x) * kn + doc[0] * 0.5, (pos.y - r.center().y) * kn + doc[1] * 0.5];
             let target = self.area_center();
@@ -1935,7 +2392,7 @@ ui.add_space(4.0);
         let size = galley.size() + vec2(28.0, 14.0);
         let r = Rect::from_center_size(pos2(area.center().x, area.top() + 18.0 + size.y * 0.5), size);
         painter.rect_filled(r, CornerRadius::same(255), Color32::from_rgba_unmultiplied(18, 19, 22, (215.0 * alpha) as u8));
-        painter.rect_stroke(r, CornerRadius::same(255), Stroke::new(1.0, LINE.gamma_multiply(alpha)), StrokeKind::Inside);
+        painter.rect_stroke(r, CornerRadius::same(255), Stroke::new(1.0, th().line.gamma_multiply(alpha)), StrokeKind::Inside);
         painter.galley(r.center() - galley.size() * 0.5, galley, Color32::WHITE);
         let next = if age < HOLD { HOLD - age } else { 1.0 / 60.0 };
         ui.ctx().request_repaint_after(Duration::from_secs_f32(next));
@@ -1960,9 +2417,9 @@ ui.add_space(4.0);
                 let (rect, bg) = ui.allocate_exact_size(vec2(2.0 * R, 2.0 * R), Sense::click());
                 let p = ui.painter().clone();
                 p.circle_filled(rect.center() + vec2(0.0, 3.0), R - 2.0, Color32::from_black_alpha(70));
-                p.circle_filled(rect.center(), R - 4.0, Color32::from_rgba_unmultiplied(28, 29, 33, 245));
-                p.circle_stroke(rect.center(), R - 4.0, Stroke::new(1.0, LINE));
-                p.circle_stroke(rect.center(), 101.0, Stroke::new(1.0, LINE));
+                p.circle_filled(rect.center(), R - 4.0, th().panel.gamma_multiply(0.97));
+                p.circle_stroke(rect.center(), R - 4.0, Stroke::new(1.0, th().line));
+                p.circle_stroke(rect.center(), 101.0, Stroke::new(1.0, th().line));
                 // Brushes on the outer ring
                 let n = self.brushes.len().max(1);
                 let mut hovered_name = None;
@@ -1973,14 +2430,14 @@ ui.add_space(4.0);
                     let resp = ui.interact(br, ui.scope_id().with(("pal-brush", i)), Sense::click());
                     let sel = self.tool == Tool::Brush && i == self.brush_idx;
                     let fill = if sel {
-                        Color32::from_rgb(64, 48, 45)
+                        th().select
                     } else if resp.hovered() {
-                        Color32::from_rgb(54, 56, 63)
+                        th().hover
                     } else {
-                        Color32::from_rgb(40, 41, 47)
+                        th().raised
                     };
                     p.circle_filled(bc, 18.0, fill);
-                    p.circle_stroke(bc, 18.0, Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { ACCENT } else { LINE }));
+                    p.circle_stroke(bc, 18.0, Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { th().accent } else { th().line }));
                     brush_dab(&p, bc, 12.0, b);
                     if resp.hovered() {
                         hovered_name = Some(b.name.clone());
@@ -2061,16 +2518,17 @@ ui.add_space(4.0);
                 let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                 draw_logo(ui.painter(), r);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Fude").size(30.0).strong().color(Color32::WHITE));
-                    ui.label(egui::RichText::new("Painting for pen tablets").size(12.5).color(TEXT_DIM));
+                    ui.label(egui::RichText::new("Fude").size(28.0).color(th().text));
+                    ui.label(egui::RichText::new("Painting for pen tablets").size(12.5).color(th().text_dim));
                 });
             });
             ui.add_space(26.0);
             let big = |ui: &mut Ui, text: &str, hint: &str, primary: bool| {
-                let b = egui::Button::new(egui::RichText::new(text).size(14.5).color(Color32::WHITE))
-                    .fill(if primary { ACCENT.linear_multiply(0.9) } else { Color32::from_rgb(40, 42, 47) })
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(vec2(col_w, 40.0));
+                let t = th();
+                let b = egui::Button::new(egui::RichText::new(text).size(14.0).color(if primary { t.on_accent } else { t.text }))
+                    .fill(if primary { t.accent } else { t.raised })
+                    .corner_radius(CornerRadius::same(theme::RADIUS))
+                    .min_size(vec2(col_w, 36.0));
                 ui.add(b).on_hover_text(hint).clicked()
             };
             if big(ui, "New canvas", "Ctrl+N", true) {
@@ -2095,14 +2553,14 @@ ui.add_space(4.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(col_w, 34.0), Sense::click());
                 let p = ui.painter();
                 if resp.hovered() {
-                    p.rect_filled(r, CornerRadius::same(6), Color32::from_rgb(36, 38, 43));
+                    p.rect_filled(r, CornerRadius::same(theme::RADIUS), th().hover);
                 }
                 // Page shape to scale
                 let k = 20.0 / w.max(h) as f32;
                 let page = Rect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(w as f32 * k, h as f32 * k));
-                p.rect_filled(page, CornerRadius::same(2), Color32::from_rgb(225, 226, 230));
-                p.text(pos2(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), Color32::from_rgb(225, 227, 233));
-                p.text(pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{w} x {h}"), FontId::proportional(11.5), TEXT_DIM);
+                p.rect_stroke(page, CornerRadius::same(1), Stroke::new(theme::STROKE, th().text_dim), StrokeKind::Inside);
+                p.text(pos2(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::BODY), th().text);
+                p.text(pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{w} x {h}"), FontId::proportional(11.5), th().text_dim);
                 if resp.clicked() {
                     self.new_document(w, h, Some([1.0, 1.0, 1.0]));
                 }
@@ -2112,7 +2570,7 @@ ui.add_space(4.0);
             let (txt, col) = if crate::pen::seen() {
                 ("Pen detected through Windows Ink", Color32::from_rgb(120, 200, 140))
             } else {
-                ("Touch the tablet with the pen to check it", TEXT_DIM)
+                ("Touch the tablet with the pen to check it", th().text_dim)
             };
             ui.label(egui::RichText::new(txt).color(col).size(12.0));
             if ui.link(egui::RichText::new("Shortcuts and tablet setup").size(12.0)).clicked() {
@@ -2127,7 +2585,7 @@ ui.add_space(4.0);
             section(ui, "Recent");
             if self.recent_files.is_empty() {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("Your paintings show up here once you save or open one.").color(TEXT_DIM).size(13.0));
+                ui.label(egui::RichText::new("Your paintings show up here once you save or open one.").color(th().text_dim).size(13.0));
                 return;
             }
             for p in &self.recent_files {
@@ -2147,12 +2605,10 @@ ui.add_space(4.0);
                             let (r, resp) = ui.allocate_exact_size(card, Sense::click());
                             let painter = ui.painter();
                             let hov = resp.hovered();
-                            painter.rect_filled(r, CornerRadius::same(10), if hov { Color32::from_rgb(40, 42, 48) } else { Color32::from_rgb(31, 32, 37) });
-                            if hov {
-                                painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, ACCENT.linear_multiply(0.7)), StrokeKind::Inside);
-                            }
+                            painter.rect_filled(r, CornerRadius::same(4), if hov { th().hover } else { th().panel });
+                            painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, if hov { th().accent } else { th().line }), StrokeKind::Inside);
                             let img = Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(card.x - 20.0, 124.0));
-                            painter.rect_filled(img, CornerRadius::same(6), PANEL_DARK);
+                            painter.rect_filled(img, CornerRadius::same(2), th().editor);
                             match &e.tex {
                                 Some(t) => {
                                     let s = t.resolution_vec2();
@@ -2161,20 +2617,18 @@ ui.add_space(4.0);
                                     painter.image(t.id(), ir, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if e.exists { Color32::WHITE } else { Color32::from_gray(90) });
                                 }
                                 None => {
-                                    painter.text(img.center(), Align2::CENTER_CENTER, if e.exists { "No preview yet" } else { "File missing" }, FontId::proportional(11.5), TEXT_DIM);
+                                    painter.text(img.center(), Align2::CENTER_CENTER, if e.exists { "No preview yet" } else { "File missing" }, FontId::proportional(11.5), th().text_dim);
                                 }
                             }
                             let name = crate::io::file_stem(p);
-                            painter.text(pos2(r.min.x + 12.0, img.max.y + 10.0), Align2::LEFT_TOP, &name, FontId::proportional(13.5), if e.exists { Color32::from_rgb(230, 231, 236) } else { TEXT_DIM });
-                            painter.text(pos2(r.min.x + 12.0, img.max.y + 30.0), Align2::LEFT_TOP, &e.age, FontId::proportional(11.0), TEXT_DIM);
+                            painter.text(pos2(r.min.x + 12.0, img.max.y + 10.0), Align2::LEFT_TOP, &name, FontId::proportional(13.5), if e.exists { th().text } else { th().text_dim });
+                            painter.text(pos2(r.min.x + 12.0, img.max.y + 30.0), Align2::LEFT_TOP, &e.age, FontId::proportional(11.0), th().text_dim);
                             // Remove from the list
                             let xr = Rect::from_center_size(pos2(r.max.x - 18.0, r.max.y - 22.0), vec2(22.0, 22.0));
                             let xresp = ui.interact(xr, ui.scope_id().with(("forget", p)), Sense::click());
                             if hov || xresp.hovered() {
-                                let col = if xresp.hovered() { Color32::WHITE } else { TEXT_DIM };
-                                let pnt = ui.painter();
-                                pnt.line_segment([xr.center() - vec2(4.5, 4.5), xr.center() + vec2(4.5, 4.5)], Stroke::new(1.5, col));
-                                pnt.line_segment([xr.center() + vec2(-4.5, 4.5), xr.center() + vec2(4.5, -4.5)], Stroke::new(1.5, col));
+                                let col = if xresp.hovered() { th().text } else { th().text_dim };
+                                theme::icon(ui.painter(), Rect::from_center_size(xr.center(), vec2(14.0, 14.0)), Icon::Close, col);
                             }
                             if xresp.clicked() {
                                 forget = Some(p.clone());
@@ -2208,7 +2662,7 @@ ui.add_space(4.0);
                 egui::Modal::new(egui::Id::unique("imagesize")).show(ctx, |ui| {
                     ui.set_width(340.0);
                     ui.heading("Image size");
-                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. Every layer is resampled.")).color(TEXT_DIM));
+                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. Every layer is resampled.")).color(th().text_dim));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Width");
@@ -2276,7 +2730,7 @@ ui.add_space(4.0);
                 egui::Modal::new(egui::Id::unique("canvassize")).show(ctx, |ui| {
                     ui.set_width(340.0);
                     ui.heading("Canvas size");
-                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. The picture keeps its scale.")).color(TEXT_DIM));
+                    ui.label(egui::RichText::new(format!("Now {ow} x {oh} px. The picture keeps its scale.")).color(th().text_dim));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Width");
@@ -2292,7 +2746,7 @@ ui.add_space(4.0);
                             let cell = Rect::from_min_size(r.min + vec2((k % 3) as f32 * 22.0, (k / 3) as f32 * 22.0), vec2(20.0, 20.0));
                             let resp = ui.interact(cell, ui.scope_id().with(("anchor", k)), Sense::click());
                             let on = *anchor == k;
-                            let fill = if on { ACCENT } else if resp.hovered() { Color32::from_rgb(70, 72, 80) } else { Color32::from_rgb(48, 50, 56) };
+                            let fill = if on { th().accent } else if resp.hovered() { th().hover } else { th().raised };
                             ui.painter().rect_filled(cell, CornerRadius::same(3), fill);
                             if resp.clicked() {
                                 *anchor = k;
@@ -2351,7 +2805,7 @@ ui.add_space(4.0);
                         }
                     });
                     let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
-                    ui.label(egui::RichText::new(format!("About {mb} MB of video memory per layer")).color(TEXT_DIM).size(11.0));
+                    ui.label(egui::RichText::new(format!("About {mb} MB of video memory per layer")).color(th().text_dim).size(11.0));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Create").clicked() {
@@ -2379,7 +2833,7 @@ ui.add_space(4.0);
                     let p = ui.painter();
                     for (x, col) in [(v[0], Color32::BLACK), (v[1], Color32::WHITE)] {
                         let px = r.min.x + x / 255.0 * r.width();
-                        p.add(Shape::convex_polygon(vec![pos2(px, r.max.y), pos2(px - 5.0, r.max.y + 8.0), pos2(px + 5.0, r.max.y + 8.0)], col, Stroke::new(1.0, TEXT_DIM)));
+                        p.add(Shape::convex_polygon(vec![pos2(px, r.max.y), pos2(px - 5.0, r.max.y + 8.0), pos2(px + 5.0, r.max.y + 8.0)], col, Stroke::new(1.0, th().text_dim)));
                     }
                     ui.add_space(10.0);
                     ui.spacing_mut().slider_width = 200.0;
@@ -2393,7 +2847,7 @@ ui.add_space(4.0);
                         v[1] = v[0] + 2.0;
                     }
                     if self.canvas.sel.is_some() {
-                        ui.label(egui::RichText::new("Applies inside the selection").color(TEXT_DIM).size(11.0));
+                        ui.label(egui::RichText::new("Applies inside the selection").color(th().text_dim).size(11.0));
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Auto").on_hover_text("Stretch the darkest and lightest 0.1% to black and white").clicked() {
@@ -2434,7 +2888,7 @@ ui.add_space(4.0);
                         }
                     });
                     changed |= curves_editor(ui, &mut pts[*ch], *ch, drag, hist);
-                    ui.label(egui::RichText::new("Click to add a point, drag it off the side to remove it").color(TEXT_DIM).size(11.0));
+                    ui.label(egui::RichText::new("Click to add a point, drag it off the side to remove it").color(th().text_dim).size(11.0));
                     ui.horizontal(|ui| {
                         if ui.button("Reset channel").clicked() {
                             pts[*ch] = vec![[0.0, 0.0], [1.0, 1.0]];
@@ -2531,11 +2985,11 @@ ui.add_space(4.0);
                                     *b = rev as u8 as f32;
                                     changed = true;
                                 }
-                                ui.label(egui::RichText::new("Dark parts take the left colour, light parts the right").color(TEXT_DIM).size(11.0));
+                                ui.label(egui::RichText::new("Dark parts take the left colour, light parts the right").color(th().text_dim).size(11.0));
                             }
                         }
                         if self.canvas.sel.is_some() {
-                            ui.label(egui::RichText::new("Applies inside the selection").color(TEXT_DIM).size(11.0));
+                            ui.label(egui::RichText::new("Applies inside the selection").color(th().text_dim).size(11.0));
                         }
                         ui.horizontal(|ui| {
                             apply = ui.button("Apply").clicked();
@@ -2631,7 +3085,7 @@ ui.add_space(4.0);
                                     }
                                     ui.end_row();
                                 });
-                                ui.label(egui::RichText::new("Undo memory is the most the history may keep in RAM. Older steps are dropped first.").color(TEXT_DIM).size(11.0));
+                                ui.label(egui::RichText::new("Undo memory is the most the history may keep in RAM. Older steps are dropped first.").color(th().text_dim).size(11.0));
                             }
                             1 => {
                                 egui::Grid::new("prefs-canvas").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -2656,10 +3110,10 @@ ui.add_space(4.0);
                                     ui.checkbox(&mut self.persp_snap, "Strokes follow the perspective lines");
                                     ui.end_row();
                                 });
-                                ui.label(egui::RichText::new("Drag from a ruler onto the canvas to make a guide, drag it back to remove it.").color(TEXT_DIM).size(11.0));
+                                ui.label(egui::RichText::new("Drag from a ruler onto the canvas to make a guide, drag it back to remove it.").color(th().text_dim).size(11.0));
                             }
                             2 => {
-                                ui.label(egui::RichText::new("Click a key to change it, then press the new combination (Esc cancels).").color(TEXT_DIM).size(11.0));
+                                ui.label(egui::RichText::new("Click a key to change it, then press the new combination (Esc cancels).").color(th().text_dim).size(11.0));
                                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                                     let mut group = "";
                                     egui::Grid::new("prefs-keys").num_columns(3).spacing([12.0, 3.0]).striped(true).show(ui, |ui| {
@@ -2667,7 +3121,7 @@ ui.add_space(4.0);
                                             let (g, label) = (self.keymap.cmds[i].group, self.keymap.cmds[i].label);
                                             if g != group {
                                                 group = g;
-                                                ui.label(egui::RichText::new(g).strong().color(ACCENT));
+                                                ui.label(egui::RichText::new(g).strong().color(th().accent));
                                                 ui.label("");
                                                 ui.label("");
                                                 ui.end_row();
@@ -2734,10 +3188,10 @@ ui.add_space(4.0);
                             let c = self.color;
                             let (sw, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                             ui.painter().rect_filled(sw, 3.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8));
-                            ui.label(egui::RichText::new("foreground colour").color(TEXT_DIM).size(11.0));
+                            ui.label(egui::RichText::new("foreground colour").color(th().text_dim).size(11.0));
                         });
                         ui.horizontal(|ui| {
-                            place = ui.add(egui::Button::new(egui::RichText::new("Place").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Ctrl+Enter").clicked();
+                            place = ui.add(egui::Button::new(egui::RichText::new("Place").color(Color32::WHITE)).fill(th().accent)).on_hover_text("Ctrl+Enter").clicked();
                             cancel = ui.button("Cancel").clicked();
                         });
                         if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
@@ -2787,7 +3241,7 @@ ui.add_space(4.0);
                         None => "Wintab: none, Windows Ink only".to_string(),
                     };
                     for line in [format!("Graphics: {}", self.gpu.adapter_name), tablet] {
-                        ui.label(egui::RichText::new(line).color(TEXT_DIM).size(11.0));
+                        ui.label(egui::RichText::new(line).color(th().text_dim).size(11.0));
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -2968,7 +3422,8 @@ fn brush_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
         let y = r.center().y + (t * std::f32::consts::TAU).sin() * r.height() * 0.22;
         let rad = (max_r * (1.0 - b.size_pressure * (1.0 - pr)) * b.roundness.max(0.3)).max(0.6);
         let a = (b.opacity * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
-        let c = Color32::from_rgba_unmultiplied(232, 228, 220, (a * 200.0) as u8);
+        let ink = th().text;
+        let c = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (a * 200.0) as u8);
         p.circle_filled(pos2(x, y), rad, c);
     }
 }
@@ -3056,76 +3511,6 @@ fn load_home_entry(ctx: &egui::Context, p: &std::path::Path) -> HomeEntry {
     HomeEntry { tex, age, exists }
 }
 
-#[derive(Clone, Copy)]
-enum LayerIcon {
-    Add,
-    Duplicate,
-    Merge,
-    Up,
-    Down,
-    Delete,
-    Group,
-}
-
-/// A folder outline centred on `c`, `s` wide.
-fn draw_folder(p: &egui::Painter, c: Pos2, s: f32, st: Stroke) {
-    let (hw, hh) = (s * 0.5, s * 0.36);
-    let pts = vec![
-        c + vec2(-hw, -hh - s * 0.12),
-        c + vec2(-hw * 0.25, -hh - s * 0.12),
-        c + vec2(-hw * 0.05, -hh),
-        c + vec2(hw, -hh),
-        c + vec2(hw, hh),
-        c + vec2(-hw, hh),
-        c + vec2(-hw, -hh - s * 0.12),
-    ];
-    p.add(Shape::line(pts, st));
-}
-
-fn icon_button(ui: &mut Ui, icon: LayerIcon, tip: &str) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(6), Color32::from_rgb(52, 54, 61));
-    }
-    let col = if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(190, 192, 200) };
-    let s = Stroke::new(1.5, col);
-    let c = r.center();
-    let at = |x: f32, y: f32| c + vec2(x, y);
-    match icon {
-        LayerIcon::Add => {
-            p.line_segment([at(-6.0, 0.0), at(6.0, 0.0)], s);
-            p.line_segment([at(0.0, -6.0), at(0.0, 6.0)], s);
-        }
-        LayerIcon::Duplicate => {
-            p.rect_stroke(Rect::from_min_size(at(-6.0, -3.0), vec2(9.0, 9.0)), CornerRadius::same(2), s, StrokeKind::Middle);
-            p.line_segment([at(-3.0, -6.0), at(6.0, -6.0)], s);
-            p.line_segment([at(6.0, -6.0), at(6.0, 3.0)], s);
-        }
-        LayerIcon::Merge => {
-            p.line_segment([at(0.0, -7.0), at(0.0, 3.0)], s);
-            p.line_segment([at(-4.0, -1.0), at(0.0, 3.0)], s);
-            p.line_segment([at(4.0, -1.0), at(0.0, 3.0)], s);
-            p.line_segment([at(-7.0, 7.0), at(7.0, 7.0)], s);
-        }
-        LayerIcon::Up | LayerIcon::Down => {
-            let k = if matches!(icon, LayerIcon::Up) { -1.0 } else { 1.0 };
-            p.line_segment([at(0.0, -6.0 * k), at(0.0, 6.0 * k)], s);
-            p.line_segment([at(-5.0, 1.0 * k), at(0.0, 6.0 * k)], s);
-            p.line_segment([at(5.0, 1.0 * k), at(0.0, 6.0 * k)], s);
-        }
-        LayerIcon::Delete => {
-            p.line_segment([at(-6.0, -4.0), at(6.0, -4.0)], s);
-            p.line_segment([at(-2.0, -6.5), at(2.0, -6.5)], s);
-            let body = vec![at(-4.5, -4.0), at(-3.5, 7.0), at(3.5, 7.0), at(4.5, -4.0)];
-            p.add(Shape::line(body, s));
-            p.line_segment([at(0.0, -1.0), at(0.0, 4.5)], s);
-        }
-        LayerIcon::Group => draw_folder(p, c + vec2(0.0, 1.0), 15.0, s),
-    }
-    resp.on_hover_text(tip).clicked()
-}
-
 fn draw_eye(p: &egui::Painter, r: Rect, open: bool, col: Color32) {
     let c = r.center();
     let s = Stroke::new(1.4, col);
@@ -3148,116 +3533,6 @@ fn draw_eye(p: &egui::Painter, r: Rect, open: bool, col: Color32) {
 pub fn canvas_offset(ow: u32, oh: u32, w: u32, h: u32, anchor: usize) -> (i32, i32) {
     let (ax, ay) = ((anchor % 3) as i32, (anchor / 3) as i32);
     ((w as i32 - ow as i32) * ax / 2, (h as i32 - oh as i32) * ay / 2)
-}
-
-/// Simple line icons for the toolbar, drawn in a 22x22 box.
-fn draw_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
-    let s = Stroke::new(1.6, col);
-    let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
-    match tool {
-        Tool::Brush => {
-            p.line_segment([at(0.95, 0.05), at(0.42, 0.58)], Stroke::new(2.2, col));
-            let tip = vec![at(0.42, 0.5), at(0.5, 0.58), at(0.32, 0.86), at(0.05, 0.95), at(0.16, 0.68)];
-            p.add(Shape::convex_polygon(tip, col, Stroke::NONE));
-        }
-        Tool::Eraser => {
-            let body = vec![at(0.55, 0.1), at(0.92, 0.47), at(0.48, 0.91), at(0.11, 0.54)];
-            p.add(Shape::closed_line(body, s));
-            let half = vec![at(0.3, 0.35), at(0.67, 0.72), at(0.48, 0.91), at(0.11, 0.54)];
-            p.add(Shape::convex_polygon(half, col, Stroke::NONE));
-            p.line_segment([at(0.45, 0.95), at(0.95, 0.95)], s);
-        }
-        Tool::Fill => {
-            let b = vec![at(0.45, 0.08), at(0.85, 0.48), at(0.5, 0.83), at(0.1, 0.43)];
-            p.add(Shape::closed_line(b, s));
-            p.line_segment([at(0.1, 0.43), at(0.85, 0.48)], s);
-            p.circle_filled(at(0.88, 0.82), r.width() * 0.09, col);
-        }
-        Tool::Shape => {
-            p.line_segment([at(0.06, 0.94), at(0.52, 0.48)], s);
-            p.rect_stroke(Rect::from_min_max(at(0.42, 0.08), at(0.94, 0.6)), CornerRadius::same(1), s, StrokeKind::Middle);
-            p.circle_stroke(at(0.3, 0.7), r.width() * 0.2, s);
-        }
-        Tool::Wand => {
-            p.line_segment([at(0.08, 0.92), at(0.6, 0.4)], Stroke::new(2.2, col));
-            let c = at(0.74, 0.26);
-            for k in 0..4 {
-                let a = k as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
-                let (sn, cs) = a.sin_cos();
-                let rr = r.width() * 0.2;
-                p.line_segment([pos2(c.x + cs * rr * 0.35, c.y + sn * rr * 0.35), pos2(c.x + cs * rr, c.y + sn * rr)], s);
-            }
-            p.circle_filled(c, 1.6, col);
-        }
-        Tool::Gradient => {
-            let b = Rect::from_min_max(at(0.08, 0.12), at(0.92, 0.88));
-            let n = 8;
-            for i in 0..n {
-                let t = i as f32 / n as f32;
-                let x0 = b.min.x + t * b.width();
-                let a = (1.0 - t) * 0.95;
-                p.rect_filled(Rect::from_min_max(pos2(x0, b.min.y), pos2(x0 + b.width() / n as f32 + 0.4, b.max.y)), 0.0, col.gamma_multiply(a));
-            }
-            p.rect_stroke(b, CornerRadius::same(2), s, StrokeKind::Middle);
-        }
-        Tool::Text => {
-            p.line_segment([at(0.15, 0.14), at(0.85, 0.14)], Stroke::new(2.2, col));
-            p.line_segment([at(0.5, 0.14), at(0.5, 0.9)], Stroke::new(2.2, col));
-            p.line_segment([at(0.36, 0.9), at(0.64, 0.9)], s);
-        }
-        Tool::Picker => {
-            p.line_segment([at(0.12, 0.88), at(0.62, 0.38)], Stroke::new(2.0, col));
-            p.circle_filled(at(0.74, 0.26), r.width() * 0.18, col);
-            p.line_segment([at(0.52, 0.28), at(0.72, 0.48)], Stroke::new(2.4, col));
-        }
-        Tool::Move => {
-            p.line_segment([at(0.5, 0.05), at(0.5, 0.95)], s);
-            p.line_segment([at(0.05, 0.5), at(0.95, 0.5)], s);
-            for (a, b1, b2) in [
-                ((0.5, 0.05), (0.38, 0.18), (0.62, 0.18)),
-                ((0.5, 0.95), (0.38, 0.82), (0.62, 0.82)),
-                ((0.05, 0.5), (0.18, 0.38), (0.18, 0.62)),
-                ((0.95, 0.5), (0.82, 0.38), (0.82, 0.62)),
-            ] {
-                p.line_segment([at(a.0, a.1), at(b1.0, b1.1)], s);
-                p.line_segment([at(a.0, a.1), at(b2.0, b2.1)], s);
-            }
-        }
-        Tool::RectSel => {
-            let pts = vec![at(0.08, 0.15), at(0.92, 0.15), at(0.92, 0.85), at(0.08, 0.85), at(0.08, 0.15)];
-            p.extend(Shape::dashed_line(&pts, s, 3.0, 2.5));
-        }
-        Tool::EllipseSel => {
-            let pts: Vec<Pos2> = (0..=32).map(|i| {
-                let t = i as f32 / 32.0 * std::f32::consts::TAU;
-                at(0.5 + 0.45 * t.cos(), 0.5 + 0.36 * t.sin())
-            }).collect();
-            p.extend(Shape::dashed_line(&pts, s, 3.0, 2.5));
-        }
-        Tool::Lasso => {
-            let pts: Vec<Pos2> = (0..=28).map(|i| {
-                let t = i as f32 / 28.0 * std::f32::consts::TAU;
-                at(0.52 + 0.4 * t.cos(), 0.4 + 0.28 * t.sin() + 0.04 * (3.0 * t).sin())
-            }).collect();
-            p.add(Shape::line(pts, s));
-            p.add(Shape::line(vec![at(0.2, 0.6), at(0.18, 0.8), at(0.3, 0.95)], s));
-        }
-        Tool::Hand => {
-            let palm = Rect::from_min_max(at(0.2, 0.45), at(0.8, 0.95));
-            p.rect_stroke(palm, CornerRadius::same(4), s, StrokeKind::Middle);
-            for (i, h) in [0.2, 0.08, 0.12, 0.25].iter().enumerate() {
-                let x = 0.27 + i as f32 * 0.155;
-                p.line_segment([at(x, 0.48), at(x, *h)], s);
-            }
-            p.line_segment([at(0.2, 0.62), at(0.04, 0.42)], s);
-        }
-        Tool::Zoom | Tool::Rotate => {
-            p.circle_stroke(at(0.42, 0.42), r.width() * 0.32, s);
-            p.line_segment([at(0.66, 0.66), at(0.95, 0.95)], Stroke::new(2.4, col));
-            p.line_segment([at(0.28, 0.42), at(0.56, 0.42)], s);
-            p.line_segment([at(0.42, 0.28), at(0.42, 0.56)], s);
-        }
-    }
 }
 
 /// HSV wheel: hue ring around a saturation / value square.
@@ -3367,7 +3642,7 @@ fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f32; 3], zon
 }
 
 fn draw_histogram(p: &egui::Painter, r: Rect, hist: &[u32]) {
-    p.rect_filled(r, CornerRadius::same(4), PANEL_DARK);
+    p.rect_filled(r, CornerRadius::same(4), th().chrome);
     let peak = hist.iter().copied().max().unwrap_or(0).max(1) as f32;
     let bw = r.width() / 256.0;
     for (i, &c) in hist.iter().enumerate() {
@@ -3389,8 +3664,8 @@ fn curves_editor(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, ch: usize, drag: &mut Opt
     draw_histogram(&p, r, hist);
     for k in 1..4 {
         let t = k as f32 / 4.0;
-        p.line_segment([pos2(r.min.x + t * size, r.min.y), pos2(r.min.x + t * size, r.max.y)], Stroke::new(1.0, LINE));
-        p.line_segment([pos2(r.min.x, r.min.y + t * size), pos2(r.max.x, r.min.y + t * size)], Stroke::new(1.0, LINE));
+        p.line_segment([pos2(r.min.x + t * size, r.min.y), pos2(r.min.x + t * size, r.max.y)], Stroke::new(1.0, th().line));
+        p.line_segment([pos2(r.min.x, r.min.y + t * size), pos2(r.max.x, r.min.y + t * size)], Stroke::new(1.0, th().line));
     }
     p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, Color32::from_gray(70)));
     let to_s = |q: [f32; 2]| pos2(r.min.x + q[0] * size, r.max.y - q[1] * size);
@@ -3433,7 +3708,7 @@ fn curves_editor(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, ch: usize, drag: &mut Opt
     p.add(Shape::line(line, Stroke::new(2.0, col)));
     for q in pts.iter() {
         let s = to_s(*q);
-        p.circle_filled(s, 4.5, PANEL_DARK);
+        p.circle_filled(s, 4.5, th().chrome);
         p.circle_stroke(s, 4.5, Stroke::new(1.5, col));
     }
     changed
@@ -3443,7 +3718,7 @@ fn curves_editor(ui: &mut Ui, pts: &mut Vec<[f32; 2]>, ch: usize, drag: &mut Opt
 fn gradient_slider(ui: &mut Ui, label: &str, value: &mut f32, scale: f32, col: impl Fn(f32) -> [f32; 3]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(12.0, 18.0), egui::Label::new(egui::RichText::new(label).color(TEXT_DIM).size(11.5)));
+        ui.add_sized(vec2(12.0, 18.0), egui::Label::new(egui::RichText::new(label).color(th().text_dim).size(11.5)));
         let w = (ui.available_width() - 52.0).max(60.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
         let rail = rect.shrink2(vec2(0.0, 4.0));
@@ -3489,18 +3764,18 @@ fn curve_editor(ui: &mut Ui, curve: &mut PressureCurve, live: Option<f32>) -> bo
     let size = 140.0;
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let p = ui.painter_at(rect.expand(6.0));
-    p.rect_filled(rect, CornerRadius::same(6), PANEL_DARK);
+    p.rect_filled(rect, CornerRadius::same(6), th().chrome);
     for i in 1..4 {
         let f = i as f32 / 4.0;
-        p.vline(rect.min.x + f * size, rect.y_range(), Stroke::new(1.0, LINE));
-        p.hline(rect.x_range(), rect.min.y + f * size, Stroke::new(1.0, LINE));
+        p.vline(rect.min.x + f * size, rect.y_range(), Stroke::new(1.0, th().line));
+        p.hline(rect.x_range(), rect.min.y + f * size, Stroke::new(1.0, th().line));
     }
     let to = |q: [f32; 2]| pos2(rect.min.x + q[0] * size, rect.max.y - q[1] * size);
     let from = |q: Pos2| [((q.x - rect.min.x) / size).clamp(0.0, 1.0), ((rect.max.y - q.y) / size).clamp(0.0, 1.0)];
     let pts: Vec<Pos2> = (0..=48).map(|i| to(curve.point(i as f32 / 48.0))).collect();
-    p.line_segment([to([0.0, 0.0]), to(curve.p1)], Stroke::new(1.0, TEXT_DIM));
-    p.line_segment([to([1.0, 1.0]), to(curve.p2)], Stroke::new(1.0, TEXT_DIM));
-    p.add(Shape::line(pts, Stroke::new(2.0, ACCENT)));
+    p.line_segment([to([0.0, 0.0]), to(curve.p1)], Stroke::new(1.0, th().text_dim));
+    p.line_segment([to([1.0, 1.0]), to(curve.p2)], Stroke::new(1.0, th().text_dim));
+    p.add(Shape::line(pts, Stroke::new(2.0, th().accent)));
     if let Some(x) = live {
         let y = curve.eval(x);
         p.vline(to([x, 0.0]).x, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(60)));

@@ -360,6 +360,14 @@ pub enum Action {
     DefineTexture,
     SavePalette,
     ImportPalette,
+    /// Search box over every command (Ctrl+Shift+P).
+    CommandPalette,
+    /// Light (true) or dark (false) interface.
+    Theme(bool),
+    /// Shows or hides the dock on the right.
+    ToggleDock,
+    Shortcuts,
+    About,
 }
 
 pub struct Thumb {
@@ -636,6 +644,7 @@ impl App {
             .collect();
         let (brushes, erasers) = brush::load_presets().unwrap_or_else(|| (brush::presets(), brush::eraser_presets()));
         let keymap = crate::keys::Keymap::new(&settings);
+        crate::theme::set_light(&ctx, settings.usize("theme", 0) == 1);
         let palettes = load_palettes();
         let ui_scale = settings.f32("ui_scale", 1.0).clamp(0.75, 2.0);
         if (ui_scale - 1.0).abs() > 0.01 {
@@ -716,7 +725,7 @@ impl App {
             exit: false,
             pending_open: None,
             saved_revision: 0,
-            ui: Default::default(),
+            ui: crate::ui::UiState::new(&settings),
             goal: None,
             last_tick: Instant::now(),
             osd: None,
@@ -2221,6 +2230,7 @@ impl App {
             && !matches!(
                 a,
                 Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery | Action::Preferences
+                    | Action::CommandPalette | Action::Theme(_) | Action::Shortcuts | Action::About
             )
         {
             return;
@@ -2252,6 +2262,11 @@ impl App {
                 | Action::ToggleRulers
                 | Action::ToggleNavigator
                 | Action::Perspective(_)
+                | Action::CommandPalette
+                | Action::Theme(_)
+                | Action::ToggleDock
+                | Action::Shortcuts
+                | Action::About
                 | Action::Preferences => {}
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
@@ -2551,6 +2566,24 @@ impl App {
                 self.view.pin(d, c, doc);
                 self.show_osd(if self.view.flip { "Mirrored".into() } else { "Not mirrored".into() });
             }
+            Action::CommandPalette => {
+                self.ui.cmd = if self.ui.cmd.is_some() { None } else { Some(Default::default()) };
+            }
+            Action::Theme(light) => {
+                crate::theme::set_light(&self.ctx, light);
+                self.settings.set("theme", light as u8);
+                if self.persist {
+                    self.settings.save();
+                }
+            }
+            Action::ToggleDock => {
+                self.ui.dock.hidden = !self.ui.dock.hidden;
+                if self.persist {
+                    self.save_settings();
+                }
+            }
+            Action::Shortcuts => self.dialog = Dialog::Shortcuts,
+            Action::About => self.dialog = Dialog::About,
             Action::ToggleUi => {
                 self.ui_hidden = !self.ui_hidden;
                 if self.ui_hidden {
@@ -3168,6 +3201,7 @@ impl App {
         s.set("snap", self.snap as u8);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
+        self.ui.dock.store(s);
         s.set("autosave_min", self.autosave_min);
         s.set("undo_mb", self.undo_mb);
         s.set("ui_scale", self.ui_scale);
@@ -3254,7 +3288,7 @@ impl App {
     fn update_thumbs(&mut self, enc: &mut wgpu::CommandEncoder) {
         let mut ids: Vec<u64> = self.canvas.layers.iter().map(|l| l.id).collect();
         ids.extend(self.canvas.layers.iter().filter(|l| l.mask.is_some()).map(|l| l.id ^ MASK_THUMB));
-        if self.show_navigator && !self.ui_hidden {
+        if (self.show_navigator || self.ui.nav_shown) && !self.ui_hidden {
             ids.push(NAV_THUMB);
         }
         let stale: Vec<u64> = self.thumbs.keys().filter(|k| !ids.contains(k)).copied().collect();
@@ -3366,7 +3400,7 @@ impl App {
                 m: [kn, 0.0, 0.0, kn],
                 t: [w * 0.5 - kn * nw as f32 * 0.5, h * 0.5 - kn * nh as f32 * 0.5],
                 doc_size: [w, h],
-                paste: [0.106, 0.11, 0.122, 1.0],
+                paste: crate::theme::editor_rgba(),
                 target_size: [nw as f32, nh as f32],
                 scale: kn,
                 checker: 5.0,
@@ -3397,7 +3431,7 @@ impl App {
             m,
             t,
             doc_size: [w, h],
-            paste: [0.106, 0.11, 0.122, 1.0],
+            paste: crate::theme::editor_rgba(),
             target_size: [0.0, 0.0],
             scale: 1.0 / z,
             checker: 8.0 * self.ppp(),

@@ -9,6 +9,7 @@ mod gpu;
 mod io;
 mod keys;
 mod text;
+mod theme;
 mod tips;
 mod pen;
 mod raster;

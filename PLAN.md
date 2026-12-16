@@ -95,3 +95,47 @@ Ergebnisse dabei:
 - **SmartScreen und Virenscanner:** eine unsignierte `.exe` löst Warnungen aus.
 - **Support:** ein öffentliches Malprogramm bringt Fragen und Fehlerberichte. Issue-Vorlagen
   und klare Hinweise im README helfen.
+
+## Neues Design im Stil von Visual Studio (Dezember 2026)
+
+Was vorher unruhig wirkte (Bild: `docs/design/before.png`):
+
+- Orange-roter Akzent auf fast allem (Werkzeug, Regler, Pinsel, Ebene, Verlauf), dazu
+  runde Ecken von 6 bis 10 px und Kacheln mit Rahmen: viele Signale gleichzeitig.
+- Die Seitenleiste war eine lange Rolle aus Farbe, Pinseln, Ebenen und Verlauf mit
+  festen Anteilen. Pinsel- und Stifteinstellungen schwebten als eigene Fenster über
+  dem Bild.
+- Keine Suche über alle Befehle, viele Filter nur über das Menü erreichbar.
+- Statusleiste mit Zoom-Regler und Grafikkartenname, aber ohne Größe, Farbraum und Speicher.
+- Icons gemischt aus gefüllten Formen und Linien in verschiedenen Stärken.
+
+Was jetzt gilt (`src/theme.rs`, Bilder `docs/design/after-dark.png`, `after-light.png`,
+`command-palette.png`):
+
+- Flächen wie in VS: Bildfläche am dunkelsten, Menü, Werkzeugleiste und Statusleiste eine
+  Stufe heller, Werkzeugfenster noch eine Stufe heller, Eingaben und Zeilen darüber.
+  1 px Linien statt Rahmen, ein Akzentblau (#0078D4, hell #005FB8), Ecken 3 px.
+- Abstände auf 4/8 px, Segoe UI 13 px für Text und 12 px für Reiter und Statusleiste.
+- Eigene Linien-Icons mit 1,5 px, alle in einer Datei, keine Icon-Bibliothek.
+- Helles Theme als zweite Fassung: Ansicht > Light theme oder das Symbol oben rechts.
+- Dock rechts mit drei Reitergruppen (Farbe/Navigator, Pinsel/Pinsel-Einstellungen/Stift,
+  Ebenen/Verlauf). Reiter lassen sich auf eine andere Gruppe ziehen oder per Rechtsklick
+  verschieben, Gruppen klappen ein, Breite, Anordnung und Zustand bleiben gespeichert.
+  Strg+Umschalt+D blendet das Dock aus, Tab weiterhin alles.
+- Befehlspalette mit Strg+Umschalt+P oder über das Suchfeld in der Menüleiste: alle
+  Tastenbefehle, Werkzeuge, Filter und Menüpunkte, mit Pfeiltasten und Enter.
+- Statusleiste: Meldung, Position, Druck links; rechts Größe, Farbraum (sRGB 8 bit),
+  Speicher (Private Bytes, höchstens alle 2 s gelesen und nur, wenn ohnehin gezeichnet
+  wird), Drehung, Spiegeln, Zoom.
+
+Messung (gleiches Bild 1800 x 1100, Fenster 1600 x 950, Release-Build):
+
+| | vorher | nachher |
+|---|---|---|
+| Private Bytes nach 75 s Ruhe | 227,1 MB | 227,3 MB |
+| CPU in 30 s Ruhe | 31 ms (2 Timer-Ticks) | 62 ms (4 Timer-Ticks) |
+| Programmgröße | 10,8 MB | 10,9 MB |
+| Selbsttest | 120 von 120 | 123 von 123 |
+
+Kein Neuzeichnen ohne Eingabe, keine neue Bibliothek. Der Selbsttest prüft zusätzlich
+die Befehlspalette, das helle Theme und das Speichern der Dock-Anordnung.
