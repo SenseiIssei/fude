@@ -8,6 +8,7 @@ what painters working with a pen tablet miss first when they switch.
 - **P2**: important for many, after P1.
 - **P3**: nice to have, or mostly for photo work.
 - **Done**: fude has it.
+- **Not planned**: left out on purpose. fude has no AI features, not even with local models.
 
 Built first: fill that closes gaps, reference images, pulled string stabiliser. They touch
 line art and painting in every session and cost no memory until used. Next in line: lasso
@@ -53,8 +54,8 @@ fill, liquify, adjustment layers, ABR brush import.
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
 | Quick mask (paint the selection) | yes | yes (global selection mask) | no | P2 |
-| Select subject / colour range (AI) | yes | no | no | P3 |
-| Content aware fill | yes | no | no | P3 |
+| Colour range selection | yes | yes (select from colour range) | no | P3 |
+| Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
 
 ## Layers
 
@@ -133,3 +134,16 @@ fill, liquify, adjustment layers, ABR brush import.
 | Left handed mode without the driver | no | no | yes | Done |
 | Pen button actions | driver | yes | pan, eyedropper, eraser, rotate or pop-up palette | Done |
 | Eraser end of the pen | yes | yes | yes | Done |
+
+## Deliberately not in fude
+
+fude has no AI features, not even with local models. Classic algorithms are fine.
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Generative fill and generative expand | yes | no | no | Not planned |
+| Select subject, select sky, object selection (AI) | yes | no | no | Not planned |
+| Neural filters (skin smoothing, colourise, style transfer) | yes | no | no | Not planned |
+| Remove tool and AI healing | yes | no | no | Not planned |
+| AI upscaling (super resolution) | yes | no | no | Not planned |
+| Sky replacement | yes | no | no | Not planned |
