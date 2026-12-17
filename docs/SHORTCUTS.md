@@ -181,6 +181,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Show rulers | Ctrl+R | - | Ctrl+R | - |
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |
+| Second view | - | - | - | - |
 | Reference image | - | - | - | - |
 | Perspective guide off | - | - | - | - |
 | Perspective guide, one point | - | - | - | - |

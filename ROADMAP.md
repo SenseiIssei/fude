@@ -60,7 +60,7 @@ Painting and files:
 - [ ] Layer styles: stroke, drop shadow, glow
 - [ ] Colour management with ICC profiles, soft proofing
 - [ ] ORA and KRA, TIFF and WebP
-- [ ] Second view of the same document
+- [x] Second view of the same document
 - [ ] Frame animation with a timeline and onion skin
 
 ## Later

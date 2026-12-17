@@ -18,9 +18,14 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
+- Second view (View menu): the picture twice side by side, each pane with its own zoom,
+  rotation and position. The pane under the pointer takes the tools. No copy of the layers.
+- Selection changes are undo steps: new, added, inverted and dropped selections, and
+  strokes painted in quick mask, also after leaving it.
 
 ### Fixed
 
+- A window in the background no longer wakes up for every mouse move on the screen.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
 

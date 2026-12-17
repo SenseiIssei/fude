@@ -162,6 +162,7 @@ pub fn commands() -> Vec<Cmd> {
         c("rulers", "View", "Show rulers", "Ctrl+R", "", Act(A::ToggleRulers)),
         c("clear_guides", "View", "Clear guides", "", "=", Act(A::ClearGuides)),
         c("navigator", "View", "Navigator", "", "=", Act(A::ToggleNavigator)),
+        c("split_view", "View", "Second view", "", "=", Act(A::SplitView)),
         c("reference", "View", "Reference image", "", "=", Act(A::OpenReference)),
         c("persp_off", "View", "Perspective guide off", "", "=", Act(A::Perspective(0))),
         c("persp_1", "View", "Perspective guide, one point", "", "=", Act(A::Perspective(1))),

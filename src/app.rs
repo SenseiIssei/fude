@@ -352,6 +352,8 @@ pub enum Action {
     Deselect,
     InvertSel,
     QuickMask,
+    /// A second view of the document beside the first, or back to one.
+    SplitView,
     RadialSym,
     SymCenter,
     Filter(FilterKind),
@@ -501,6 +503,9 @@ pub struct App {
     pub status: String,
     status_at: Instant,
     pub canvas_rect: Rc<Cell<egui::Rect>>,
+    /// The whole canvas area, both panes with a second view.
+    pub canvas_all: Rc<Cell<egui::Rect>>,
+    pub(crate) split: Option<crate::splitview::Split>,
     pub hover: Option<[f32; 2]>,
     pub last_pen: Option<PenEvent>,
     pub exit: bool,
@@ -823,6 +828,8 @@ impl App {
             status: String::new(),
             status_at: Instant::now(),
             canvas_rect: Rc::new(Cell::new(egui::Rect::NOTHING)),
+            canvas_all: Rc::new(Cell::new(egui::Rect::NOTHING)),
+            split: None,
             hover: None,
             last_pen: None,
             exit: false,
@@ -954,7 +961,7 @@ impl App {
     }
 
     pub fn canvas_hit(&self, x_px: f32, y_px: f32) -> bool {
-        hit_test(&self.ctx, &self.canvas_rect, x_px, y_px)
+        hit_test(&self.ctx, &self.canvas_all, x_px, y_px)
     }
 
     pub fn fit_view(&mut self) {
@@ -1448,7 +1455,7 @@ impl App {
         let base = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
         let mask = raster::combine(base, new, mode);
         let outlines = raster::mask_outline(&mask, self.canvas.w, self.canvas.h).unwrap_or_default();
-        self.canvas.set_selection(&self.gpu, mask, outlines);
+        self.canvas.select(&self.gpu, mask, outlines, "Selection");
     }
 
     /// Grow (> 0), shrink (< 0) or feather (`soft`) the selection by `r` pixels.
@@ -1491,8 +1498,15 @@ impl App {
         }
     }
 
+    /// No drag is going on (pointer up, nothing being dragged on the canvas).
+    pub(crate) fn pointer_idle(&self) -> bool {
+        matches!(self.drag, Drag::None)
+    }
+
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
         self.alt_tap = false;
+        let ppp = self.ppp();
+        self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
         // The liquify window takes plain presses on the canvas.
         if self.liquify.is_some() {
@@ -2045,7 +2059,7 @@ impl App {
                 let tiny = (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0;
                 if tiny {
                     if mode == SelMode::Replace {
-                        self.canvas.clear_selection();
+                        self.canvas.deselect(&self.gpu);
                     }
                 } else {
                     let poly = if ellipse { raster::ellipse_poly(a, b) } else { raster::rect_poly(a, b) };
@@ -2057,7 +2071,7 @@ impl App {
                 if pts.len() >= 3 {
                     self.apply_selection(pts, mode);
                 } else if mode == SelMode::Replace {
-                    self.canvas.clear_selection();
+                    self.canvas.deselect(&self.gpu);
                 }
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
@@ -2076,7 +2090,7 @@ impl App {
         };
         let mask = raster::combine(base, new, mode);
         outlines.push(poly);
-        self.canvas.set_selection(&self.gpu, mask, outlines);
+        self.canvas.select(&self.gpu, mask, outlines, "Selection");
     }
 
     fn pick(&mut self, d: [f32; 2]) {
@@ -2316,6 +2330,8 @@ impl App {
                 if !self.canvas_hit(self.mouse[0], self.mouse[1]) {
                     return;
                 }
+                let ppp = self.ppp();
+                self.split_follow(egui::pos2(self.mouse[0] / ppp, self.mouse[1] / ppp));
                 if self.home || !matches!(self.drag, Drag::None) {
                     return;
                 }
@@ -2595,7 +2611,7 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if self.canvas.sel.is_some() {
-                    self.canvas.clear_selection();
+                    self.canvas.deselect(&self.gpu);
                 }
                 None
             }
@@ -2652,6 +2668,7 @@ impl App {
                 | Action::ResetRotation
                 | Action::RotateBy(_)
                 | Action::FlipView
+                | Action::SplitView
                 | Action::ToggleUi
                 | Action::ToggleGrid
                 | Action::ToggleGuides
@@ -2674,13 +2691,13 @@ impl App {
         }
         // Another action while liquify is open keeps the warp so far.
         if self.liquify.is_some()
-            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::BrushSize(_) | Action::Liquify)
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView | Action::BrushSize(_) | Action::Liquify)
         {
             self.liquify_done(true);
         }
         // Another dialog or layer action takes over: keep the adjustment edited so far.
         if self.adj_old.is_some()
-            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView)
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView)
         {
             self.filter_done(Some("Adjustment settings"));
             self.dialog = Dialog::None;
@@ -2991,9 +3008,9 @@ impl App {
             Action::SelectAll => {
                 let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
                 let mask = vec![255u8; (self.canvas.w * self.canvas.h) as usize];
-                self.canvas.set_selection(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]]);
+                self.canvas.select(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]], "Select all");
             }
-            Action::Deselect => self.canvas.clear_selection(),
+            Action::Deselect => self.canvas.deselect(&self.gpu),
             Action::QuickMask => {
                 if self.canvas.qm_on {
                     self.canvas.quick_mask_off(&self.gpu);
@@ -3004,6 +3021,7 @@ impl App {
                 }
             }
             Action::RadialSym => self.sym_radial = !self.sym_radial,
+            Action::SplitView => self.toggle_split(),
             Action::SymCenter => self.sym_pick = !self.sym_pick,
             Action::InvertSel => {
                 let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
@@ -3012,7 +3030,7 @@ impl App {
                     None => (vec![255u8; (self.canvas.w * self.canvas.h) as usize], Vec::new()),
                 };
                 outlines.push(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
-                self.canvas.set_selection(&self.gpu, mask, outlines);
+                self.canvas.select(&self.gpu, mask, outlines, "Invert selection");
             }
             Action::Filter(kind) => {
                 let (a, b, c) = match kind {
@@ -4122,12 +4140,16 @@ impl App {
     }
 
     pub fn view_uniform(&self) -> ViewUniform {
-        let z = self.view.zoom;
-        let (s, c) = self.view.rot.sin_cos();
-        let fx = if self.view.flip { -1.0 } else { 1.0 };
+        self.view_uniform_of(&self.view)
+    }
+
+    pub fn view_uniform_of(&self, v: &View) -> ViewUniform {
+        let z = v.zoom;
+        let (s, c) = v.rot.sin_cos();
+        let fx = if v.flip { -1.0 } else { 1.0 };
         let m = [fx * c / z, fx * s / z, -s / z, c / z];
         let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
-        let p = self.view.pan;
+        let p = v.pan;
         let t = [w * 0.5 - (m[0] * p[0] + m[1] * p[1]), h * 0.5 - (m[2] * p[0] + m[3] * p[1])];
         ViewUniform {
             m,
@@ -4190,6 +4212,13 @@ impl App {
         });
         let vu = self.view_uniform();
         let qm = if self.home { None } else { self.canvas.qm_prepare(&mut self.gpu, vu) };
+        // A second view: same composite, its own uniform, each pane cut to its rectangle.
+        let ppp = self.ppp();
+        let panes = if self.home { None } else { self.split_other() }.map(|(v, r)| {
+            let u = self.view_uniform_of(&v);
+            let a = crate::splitview::scissor(self.canvas_rect.get(), ppp, size);
+            (self.gpu.arena.push(&u), crate::splitview::scissor(r, ppp, size), a)
+        });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view"),
@@ -4206,6 +4235,14 @@ impl App {
             });
             if let Some((off, bind)) = &bind {
                 pass.set_pipeline(&self.gpu.view_pipeline);
+                if let Some((off2, (x, y, w, h), _)) = panes.filter(|p| p.1 .2 > 0 && p.1 .3 > 0) {
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.set_bind_group(0, bind, &[off2]);
+                    pass.draw(0..3, 0..1);
+                }
+                if let Some((_, _, (x, y, w, h))) = panes {
+                    pass.set_scissor_rect(x, y, w.max(1), h.max(1));
+                }
                 pass.set_bind_group(0, bind, &[*off]);
                 pass.draw(0..3, 0..1);
             }

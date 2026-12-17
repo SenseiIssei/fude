@@ -540,11 +540,13 @@ impl App {
         self.actions.push(Action::Cut);
         self.actions.push(Action::Deselect);
         self.test_frame();
-        check(&mut r, self.layer_px(1025, 1300)[3] == 0 && self.layer_px(1075, 1300)[3] == 255 && self.canvas.undo.last().map(|e| e.label) == Some("Cut"), "Ctrl+X cuts only the selection");
-        self.actions.push(Action::Undo);
-        self.actions.push(Action::Undo);
+        check(&mut r, self.layer_px(1025, 1300)[3] == 0 && self.layer_px(1075, 1300)[3] == 255 && self.canvas.undo.iter().rev().nth(1).map(|e| e.label) == Some("Cut"), "Ctrl+X cuts only the selection");
+        // Deselect, cut, the selection for it and the paste: selection changes are steps too.
+        for _ in 0..4 {
+            self.actions.push(Action::Undo);
+        }
         self.test_frame();
-        check(&mut r, self.canvas.layers.len() == n, "undo removes the pasted layer");
+        check(&mut r, self.canvas.layers.len() == n && self.canvas.sel.is_none(), "undo removes the pasted layer");
 
         // Gradient: black to white across the canvas on a new layer.
         self.actions.push(Action::NewLayer);
@@ -913,6 +915,8 @@ impl App {
         self.new_features(dir, &mut r, &mut check);
         self.parity_features(dir, &mut r, &mut check);
         self.round7_features(dir, &mut r, &mut check);
+        self.selection_history(&mut r, &mut check);
+        self.second_view(dir, &mut r, &mut check);
 
         // Screenshots
         self.tool = Tool::Brush;
@@ -1875,6 +1879,112 @@ impl App {
         self.sym_center = None;
         self.brush = keep;
         self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+    }
+
+    /// Selection changes are undo steps of their own, kept small; quick mask strokes undo
+    /// after quick mask too.
+    fn selection_history(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let doc = self.doc_size();
+        let c = [doc[0] * 0.5, doc[1] * 0.5];
+        let at = |app: &App, x: f32, y: f32| app.canvas.sel.as_ref().map_or(0, |s| s.mask[(y as u32 * app.canvas.w + x as u32) as usize]);
+        let undo = |app: &mut App| {
+            app.actions.push(Action::Undo);
+            app.test_frame();
+        };
+        let redo = |app: &mut App| {
+            app.actions.push(Action::Redo);
+            app.test_frame();
+        };
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        self.apply_selection(crate::raster::rect_poly([c[0] - 50.0, c[1] - 40.0], [c[0] + 50.0, c[1] + 40.0]), crate::raster::SelMode::Replace);
+        let kept = self.canvas.undo.last().map_or(0, |e| e.ops.iter().map(|o| match o {
+            crate::canvas::Op::SelMask { bytes, .. } => bytes.len(),
+            _ => usize::MAX,
+        }).sum::<usize>());
+        undo(self);
+        let gone = self.canvas.sel.is_none();
+        redo(self);
+        let back = at(self, c[0], c[1]) == 255 && self.canvas.sel.as_ref().is_some_and(|s| !s.outlines.is_empty());
+        check(r, gone && back && kept <= 101 * 81, &format!("a new selection undoes and redoes, the step keeps only its rectangle ({kept} bytes)"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        let label = self.canvas.undo.last().map(|e| e.label);
+        undo(self);
+        check(r, label == Some("Deselect") && at(self, c[0], c[1]) == 255, "deselect is a step and undo brings the selection back");
+        self.actions.push(Action::InvertSel);
+        self.test_frame();
+        let inverted = at(self, 5.0, 5.0) == 255 && at(self, c[0], c[1]) == 0;
+        undo(self);
+        check(r, inverted && at(self, 5.0, 5.0) == 0 && at(self, c[0], c[1]) == 255, "invert selection undoes");
+
+        // Quick mask: paint, leave, then undo still takes the stroke back.
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let keep = self.brush.clone();
+        self.brush.smudge = false;
+        self.brush.size = 40.0;
+        self.brush.opacity = 1.0;
+        self.brush.flow = 1.0;
+        self.set_color([0.0, 0.0, 0.0]);
+        self.tool = Tool::Brush;
+        self.actions.push(Action::QuickMask);
+        self.test_frame();
+        let y = c[1] + 200.0;
+        self.test_stroke(y, c[0] - 200.0, c[0] + 200.0, 0.0);
+        self.actions.push(Action::QuickMask);
+        self.test_frame();
+        let painted = at(self, c[0], y);
+        undo(self);
+        let undone = self.canvas.sel.is_none();
+        redo(self);
+        check(r, painted < 40 && undone && at(self, c[0], y) == painted && self.canvas.sel.as_ref().is_some_and(|s| !s.outlines.is_empty()), "after quick mask, undo takes the painted selection back and redo returns it");
+        self.brush = keep;
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+    }
+
+    /// View, Second view: two panes on one composite, each with its own zoom; the pane
+    /// under the pointer takes the tools.
+    fn second_view(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.tool = Tool::Hand;
+        let full0 = self.canvas_all.get();
+        self.actions.push(Action::SplitView);
+        let frame = self.test_frame();
+        let (a, all) = (self.canvas_rect.get(), self.canvas_all.get());
+        let other = self.split_other().map(|o| o.1);
+        let ppp = self.ppp();
+        let px = |app: &App, t: &Tex, p: egui::Pos2| app.gpu.read_rgba(&t.texture, (p.x * ppp) as u32, (p.y * ppp) as u32, 1, 1);
+        let (pa, po) = (px(self, &frame, a.center()), other.map(|o| px(self, &frame, o.center())).unwrap_or_default());
+        let shows = |c: &[u8]| c.len() == 4 && c[..3].iter().map(|&v| v as u32).sum::<u32>() > 60;
+        check(
+            r,
+            self.split.is_some() && all == full0 && (a.width() * 2.0 - all.width()).abs() < 4.0 && shows(&pa) && shows(&po),
+            &format!("second view: two panes side by side, both show the picture ({pa:?} / {po:?})"),
+        );
+        let _ = self.shot(&dir.join("second-view.png"));
+        let other_zoom = self.split.as_ref().map_or(0.0, |s| s.view.zoom);
+        let z0 = self.view.zoom;
+        self.actions.push(Action::ZoomIn);
+        self.test_frame();
+        self.finish_view_anim();
+        let own = self.view.zoom > z0 * 1.01 && self.split.as_ref().is_some_and(|s| s.view.zoom == other_zoom);
+        check(r, own, &format!("second view: zoom changes only the active pane ({z0} -> {}, other {other_zoom} -> {:?}, left {:?})", self.view.zoom, self.split.as_ref().map(|s| s.view.zoom), self.split.as_ref().map(|s| s.left)));
+        let o = other.unwrap_or(a).center();
+        let p = Pointer { pos: [o.x * ppp, o.y * ppp], pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(winit::event::MouseButton::Left) };
+        self.pointer_down(p);
+        self.pointer_up(p);
+        self.test_frame();
+        let moved = self.split.as_ref().is_some_and(|s| !s.left) && (self.view.zoom - other_zoom).abs() < 1e-6 && self.canvas_rect.get().center().x > all.center().x;
+        check(r, moved, "second view: a press in the other pane makes it the active one with its own view");
+        self.actions.push(Action::SplitView);
+        self.test_frame();
+        check(r, self.split.is_none() && self.canvas_rect.get() == self.canvas_all.get(), "second view: again gives one view");
+        self.tool = Tool::Brush;
+        self.actions.push(Action::Fit);
         self.test_frame();
     }
 }
