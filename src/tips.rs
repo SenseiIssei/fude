@@ -193,6 +193,18 @@ pub fn save_from_pixels(rgba: &[u8], w: u32, h: u32, tip: bool) -> Result<String
     Ok(name)
 }
 
+/// Saves an imported tip (one byte per pixel, 255 where it paints) as a picture tip
+/// in the tips folder; `k` keeps names apart within one import. Returns the file name.
+pub fn save_tip_gray(px: &[u8], w: u32, h: u32, k: usize) -> Result<String, String> {
+    let fitted = fit_gray(px, w, h, TIP_SIZE, true);
+    let dir = tips_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let name = format!("abr-{stamp}-{k}.png");
+    image::GrayImage::from_raw(TIP_SIZE, TIP_SIZE, fitted).ok_or("bad size")?.save(dir.join(&name)).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -54,6 +54,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Save | Ctrl+S | Ctrl+S | Ctrl+S | Ctrl+S |
 | Save as | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S |
 | Place image as layer | - | - | - | - |
+| Import brushes (ABR) | - | - | - | - |
 | Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
 | Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |

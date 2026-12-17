@@ -874,6 +874,7 @@ impl App {
             self.item(ui, "Save as...", "Ctrl+Shift+S", Action::SaveAs);
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
+            self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             self.item(ui, "Export PNG...", "", Action::ExportPng);
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
@@ -1978,6 +1979,9 @@ Right click removes it" } else { "" };
                     self.brush = self.brushes[self.brush_idx].clone();
                 }
                 self.store_presets();
+            }
+            if !eraser && ui.button("Import ABR...").tip("Add the picture brushes from a Photoshop .abr file as new presets").clicked() {
+                self.actions.push(Action::ImportBrushes);
             }
             if ui.button("Factory presets").tip("Bring back the built-in presets").clicked() {
                 self.brushes = crate::brush::presets();

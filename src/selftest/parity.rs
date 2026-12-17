@@ -14,6 +14,51 @@ impl App {
         self.shortcuts(r, check);
     }
 
+    /// Photoshop brush files: both layouts come in as presets with their names, spacing
+    /// and tip picture, and paint. The tips this writes are removed again.
+    fn abr_import(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::abr::fixtures;
+        let before = self.brushes.len();
+        let (old_brush, old_idx, old_tool) = (self.brush.clone(), self.brush_idx, self.tool);
+        let (v2, v6) = (dir.join("leaves.abr"), dir.join("ink.abr"));
+        let _ = std::fs::write(&v2, fixtures::v2_file());
+        let _ = std::fs::write(&v6, fixtures::v6_file());
+        let t0 = Instant::now();
+        let n2 = self.import_abr(&v2);
+        let n6 = self.import_abr(&v6);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let new: Vec<_> = self.brushes[before..].to_vec();
+        let names: Vec<&str> = new.iter().map(|b| b.name.as_str()).collect();
+        let spacing: Vec<f32> = new.iter().map(|b| b.spacing).collect();
+        // The tip as the stamp shader gets it: dark (255) in the middle, clear at the corner.
+        let tip = new.first().and_then(|b| crate::tips::tip_pixels(b.tip, &b.tip_file));
+        let n = crate::gpu::TIP_SIZE as usize;
+        let tip_ok = tip.as_ref().is_some_and(|t| t[n * n / 2 + n / 2] > 200 && t[0] == 0);
+        let picked = self.brush.name == "Dry ink" && self.tool == Tool::Brush && self.brush_idx == before + 2;
+        let bad = dir.join("bad.abr");
+        let _ = std::fs::write(&bad, [0u8, 6, 0, 2, b'8', b'B']);
+        let n_bad = self.import_abr(&bad);
+        let said = self.status_text().contains("Could not read");
+
+        self.new_document(300, 200, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.brush.size = 40.0;
+        self.color = [0.0, 0.0, 0.0];
+        self.test_stroke(100.0, 40.0, 260.0, 0.0);
+        self.test_frame();
+        let painted = self.comp_px(150, 100);
+        check(
+            r,
+            n2 == 2 && n6 == 2 && names == ["Leaf 1", "Leaf 2", "Dry ink", "Grass tuft"] && spacing == [0.25, 0.5, 0.1, 0.5] && tip_ok && picked && n_bad == 0 && said && painted[0] < 128,
+            &format!("ABR import (versions 2 and 6): {names:?}, spacing {spacing:?}, tip from the file, picked and paints ({painted:?}); a damaged file is refused; {ms:.1} ms for both"),
+        );
+        for b in &new {
+            let _ = std::fs::remove_file(crate::brush::tips_dir().join(&b.tip_file));
+        }
+        self.brushes.truncate(before);
+        (self.brush, self.brush_idx, self.tool) = (old_brush, old_idx, old_tool);
+    }
+
     /// Liquify pushes paint along while the window is open, changes the layer only on
     /// Apply as one step, and frees its grid afterwards.
     fn liquify_check(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
@@ -570,6 +615,7 @@ impl App {
         );
         self.adjustment_layers(dir, r, check);
         self.liquify_check(dir, r, check);
+        self.abr_import(dir, r, check);
     }
 }
 
