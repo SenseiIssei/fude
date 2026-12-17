@@ -468,6 +468,9 @@ pub enum Filter {
 pub enum Op {
     /// A region of a layer's pixels, or of its mask when `mask` is set.
     Pixels { layer: u64, x: u32, y: u32, tex: Tex, mask: bool },
+    /// A selection change: the rectangle that changed, the outlines and whether there
+    /// was a selection, from before.
+    SelMask { w: u32, h: u32, r: IRect, bytes: Vec<u8>, outlines: Vec<Vec<[f32; 2]>>, had: bool },
     /// A region of the selection, painted in quick mask.
     Sel { x: u32, y: u32, tex: Tex },
     /// A layer's whole mask (None: no mask).
@@ -486,6 +489,7 @@ impl Op {
     fn bytes(&self) -> u64 {
         match self {
             Op::Pixels { tex, .. } | Op::Sel { tex, .. } => tex.bytes(),
+            Op::SelMask { bytes, outlines, .. } => bytes.len() as u64 + outlines.iter().map(|o| o.len() as u64 * 8).sum::<u64>() + 64,
             Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
             Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
@@ -496,7 +500,7 @@ impl Op {
 
 pub struct HistoryEntry {
     pub label: &'static str,
-    ops: Vec<Op>,
+    pub(crate) ops: Vec<Op>,
 }
 
 const UNDO_BUDGET: u64 = 320 * 1024 * 1024;
@@ -545,6 +549,8 @@ pub struct Canvas {
     pub edit_mask: bool,
     /// History memory limit in bytes (preferences).
     pub undo_budget: u64,
+    /// Undo steps recorded so far, also those since dropped for room.
+    pub steps_total: u64,
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
@@ -612,6 +618,7 @@ impl Canvas {
             revision: 0,
             edit_mask: false,
             undo_budget: UNDO_BUDGET,
+            steps_total: 0,
         };
         match background {
             Some(col) => {
@@ -881,6 +888,7 @@ impl Canvas {
     // ---------- history ----------
 
     pub fn push_history(&mut self, label: &'static str, ops: Vec<Op>) {
+        self.steps_total += 1;
         if ops.is_empty() {
             return;
         }
@@ -912,6 +920,7 @@ impl Canvas {
                 Some(Op::Pixels { layer, x, y, tex: cur, mask })
             }
             Op::Sel { x, y, tex } => self.qm_apply(gpu, x, y, tex),
+            op @ Op::SelMask { .. } => self.sel_swap(gpu, op),
             Op::Mask { id, tex } => {
                 let i = self.index_of(id)?;
                 self.ensure_full(gpu, i);
@@ -2908,7 +2917,8 @@ impl Canvas {
                 b = b.union(&IRect::new(x0 as i32, y, x1 as i32 + 1, y + 1));
             }
         }
-        if b.is_empty() {
+        // In quick mask an empty mask is a state of its own: everything is red.
+        if b.is_empty() && !self.qm_on {
             self.sel = None;
             return;
         }
@@ -2925,10 +2935,6 @@ impl Canvas {
         };
         gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &mask, 1);
         self.sel = Some(Selection { tex, mask, bounds: b, outlines });
-    }
-
-    pub fn clear_selection(&mut self) {
-        self.sel = None;
     }
 
     // ---------- readback ----------

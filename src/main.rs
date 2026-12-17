@@ -17,6 +17,7 @@ mod theme;
 mod tips;
 mod pen;
 mod quickmask;
+mod selhist;
 mod seltools;
 mod raster;
 mod reference;

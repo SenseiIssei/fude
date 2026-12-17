@@ -1393,7 +1393,7 @@ impl App {
         let base = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
         let mask = raster::combine(base, new, mode);
         let outlines = raster::mask_outline(&mask, self.canvas.w, self.canvas.h).unwrap_or_default();
-        self.canvas.set_selection(&self.gpu, mask, outlines);
+        self.canvas.select(&self.gpu, mask, outlines, "Selection");
     }
 
     /// Grow (> 0), shrink (< 0) or feather (`soft`) the selection by `r` pixels.
@@ -1990,7 +1990,7 @@ impl App {
                 let tiny = (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0;
                 if tiny {
                     if mode == SelMode::Replace {
-                        self.canvas.clear_selection();
+                        self.canvas.deselect(&self.gpu);
                     }
                 } else {
                     let poly = if ellipse { raster::ellipse_poly(a, b) } else { raster::rect_poly(a, b) };
@@ -2002,7 +2002,7 @@ impl App {
                 if pts.len() >= 3 {
                     self.apply_selection(pts, mode);
                 } else if mode == SelMode::Replace {
-                    self.canvas.clear_selection();
+                    self.canvas.deselect(&self.gpu);
                 }
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
@@ -2021,7 +2021,7 @@ impl App {
         };
         let mask = raster::combine(base, new, mode);
         outlines.push(poly);
-        self.canvas.set_selection(&self.gpu, mask, outlines);
+        self.canvas.select(&self.gpu, mask, outlines, "Selection");
     }
 
     fn pick(&mut self, d: [f32; 2]) {
@@ -2540,7 +2540,7 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if self.canvas.sel.is_some() {
-                    self.canvas.clear_selection();
+                    self.canvas.deselect(&self.gpu);
                 }
                 None
             }
@@ -2936,9 +2936,9 @@ impl App {
             Action::SelectAll => {
                 let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
                 let mask = vec![255u8; (self.canvas.w * self.canvas.h) as usize];
-                self.canvas.set_selection(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]]);
+                self.canvas.select(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]], "Select all");
             }
-            Action::Deselect => self.canvas.clear_selection(),
+            Action::Deselect => self.canvas.deselect(&self.gpu),
             Action::QuickMask => {
                 if self.canvas.qm_on {
                     self.canvas.quick_mask_off(&self.gpu);
@@ -2957,7 +2957,7 @@ impl App {
                     None => (vec![255u8; (self.canvas.w * self.canvas.h) as usize], Vec::new()),
                 };
                 outlines.push(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
-                self.canvas.set_selection(&self.gpu, mask, outlines);
+                self.canvas.select(&self.gpu, mask, outlines, "Invert selection");
             }
             Action::Filter(kind) => {
                 let (a, b, c) = match kind {

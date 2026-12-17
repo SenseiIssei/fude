@@ -88,7 +88,7 @@ impl App {
         if p.pts.len() >= 3 {
             self.apply_selection(p.pts, p.mode);
         } else if p.mode == SelMode::Replace {
-            self.canvas.clear_selection();
+            self.canvas.deselect(&self.gpu);
         }
         self.window.request_redraw();
     }
