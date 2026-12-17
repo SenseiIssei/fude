@@ -2,14 +2,10 @@
 
 ## Unreleased
 
-- Polygon lasso: click the corners; double click, Enter or a click on the first corner
-  closes it, Esc drops it, Backspace takes a corner back, Shift keeps to 45° steps. L again
-  switches between the freehand and the polygon lasso. Alt while drawing with the freehand
-  lasso gives straight lines until Alt is let go.
-- Quick mask (Q): paint the selection with the brush and eraser, shown as a red film over
-  the picture. Each stroke can be undone. Q again turns it back into marching ants.
-- Radial symmetry with 2 to 16 axes, also together with mirror X and Y. The centre can be
-  moved with a click on the canvas and reset in the brush options.
+- Polygonal lasso: press L again to switch between freehand and polygon. Alt in the freehand
+  lasso draws straight lines, as in Photoshop.
+- Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
+- Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
 
 ## 0.2.0 (not released yet)
 
