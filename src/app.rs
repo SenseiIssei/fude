@@ -35,6 +35,8 @@ pub enum Tool {
     RectSel,
     EllipseSel,
     Lasso,
+    /// Click corners; double click, Enter or the first corner closes it.
+    PolyLasso,
     Wand,
     Hand,
     Zoom,
@@ -42,7 +44,7 @@ pub enum Tool {
     Text,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 15] = [
+pub const TOOLS: [(Tool, &str, &str); 16] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Fill, "Fill", "G"),
@@ -53,7 +55,8 @@ pub const TOOLS: [(Tool, &str, &str); 15] = [
     (Tool::Move, "Move layer", "V"),
     (Tool::RectSel, "Rectangle select", "M"),
     (Tool::EllipseSel, "Ellipse select", "Shift+M"),
-    (Tool::Lasso, "Lasso", "L"),
+    (Tool::Lasso, "Lasso", "L  (Alt while drawing: straight lines)"),
+    (Tool::PolyLasso, "Polygon lasso", "L twice  (click corners, double click or Enter closes)"),
     (Tool::Wand, "Magic wand", "W  (select by colour)"),
     (Tool::Text, "Text", "T  (click to place, Enter for a new line)"),
     (Tool::Hand, "Hand", "H  (or hold Space)"),
@@ -348,6 +351,9 @@ pub enum Action {
     SelectAll,
     Deselect,
     InvertSel,
+    QuickMask,
+    RadialSym,
+    SymCenter,
     Filter(FilterKind),
     /// Opens the liquify window on the active layer.
     Liquify,
@@ -465,6 +471,15 @@ pub struct App {
     pub sel_mode: SelMode,
     pub sym_x: bool,
     pub sym_y: bool,
+    pub sym_radial: bool,
+    pub sym_axes: u8,
+    /// Where the symmetry axes cross, in document pixels (None: the middle).
+    pub sym_center: Option<[f32; 2]>,
+    /// The next click on the canvas moves the symmetry centre.
+    pub sym_pick: bool,
+    pub(crate) poly: Option<crate::seltools::Poly>,
+    /// Alt was down when the freehand lasso started (so it subtracts, not straight lines).
+    poly_alt0: bool,
     /// Pulled string stabiliser length in points on screen, 0 for off.
     pub string_len: f32,
     pub ui_hidden: bool,
@@ -573,7 +588,7 @@ pub struct App {
     drag_src: Option<Src>,
     pub(crate) last_end: Option<Sample>,
     mouse: [f32; 2],
-    mods: winit::keyboard::ModifiersState,
+    pub(crate) mods: winit::keyboard::ModifiersState,
     space: bool,
     rkey: bool,
     save_tx: mpsc::Sender<SaveResult>,
@@ -788,6 +803,12 @@ impl App {
             sel_mode: SelMode::Replace,
             sym_x: false,
             sym_y: false,
+            sym_radial: false,
+            sym_axes: 6,
+            sym_center: None,
+            sym_pick: false,
+            poly: None,
+            poly_alt0: false,
             ui_hidden: false,
             focus_mode: false,
             alt_tap: false,
@@ -1332,9 +1353,10 @@ impl App {
         if !self.canvas.begin_stroke(&self.gpu, style) {
             return;
         }
-        let doc = self.doc_size();
-        self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5);
-        self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5);
+        let c = self.sym_c();
+        self.engine.mirror_x = self.sym_x.then_some(c[0]);
+        self.engine.mirror_y = self.sym_y.then_some(c[1]);
+        self.canvas.radial = self.radial_now();
         let mut pts = self.shape_path(a, b);
         if self.shape != ShapeKind::Line {
             pts.push(pts[0]);
@@ -1460,6 +1482,29 @@ impl App {
         let d = self.view.screen_to_doc(p.pos, doc);
         self.drag_src = Some(p.src);
         let tool = self.effective_tool(&p);
+        let left = !p.barrel && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
+        if self.sym_pick && left {
+            self.sym_pick = false;
+            self.sym_center = Some(d);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
+        if self.poly.is_some() && !matches!(tool, Tool::Lasso | Tool::PolyLasso) {
+            self.poly = None;
+        }
+        if left && (tool == Tool::PolyLasso || (tool == Tool::Lasso && self.poly.is_some())) {
+            let mode = self.sel_mode_now();
+            self.poly_click(d, mode);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
+        if self.canvas.qm_on && !self.quick_mask_allows(tool) {
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         let plain = !p.barrel && !self.space && !self.rkey && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
         if plain && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.mods.control_key() && self.mods.alt_key() {
             self.drag = Drag::Size { x0: p.pos[0], size0: self.current_brush().size, at: p.pos };
@@ -1513,14 +1558,14 @@ impl App {
             }
         }
         // Painting tools need a layer with pixels, not a group.
-        if self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
         // An adjustment layer is painted on through its mask, made white on first use.
-        if self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1565,8 +1610,10 @@ impl App {
                     return;
                 }
                 // Mirrored dabs would smear against each other, so smudge ignores symmetry.
-                self.engine.mirror_x = self.sym_x.then_some(doc[0] * 0.5).filter(|_| !smudge);
-                self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5).filter(|_| !smudge);
+                let c = self.sym_c();
+                self.engine.mirror_x = self.sym_x.then_some(c[0]).filter(|_| !smudge);
+                self.engine.mirror_y = self.sym_y.then_some(c[1]).filter(|_| !smudge);
+                self.canvas.radial = self.radial_now().filter(|_| !smudge);
                 let s = self.sample(&p);
                 self.stamps.clear();
                 // A Shift line goes straight to the pen; the string applies from there on.
@@ -1639,8 +1686,9 @@ impl App {
                 let mode = self.sel_mode_now();
                 self.drag = Drag::Shape { a: d, b: d, ellipse: self.tool == Tool::EllipseSel, mode };
             }
-            Tool::Lasso => {
+            Tool::Lasso | Tool::PolyLasso => {
                 let mode = self.sel_mode_now();
+                self.poly_alt0 = self.mods.alt_key();
                 self.drag = Drag::Lasso { pts: vec![d], mode };
             }
             Tool::LassoFill => {
@@ -1949,6 +1997,7 @@ impl App {
                     self.apply_selection(poly, mode);
                 }
             }
+            Drag::Lasso { pts, mode } if self.mods.alt_key() && !self.poly_alt0 => self.poly_from_lasso(pts, mode),
             Drag::Lasso { pts, mode } => {
                 if pts.len() >= 3 {
                     self.apply_selection(pts, mode);
@@ -2178,7 +2227,12 @@ impl App {
     /// Window events the canvas cares about. egui has already seen them.
     pub fn on_window_event(&mut self, event: &WindowEvent) {
         match event {
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                if matches!(self.drag, Drag::None) {
+                    self.poly_mods(self.mods.alt_key());
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 crate::lat::input();
                 self.mouse = [position.x as f32, position.y as f32];
@@ -2373,7 +2427,17 @@ impl App {
         use crate::keys::Target;
         match t {
             Target::Act(a) => self.actions.push(a),
-            Target::Tool(tool) => self.tool = tool,
+            Target::Tool(tool) => {
+                // The lasso key again switches between freehand and polygon.
+                self.tool = match (tool, self.tool) {
+                    (Tool::Lasso, Tool::Lasso) => Tool::PolyLasso,
+                    (Tool::Lasso, Tool::PolyLasso) => Tool::Lasso,
+                    _ => tool,
+                };
+                if !matches!(self.tool, Tool::Lasso | Tool::PolyLasso) {
+                    self.poly = None;
+                }
+            }
             Target::SwapColors => {
                 std::mem::swap(&mut self.color, &mut self.bg);
                 let c = self.color;
@@ -2425,6 +2489,9 @@ impl App {
                 }
             }
             self.window.request_redraw();
+            return;
+        }
+        if matches!(self.dialog, Dialog::None) && !repeat && self.poly_key(key) {
             return;
         }
         if let Some(k) = Self::key_name(key) {
@@ -2872,6 +2939,17 @@ impl App {
                 self.canvas.set_selection(&self.gpu, mask, vec![vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]]);
             }
             Action::Deselect => self.canvas.clear_selection(),
+            Action::QuickMask => {
+                if self.canvas.qm_on {
+                    self.canvas.quick_mask_off(&self.gpu);
+                } else {
+                    self.poly = None;
+                    self.canvas.quick_mask_on(&self.gpu);
+                    self.say("Quick mask: paint black to take away, white to add, Q to go back");
+                }
+            }
+            Action::RadialSym => self.sym_radial = !self.sym_radial,
+            Action::SymCenter => self.sym_pick = !self.sym_pick,
             Action::InvertSel => {
                 let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
                 let (mask, mut outlines) = match &self.canvas.sel {
@@ -3803,8 +3881,12 @@ impl App {
             .canvas
             .sel
             .as_ref()
+            .filter(|_| !self.canvas.qm_on)
             .map(|s| s.outlines.iter().map(|o| o.iter().map(to).collect()).collect())
             .unwrap_or_default();
+        if let Some(v) = self.poly_overlay() {
+            return (outlines, v.iter().map(to).collect(), false);
+        }
         let (active, closed) = match &self.drag {
             Drag::Shape { a, b, ellipse, .. } => {
                 let poly = if *ellipse { raster::ellipse_poly(*a, *b) } else { raster::rect_poly(*a, *b) };
@@ -4046,6 +4128,8 @@ impl App {
             let vu = self.view_uniform();
             (self.gpu.arena.push(&vu), self.gpu.view_bind(&self.canvas.final_tex().view))
         });
+        let vu = self.view_uniform();
+        let qm = if self.home { None } else { self.canvas.qm_prepare(&mut self.gpu, vu) };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view"),
@@ -4062,6 +4146,11 @@ impl App {
             });
             if let Some((off, bind)) = &bind {
                 pass.set_pipeline(&self.gpu.view_pipeline);
+                pass.set_bind_group(0, bind, &[*off]);
+                pass.draw(0..3, 0..1);
+            }
+            if let (Some((off, bind)), Some(pipe)) = (&qm, self.canvas.qm_pipe.as_ref()) {
+                pass.set_pipeline(pipe.pipeline());
                 pass.set_bind_group(0, bind, &[*off]);
                 pass.draw(0..3, 0..1);
             }

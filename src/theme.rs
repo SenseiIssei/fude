@@ -417,6 +417,11 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::line(pts, s));
             p.add(Shape::line(vec![at(0.2, 0.6), at(0.18, 0.8), at(0.3, 0.95)], s));
         }
+        Tool::PolyLasso => {
+            let pts = vec![at(0.12, 0.4), at(0.42, 0.1), at(0.9, 0.24), at(0.8, 0.66), at(0.34, 0.7)];
+            p.add(Shape::closed_line(pts, s));
+            p.add(Shape::line(vec![at(0.34, 0.7), at(0.26, 0.95)], s));
+        }
         Tool::Hand => {
             let palm = Rect::from_min_max(at(0.2, 0.45), at(0.8, 0.95));
             p.rect_stroke(palm, CornerRadius::same(4), s, StrokeKind::Middle);

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Polygonal lasso: press L again to switch between freehand and polygon. Alt in the freehand
+  lasso draws straight lines, as in Photoshop.
+- Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
+- Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
+
 ## 0.2.0 (not released yet)
 
 A new, calmer interface, adjustment layers, a full set of shortcuts and a few tools that

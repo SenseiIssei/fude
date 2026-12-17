@@ -32,7 +32,7 @@ Next in line: ABR brush import.
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
 | ABR brush import | yes (native) | yes (sampled tips) | no | P1 |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
-| Radial symmetry, more than 2 axes | yes | yes | no | P2 |
+| Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
 | Wrap around mode for seamless textures | pattern preview | yes | no | P3 |
 | Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
@@ -50,10 +50,10 @@ Next in line: ABR brush import.
 | Fill that closes gaps in line art | no | yes (close gap) | yes, "Close gaps" treats openings up to 32 px as closed | Done |
 | Lasso fill / enclose and fill | no | yes (enclose and fill) | yes, "Lasso fill" tool (Shift+L), stays inside the selection | Done |
 | Rectangle, ellipse, lasso selection | yes | yes | yes, with add, subtract, intersect | Done |
-| Polygonal lasso | yes | yes | freehand lasso only | P2 |
+| Polygonal lasso | yes | yes | yes, click corners, double click or Enter closes; Alt in the freehand lasso | Done |
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
-| Quick mask (paint the selection) | yes | yes (global selection mask) | no | P2 |
+| Quick mask (paint the selection) | yes | yes (global selection mask) | yes, Q: brush and eraser paint the selection as a red film | Done |
 | Colour range selection | yes | yes (select from colour range) | no | P3 |
 | Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
 

@@ -44,3 +44,15 @@ What the self test cannot do, because it needs the real window in front, a mouse
 - [ ] In the tools and dock: Tab moves on, Space or Enter presses, Esc returns to the canvas.
 - [ ] Alt + click on the canvas still picks a colour and does not open the menu bar.
 - [ ] Keyboard shortcuts (B, E, Ctrl+Z, ...) still work after Esc on the canvas.
+
+## Selection and symmetry
+
+- [ ] Polygon lasso (L twice): each click sets a corner, a rubber band follows the pointer.
+- [ ] Double click, Enter or a click on the first corner closes it; Esc drops it; Backspace takes back a corner.
+- [ ] Shift while clicking keeps the line to 45° steps; Shift or Alt on the first click adds or subtracts.
+- [ ] Freehand lasso: hold Alt while drawing and let go of the button, click corners, let go of Alt to close.
+- [ ] Q: the parts outside the selection turn red; black paints red on, white or the eraser takes it off.
+- [ ] Q again: marching ants around what was left clear; Ctrl+Z inside quick mask takes strokes back.
+- [ ] In quick mask, fill, gradient, shapes and move say why they do not work.
+- [ ] Radial in the brush options: 2 to 16 axes, dashed lines from the centre, every dab turned around it.
+- [ ] Centre, then a click on the canvas moves the centre for radial and mirror X/Y; Reset brings it back.

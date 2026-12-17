@@ -50,9 +50,9 @@ Painting and files:
 - [ ] Opacity from pressure, separate from flow
 - [ ] Colour dynamics (hue and value jitter per dab)
 - [ ] Wet colour mixing (paint picks up colour)
-- [ ] Radial symmetry with more than two axes
+- [x] Radial symmetry with 2 to 16 axes, centre can be moved
 - [ ] Clone stamp and healing brush
-- [ ] Polygonal lasso, quick mask
+- [x] Polygonal lasso, quick mask
 
 ## 0.4: layers, colour and files
 

@@ -1025,6 +1025,8 @@ impl App {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
+            let qm = if self.canvas.qm_on { format!("{TICK}Quick mask") } else { "    Quick mask".to_string() };
+            self.item(ui, &qm, "Q", Action::QuickMask);
             self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
@@ -1045,6 +1047,11 @@ impl App {
             ui.separator();
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
             ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.sym_radial, "Radial symmetry");
+                ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
+            });
+            self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
             ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
@@ -1266,7 +1273,7 @@ impl App {
                 ui.label("String");
                 ui.add(egui::Slider::new(&mut self.string_len, 0.0..=crate::stabilizer::MAX_STRING).max_decimals(0).suffix(" pt"))
                     .tip("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
-                ui.toggle_value(&mut self.sym_x, "Mirror X").tip("Symmetry around the vertical centre line");
+                self.symmetry_ui(ui);
             }
             Tool::LassoFill => {
                 ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
@@ -1327,7 +1334,7 @@ impl App {
             Tool::Picker => {
                 ui.checkbox(&mut self.pick_merged, "Sample all layers");
             }
-            Tool::RectSel | Tool::EllipseSel | Tool::Lasso => {
+            Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso => {
                 for (m, l) in [(SelMode::Replace, "New"), (SelMode::Add, "Add"), (SelMode::Subtract, "Subtract"), (SelMode::Intersect, "Intersect")] {
                     ui.selectable_value(&mut self.sel_mode, m, l);
                 }
@@ -2630,12 +2637,8 @@ ui.add_space(4.0);
             let s = self.view.doc_to_screen(d, doc);
             pos2(s[0] / ppp, s[1] / ppp)
         };
-        let guide = Stroke::new(1.0, th().accent.linear_multiply(0.6));
-        if self.sym_x {
-            painter.extend(Shape::dashed_line(&[to([doc[0] * 0.5, 0.0]), to([doc[0] * 0.5, doc[1]])], guide, 6.0, 5.0));
-        }
-        if self.sym_y {
-            painter.extend(Shape::dashed_line(&[to([0.0, doc[1] * 0.5]), to([doc[0], doc[1] * 0.5])], guide, 6.0, 5.0));
+        if !self.home {
+            self.symmetry_guides(&painter, &to);
         }
         let z = self.view.zoom / ppp;
 
@@ -2807,7 +2810,7 @@ ui.add_space(4.0);
         if hover.is_some() {
             let icon = match self.tool {
                 _ if self.dragging_view() => CursorIcon::Grabbing,
-                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
+                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso
                     if grab.is_some() =>
                 {
                     grab.unwrap_or_default()

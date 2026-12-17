@@ -18,6 +18,10 @@ common command:
   is on F11. Krita's M for mirroring is the rectangle select in Photoshop.
 - Rotate view is Alt+Left / Alt+Right in the Photoshop set, because Ctrl+[ and Ctrl+] move
   layers in Photoshop. The Krita set rotates with 4 and 6, and Ctrl+[ / Ctrl+], as Krita does.
+- The polygon lasso has no key of its own: L while the lasso is active switches between
+  freehand and polygon, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
+  lasso fill in fude). Alt while drawing with the freehand lasso gives straight lines, as in
+  Photoshop.
 - The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view) and
   none for the text tool (T moves, as in Krita).
 
@@ -149,6 +153,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Select all | Ctrl+A | Ctrl+A | Ctrl+A | Ctrl+A |
 | Deselect | Ctrl+D | Ctrl+Shift+A | Ctrl+D | Ctrl+Shift+A |
 | Invert selection | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I |
+| Quick mask | Q | - | Q | Q |
 | Layer pixels | Ctrl+click on the thumbnail | - | - | - |
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
@@ -200,6 +205,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Rectangle select | M | Ctrl+R | M | Ctrl+R |
 | Ellipse select | M, Shift+M cycles | J | Shift+M | J |
 | Lasso | L | - | L | L |
+| Polygon lasso | L, Shift+L cycles | - | L twice | L twice |
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | W |
 | Line and shapes | U | - | U | U |
@@ -232,6 +238,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
+| Radial symmetry | - | - | - | - |
+| Move the symmetry centre | - | - | - | - |
 | Brush smaller | [ | [ | [ | [ |
 | Brush bigger | ] | ] | ] | ] |
 | Brush softer | Shift+[ | - | Shift+[ | Shift+[ |
