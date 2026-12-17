@@ -701,6 +701,9 @@ impl App {
                     .on_hover_text("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
                 ui.toggle_value(&mut self.sym_x, "Mirror X").on_hover_text("Symmetry around the vertical centre line");
             }
+            Tool::LassoFill => {
+                ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
+            }
             Tool::Fill => {
                 let mut t = self.fill_tolerance as f32;
                 ui.label("Tolerance");
@@ -2249,7 +2252,7 @@ ui.add_space(4.0);
         if hover.is_some() {
             let icon = match self.tool {
                 _ if self.dragging_view() => CursorIcon::Grabbing,
-                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
+                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
                     if grab.is_some() =>
                 {
                     grab.unwrap_or_default()

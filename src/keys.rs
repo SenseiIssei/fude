@@ -82,6 +82,7 @@ pub fn commands() -> Vec<Cmd> {
         c("t_rect", "Tools", "Rectangle select", "M", T(Tool::RectSel)),
         c("t_ellipse", "Tools", "Ellipse select", "Shift+M", T(Tool::EllipseSel)),
         c("t_lasso", "Tools", "Lasso", "L", T(Tool::Lasso)),
+        c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", T(Tool::LassoFill)),
         c("t_wand", "Tools", "Magic wand", "W", T(Tool::Wand)),
         c("t_shape", "Tools", "Line and shapes", "U", T(Tool::Shape)),
         c("t_text", "Tools", "Text", "T", T(Tool::Text)),

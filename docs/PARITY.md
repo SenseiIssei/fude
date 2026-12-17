@@ -48,7 +48,7 @@ fill, liquify, adjustment layers, ABR brush import.
 |---|---|---|---|---|
 | Bucket fill with tolerance, grow, sample all layers | yes | yes | yes | Done |
 | Fill that closes gaps in line art | no | yes (close gap) | yes, "Close gaps" treats openings up to 32 px as closed | Done |
-| Lasso fill / enclose and fill | no | yes (enclose and fill) | no | P1 |
+| Lasso fill / enclose and fill | no | yes (enclose and fill) | yes, "Lasso fill" tool (Shift+L), stays inside the selection | Done |
 | Rectangle, ellipse, lasso selection | yes | yes | yes, with add, subtract, intersect | Done |
 | Polygonal lasso | yes | yes | freehand lasso only | P2 |
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |

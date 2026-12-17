@@ -10,6 +10,58 @@ impl App {
         self.gap_fill(r, check);
         self.reference_image(dir, r, check);
         self.pulled_string(dir, r, check);
+        self.lasso_fill_tool(dir, r, check);
+    }
+
+    /// Lasso fill: drag a loop with the pen, the inside fills; a selection limits it.
+    fn lasso_fill_tool(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let n_layers = self.canvas.layers.len();
+        self.tool = Tool::LassoFill;
+        self.set_color([0.2, 0.6, 0.3]);
+        let (c, rad) = ([800.0f32, 900.0f32], 120.0f32);
+        let lasso = |app: &mut App| {
+            app.pointer_down(app.pen([c[0] + rad, c[1]], 0.7));
+            for i in 1..=60 {
+                let a = i as f32 / 60.0 * std::f32::consts::TAU;
+                let p = app.pen([c[0] + rad * a.cos(), c[1] + rad * a.sin()], 0.7);
+                app.pointer_move(p);
+                if i == 40 {
+                    app.test_frame();
+                }
+            }
+            let end = app.pen([c[0] + rad * 0.99, c[1] + 2.0], 0.7);
+            app.pointer_up(end);
+            app.test_frame();
+        };
+        let steps = self.canvas.undo.len();
+        let t0 = Instant::now();
+        lasso(self);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let inside = self.layer_px(c[0] as i32, c[1] as i32);
+        let edge = self.layer_px((c[0] + rad - 4.0) as i32, c[1] as i32)[3];
+        let out = self.layer_px((c[0] + rad + 6.0) as i32, c[1] as i32)[3];
+        let label = self.canvas.undo.last().map(|e| e.label);
+        check(
+            r,
+            inside[3] == 255 && inside[1] > 140 && edge == 255 && out == 0 && self.canvas.undo.len() == steps + 1 && label == Some("Lasso fill"),
+            &format!("lasso fill fills the loop and nothing outside it, one history step (inside {inside:?}, outside {out}, {ms:.0} ms)"),
+        );
+        let _ = self.shot(&dir.join("lasso-fill.png"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(r, self.layer_px(c[0] as i32, c[1] as i32)[3] == 0, "undo takes the lasso fill away");
+        // Only the left half is selected: the right half stays empty.
+        self.apply_selection(crate::raster::rect_poly([c[0] - 200.0, c[1] - 200.0], [c[0], c[1] + 200.0]), crate::raster::SelMode::Replace);
+        lasso(self);
+        let left = self.layer_px(c[0] as i32 - 40, c[1] as i32)[3];
+        let right = self.layer_px(c[0] as i32 + 40, c[1] as i32)[3];
+        check(r, left == 255 && right == 0, &format!("lasso fill keeps inside the selection (left {left}, right {right})"));
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        check(r, self.canvas.layers.len() == n_layers - 1, "lasso fill test layer removed");
     }
 
     /// A zigzag stroke: without the string the brush hits every peak, with a string longer

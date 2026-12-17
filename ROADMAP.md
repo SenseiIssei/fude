@@ -35,7 +35,7 @@ Painting and files:
 - [x] Fill that closes gaps in line art
 - [x] Reference image window, click to pick colours
 - [x] Pulled string stabiliser
-- [ ] Lasso fill (enclose and fill)
+- [x] Lasso fill (enclose and fill)
 - [ ] Fixes from tablet and graphics card reports
 - [ ] Clipping masks in exported PSD checked in other apps and fixed if needed
 - [ ] ZIP compressed PSD layers can be opened
