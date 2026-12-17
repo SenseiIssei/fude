@@ -214,3 +214,15 @@ um. Sie stellt sich in wenigen Frames ein und zeichnet danach nicht weiter. Die
 Befehlssuche in der Titelleiste hält Abstand zu Dateiname und Fensterknöpfen.
 Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Leiste ohne
 Überstand. Speicher und Ruhe-CPU unverändert gegenüber dem Stand davor.
+
+### Runde 4: Tastatur, Handtest, Bildschirmfoto
+
+- Menüleiste per Tastatur wie in Windows und VS: Alt allein oder F10 setzt den Fokus auf File, Links/Rechts wandern durch die Menüs, Runter oder Enter öffnet, Alt+Buchstabe öffnet direkt (File, Edit, Image, Layer, Select, View, Help). Im Menü führt egui selbst mit den Pfeiltasten, Enter wählt, Esc schließt.
+- Alt zählt nur als Tipp, wenn dazwischen keine andere Taste und kein Klick oder Stift kam; Alt+Klick zum Farbe aufnehmen und Strg+Alt+Ziehen bleiben wie bisher. Beim Belegen einer Taste in den Einstellungen gehen alle Tasten an die Belegung.
+- Windows bekommt SC_KEYMENU nicht mehr für Alt, F10 und Alt+Buchstabe, sonst würde das Systemmenü den nächsten Tastendruck schlucken. Alt+Leertaste öffnet das Systemmenü weiter.
+- F6 und Umschalt+F6 wechseln wie in VS zwischen Leinwand, Menüleiste, Werkzeugen, Werkzeugoptionen und jeder Dock-Gruppe. Esc gibt den Fokus an die Leinwand zurück, dann wirken die Kürzel wieder.
+- Eigene Bedienelemente zeigen den Tastaturfokus als 1 px Akzentrahmen: Werkzeuge, Dock-Reiter, Symbolknöpfe, Fensterknöpfe, Kacheln der Startseite.
+- Der Selbsttest legt sein (verstecktes) Fenster ohne --window-pos auf einen Bildschirm, der nicht der Hauptbildschirm ist.
+- docs/design/HANDTEST.md: kurze Liste zum Abhaken für alles, was nur von Hand geht (Rahmen, Stift, Tastatur).
+- README zeigt docs/screenshot.png aus dem Demo-Modus, dunkel, 1200 x 750 mit 256 Farben (135 KB statt 720 KB).
+

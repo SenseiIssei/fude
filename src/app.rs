@@ -432,6 +432,8 @@ pub struct App {
     pub ui_hidden: bool,
     /// Focus mode: only the picture, full screen.
     pub focus_mode: bool,
+    /// Alt went down with nothing else yet: releasing it opens the menu bar.
+    pub alt_tap: bool,
     pub dialog: Dialog,
     pub actions: Vec<Action>,
     pub thumbs: HashMap<u64, Thumb>,
@@ -743,6 +745,7 @@ impl App {
             sym_y: false,
             ui_hidden: false,
             focus_mode: false,
+            alt_tap: false,
             dialog,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -1365,6 +1368,7 @@ impl App {
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
+        self.alt_tap = false;
         self.last_busy = Instant::now();
         let filter_preview = self.canvas.preview.is_some() && self.canvas.xform.is_none();
         if !matches!(self.drag, Drag::None) || filter_preview || !matches!(self.dialog, Dialog::None) || self.home {
@@ -1981,6 +1985,8 @@ impl App {
             }
         }
         self.pen_buf = buf;
+        // Keys the interface queued for itself (menus entered by keyboard, F6).
+        ui_events.append(&mut self.ui.inject);
         ui_events
     }
 
@@ -2020,6 +2026,8 @@ impl App {
             }
             WindowEvent::MouseInput { state, button, .. } => match state {
                 ElementState::Pressed => {
+                    // Alt + click picks a colour; that is not a tap on Alt.
+                    self.alt_tap = false;
                     if self.drag_src.is_none() && self.canvas_hit(self.mouse[0], self.mouse[1]) {
                         let p = self.mouse_pointer(*button);
                         self.pointer_down(p);
@@ -2064,6 +2072,42 @@ impl App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let down = event.state == ElementState::Pressed;
+                // Keyboard access to menus and areas, as in Visual Studio: a tap on Alt or
+                // F10 goes to the menu bar, Alt+letter opens a menu, F6 moves between areas.
+                let plain_alt = self.mods.alt_key() && !self.mods.control_key() && !self.mods.shift_key();
+                // While a key is being bound in the preferences, every key goes to that.
+                let menu_keys = self.key_capture.is_none();
+                match &event.logical_key {
+                    _ if !menu_keys => {}
+                    Key::Named(NamedKey::Alt) => {
+                        if down && !event.repeat {
+                            self.alt_tap = !self.mods.control_key() && !self.mods.shift_key();
+                        } else if !down && std::mem::take(&mut self.alt_tap) {
+                            self.keyboard_menu(None);
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::F10) if down && !event.repeat && !self.mods.shift_key() && !self.mods.control_key() => {
+                        self.alt_tap = false;
+                        self.keyboard_menu(None);
+                        return;
+                    }
+                    Key::Named(NamedKey::F6) if down && !self.mods.control_key() => {
+                        self.alt_tap = false;
+                        self.cycle_area(self.mods.shift_key());
+                        return;
+                    }
+                    Key::Character(c) if down && plain_alt && !event.repeat => {
+                        self.alt_tap = false;
+                        if let Some(ch) = c.chars().next().filter(|ch| ch.is_ascii_alphabetic()) {
+                            if self.keyboard_menu(Some(ch)) {
+                                return;
+                            }
+                        }
+                    }
+                    _ if down => self.alt_tap = false,
+                    _ => {}
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Space) => self.space = down,
                     Key::Character(c) if c.eq_ignore_ascii_case("r") && !self.mods.control_key() => {
@@ -2082,6 +2126,7 @@ impl App {
             }
             WindowEvent::Focused(false) => {
                 self.space = false;
+                self.alt_tap = false;
                 self.rkey = false;
             }
             WindowEvent::DroppedFile(path) => {
@@ -2181,8 +2226,16 @@ impl App {
             Key::Named(NamedKey::Enter) if matches!(self.dialog, Dialog::Text { .. }) && !repeat => None,
             Key::Named(NamedKey::Enter) if self.canvas.xform.is_some() && !repeat => Some(Action::TransformApply),
             Key::Named(NamedKey::Escape) => {
+                let ui_focus = self.ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&self.ctx);
                 if !matches!(self.dialog, Dialog::None) {
                     // The dialog's own Cancel takes Esc.
+                } else if ui_focus {
+                    // Esc closes the open menu or leaves the focused control, nothing else.
+                    self.ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id)
+                        }
+                    });
                 } else if self.focus_mode {
                     self.actions.push(Action::FocusMode);
                 } else if self.palette.is_some() {

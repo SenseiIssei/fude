@@ -108,6 +108,15 @@ impl ApplicationHandler for Runner {
             .with_maximized(self.args.pos.is_none() && self.args.selftest.is_none())
             .with_visible(false);
         let mut attrs = with_icons(attrs);
+        // The self test window stays hidden; without --window-pos it still goes to a
+        // screen other than the main one, if there is one.
+        if self.args.selftest.is_some() && self.args.pos.is_none() {
+            let main = el.primary_monitor();
+            if let Some(m) = el.available_monitors().find(|m| Some(m) != main.as_ref()) {
+                let p = m.position();
+                self.args.pos = Some((p.x + 40, p.y + 40));
+            }
+        }
         if let Some((x, y)) = self.args.pos {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y)).with_active(false);
         }

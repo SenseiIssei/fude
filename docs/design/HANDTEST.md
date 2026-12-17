@@ -1,0 +1,44 @@
+# Hand test
+
+What the self test cannot do, because it needs the real window in front, a mouse and a pen. Takes about ten minutes. Tick what works, note what does not.
+
+## Window frame
+
+- [ ] Drag the window by the empty part of the title bar.
+- [ ] Double-click the empty title bar: maximizes, double-click again restores.
+- [ ] Hover the maximize button: the snap layouts flyout of Windows 11 appears; pick a layout.
+- [ ] Win+Up, Win+Down, Win+Left, Win+Right snap and restore as in other apps.
+- [ ] Alt+Space opens the system menu; right-click on the empty title bar opens it too.
+- [ ] Resize from all four edges and all four corners, including the top edge.
+- [ ] Drag the window to the top or side of the screen: Aero Snap works.
+- [ ] Maximized: nothing hangs over onto the next screen, the taskbar stays visible and usable.
+- [ ] With the taskbar on auto-hide: maximized fude leaves a pixel so the taskbar still slides in.
+- [ ] Minimize, maximize/restore and close react to the mouse; close turns red on hover.
+- [ ] The window has rounded corners, a thin border and a shadow; maximized it has none.
+- [ ] Move the window between screens with different scaling: title bar and buttons keep their size.
+
+## Pen (left-handed, tablet rotated 180° in the driver)
+
+- [ ] Tap minimize, maximize/restore and close with the pen.
+- [ ] Drag the window by the title bar with the pen.
+- [ ] Open a menu with a pen tap and pick an entry.
+- [ ] Paint right below the title bar: the stroke starts where the pen touches.
+
+## Look and layout
+
+- [ ] Switch dark and light (sun/moon in the title bar): the window border follows.
+- [ ] Workspaces Painting and Editing; save one of your own, switch, delete it.
+- [ ] Focus mode F11: only the picture; Esc or F11 brings everything back.
+- [ ] Preferences, interface size 100 to 200 %: the options bar wraps instead of being cut off.
+- [ ] Tooltips show the name and the keys, e.g. "Brush   B".
+
+## Keyboard
+
+- [ ] Tap Alt (or F10): File in the title bar gets a blue outline; Left/Right move along the menus.
+- [ ] Down or Enter opens the focused menu; arrows move inside, Enter runs the entry, Esc closes.
+- [ ] Alt+F, Alt+E, Alt+I, Alt+L, Alt+S, Alt+V, Alt+H open the menus directly.
+- [ ] Alt+Space still opens the system menu.
+- [ ] F6 moves on: canvas, menu bar, tools, tool options, each dock group; Shift+F6 goes back.
+- [ ] In the tools and dock: Tab moves on, Space or Enter presses, Esc returns to the canvas.
+- [ ] Alt + click on the canvas still picks a colour and does not open the menu bar.
+- [ ] Keyboard shortcuts (B, E, Ctrl+Z, ...) still work after Esc on the canvas.

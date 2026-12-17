@@ -294,6 +294,10 @@ mod imp {
                 }
                 unsafe { DefSubclassProc(h, msg, wparam, lparam) }
             }
+            // Alt alone, F10 and Alt+letter belong to fude's own menu bar; Windows would
+            // otherwise enter its menu mode and swallow the next key. Alt+Space still
+            // opens the system menu.
+            WM_SYSCOMMAND if (wparam as u32 & 0xfff0) == SC_KEYMENU && lparam != ' ' as LPARAM => 0,
             _ => unsafe { DefSubclassProc(h, msg, wparam, lparam) },
         }
     }

@@ -1430,6 +1430,74 @@ impl App {
             self.test_frame();
         }
 
+        // ---- Keyboard: Alt+letter opens a menu with the first entry focused, a tap on
+        // Alt goes to the menu bar and Down opens it, Esc closes, F6 walks the areas.
+        {
+            use crate::ui::{AREA_CANVAS, AREA_DOCK, AREA_MENU, AREA_OPTIONS, AREA_TOOLS};
+            let esc = |app: &mut App| {
+                app.test_events.push(crate::ui::key_event(egui::Key::Escape));
+                app.test_frame();
+                app.test_frame();
+            };
+            self.test_frame();
+            let bar_bottom = crate::frame::caption().bar.max.y / self.ctx.pixels_per_point();
+            self.keyboard_menu(Some('v'));
+            for _ in 0..8 {
+                self.test_frame();
+            }
+            let focus = self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id));
+            let focus_y = focus.as_ref().map(|r| r.rect.center().y);
+            // The entry sits in the menu's own layer, not in a panel under the bar.
+            let in_menu = focus.as_ref().is_some_and(|r| r.layer_id.order != egui::Order::Background);
+            let opened = egui::Popup::is_any_open(&self.ctx) && in_menu && focus_y.is_some_and(|y| y > bar_bottom);
+            for _ in 0..12 {
+                self.test_frame();
+            }
+            let _ = self.shot(&dir.join("keyboard-menu.png"));
+            esc(self);
+            esc(self);
+            let closed = !egui::Popup::is_any_open(&self.ctx);
+            check(r, opened && closed, &format!("Alt+V opens the View menu with its first entry focused (at y {focus_y:?}), Esc closes it"));
+            self.keyboard_menu(None);
+            self.test_frame();
+            self.test_frame();
+            let on_bar = self.focused_area() == Some(AREA_MENU);
+            let fx = |app: &App| app.ctx.memory(|m| m.focused()).and_then(|id| app.ctx.read_response(id)).map_or(0.0, |r| r.rect.center().x);
+            let x0 = fx(self);
+            self.test_events.push(crate::ui::key_event(egui::Key::ArrowRight));
+            for _ in 0..3 {
+                self.test_frame();
+            }
+            let x1 = fx(self);
+            check(r, x1 > x0 && self.focused_area() == Some(AREA_MENU), &format!("Right moves along the menu bar ({x0} to {x1})"));
+            self.test_events.push(crate::ui::key_event(egui::Key::ArrowDown));
+            for _ in 0..8 {
+                self.test_frame();
+            }
+            let down_opens = egui::Popup::is_any_open(&self.ctx)
+                && self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)).is_some_and(|r| r.layer_id.order != egui::Order::Background);
+            esc(self);
+            esc(self);
+            check(r, on_bar && down_opens, &format!("a tap on Alt focuses the menu bar ({on_bar}), Down opens the menu ({down_opens})"));
+            let mut seen = Vec::new();
+            for _ in 0..6 {
+                self.cycle_area(false);
+                for _ in 0..3 {
+                    self.test_frame();
+                }
+                seen.push(self.focused_area().unwrap_or(AREA_CANVAS));
+            }
+            let _ = self.shot(&dir.join("keyboard-f6.png"));
+            let walk = seen.starts_with(&[AREA_MENU, AREA_TOOLS, AREA_OPTIONS, AREA_DOCK]) && seen.iter().any(|&a| a > AREA_DOCK);
+            self.cycle_area(true);
+            for _ in 0..3 {
+                self.test_frame();
+            }
+            let back = self.focused_area().unwrap_or(AREA_CANVAS);
+            esc(self);
+            check(r, walk && back == seen[4], &format!("F6 walks menu bar, tools, options and each dock group ({seen:?}), Shift+F6 goes back ({back})"));
+        }
+
         // ---- Tooltips name the command and its keys, like Visual Studio.
         self.test_events.push(egui::Event::PointerMoved(egui::pos2(22.0, 86.0)));
         for _ in 0..45 {

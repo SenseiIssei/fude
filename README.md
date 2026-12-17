@@ -68,6 +68,10 @@ Every pen sample goes straight into the frame: compositing all layers plus the i
 - **Smooth view**: zoom toward the pointer, rotate and mirror the canvas, a right-click palette for brushes and colours, every shortcut can be changed.
 - **Undo** for everything, with a history panel.
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="fude in its dark theme with the Mount Fuji demo painting: menus and search in the title bar, tools on the left, colour, brushes and layers docked on the right" width="100%">
+</p>
+
 ## Install
 
 Download `fude.exe` from [Releases](https://github.com/SenseiIssei/fude/releases/latest) and run it. One 11 MB file, no installer, Windows 10 and 11.

@@ -288,6 +288,16 @@ pub struct UiState {
     /// Interface size while its slider is being dragged (applied when let go).
     pub scale_edit: Option<f32>,
     pub opts: OptionsFit,
+    /// Keyboard: focus (and maybe open) a menu of the title bar, by index.
+    pub menu_req: Option<(usize, bool)>,
+    /// Keyboard: F6 moves the focus into this area (see `AREA_*`).
+    pub area_req: Option<usize>,
+    /// Where each area was in the last frame, for F6.
+    pub area_rects: Vec<(usize, Rect)>,
+    /// A menu opened by keyboard: its popup and frames until Down enters it.
+    pub menu_enter: Option<(egui::Id, u8)>,
+    /// Synthetic keys for egui in the next frame (menu entered with Down, Tab into an area).
+    pub inject: Vec<egui::Event>,
     /// Title bar of this frame: whole bar, maximize button, fude's controls (points).
     pub caption: Option<(Rect, Rect, Vec<Rect>)>,
     pub rename: Option<(u64, String)>,
@@ -308,6 +318,13 @@ pub struct UiState {
     pub cjk_font: bool,
 }
 
+// Keyboard areas, in F6 order. Dock groups follow as AREA_DOCK + group.
+pub const AREA_CANVAS: usize = 0;
+pub const AREA_MENU: usize = 1;
+pub const AREA_TOOLS: usize = 2;
+pub const AREA_OPTIONS: usize = 3;
+pub const AREA_DOCK: usize = 4;
+
 const OPT_SLIDER: f32 = 96.0;
 const OPT_MIN: f32 = 40.0;
 
@@ -320,6 +337,11 @@ pub struct OptionsFit {
     wrap_at: f32,
     /// Overhang of the last frame in points (positive: cut off).
     pub over: f32,
+}
+
+/// A key press for egui, as if typed.
+pub fn key_event(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
 }
 
 /// Height of the title bar, as in Visual Studio.
@@ -477,6 +499,7 @@ impl App {
         // The title bar reaches the top right corner, where the window buttons sit.
         let title = egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 });
         self.ui.caption = None;
+        self.ui.area_rects.clear();
         if self.home {
             self.canvas_rect.set(Rect::NOTHING);
             egui::Panel::top("menu").frame(title).show(ui, |ui| self.top_bar(ui));
@@ -489,9 +512,11 @@ impl App {
         }
         if !self.ui_hidden {
             egui::Panel::top("menu").show_separator_line(false).frame(title).show(ui, |ui| self.top_bar(ui));
-            egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| self.options_bar(ui));
+            let r = egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| self.options_bar(ui)).response.rect;
+            self.ui.area_rects.push((AREA_OPTIONS, r));
             egui::Panel::bottom("status").frame(bar(t.chrome, 8, 1)).show(ui, |ui| self.status_bar(ui));
-            egui::Panel::left("tools").resizable(false).exact_size(44.0).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui));
+            let r = egui::Panel::left("tools").resizable(false).exact_size(44.0).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui)).response.rect;
+            self.ui.area_rects.push((AREA_TOOLS, r));
             if !self.ui.dock.hidden {
                 let w = egui::Panel::right("dock")
                     .default_size(self.ui.dock.width)
@@ -587,6 +612,7 @@ impl App {
                     p.line_segment([c + vec2(-g, 0.0), c + vec2(g, 0.0)], st);
                 }
             }
+            theme::focus_ring(ui, &resp);
             let tip = match k {
                 0 => "Close   Alt+F4",
                 1 if maxed => "Restore down   Win+Down",
@@ -703,7 +729,121 @@ impl App {
         });
         let r = bar.response.rect;
         let bar = Rect::from_min_max(pos2(0.0, 0.0), pos2(ui.ctx().content_rect().max.x, r.max.y));
+        self.ui.area_rects.push((AREA_MENU, bar));
         self.ui.caption = Some((bar, max, controls));
+    }
+
+    /// Keyboard access to a menu of the title bar: Alt or F10 puts the focus on File,
+    /// Alt+letter opens that menu, Down opens the focused one. Inside, egui moves with
+    /// the arrow keys, Enter runs the entry and Esc closes.
+    fn menu_key(&mut self, ui: &mut Ui, name: &str, resp: &egui::Response) {
+        let i = self.menu_names().iter().position(|n| *n == name).unwrap_or(usize::MAX);
+        let popup = egui::Popup::default_response_id(resp);
+        let mut open = false;
+        if let Some((k, o)) = self.ui.menu_req {
+            if k == i {
+                self.ui.menu_req = None;
+                resp.request_focus();
+                open = o;
+            }
+        }
+        if resp.has_focus() && !egui::Popup::is_id_open(ui.ctx(), popup) && ui.input(|inp| inp.key_pressed(egui::Key::ArrowDown)) {
+            open = true;
+        }
+        if open {
+            egui::Popup::open_id(ui.ctx(), popup);
+            // This Down must not also move the focus somewhere below the bar.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            self.ui.menu_enter = Some((popup, 2));
+        }
+        // A new menu first lays itself out unseen; once it is shown, Down on its button
+        // moves into it and focuses the first entry.
+        if let Some((id, n)) = self.ui.menu_enter {
+            if id == popup {
+                if !egui::Popup::is_id_open(ui.ctx(), popup) {
+                    self.ui.menu_enter = None;
+                } else if n == 0 {
+                    self.ui.menu_enter = None;
+                    self.ui.inject.push(key_event(egui::Key::ArrowDown));
+                } else {
+                    self.ui.menu_enter = Some((id, n - 1));
+                }
+            }
+        }
+        if open || self.ui.menu_req.is_some() || self.ui.menu_enter.is_some() || !self.ui.inject.is_empty() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub fn menu_names(&self) -> &'static [&'static str] {
+        if self.home { &["File", "Help"] } else { &["File", "Edit", "Image", "Layer", "Select", "View", "Help"] }
+    }
+
+    /// Alt or F10 (None) or Alt+letter: the first letter of a menu opens it.
+    pub fn keyboard_menu(&mut self, letter: Option<char>) -> bool {
+        // With the interface hidden (Tab, focus mode) there is no menu bar to go to.
+        if self.ui_hidden && !self.home {
+            return false;
+        }
+        match letter {
+            None => {
+                // A second tap leaves the menu bar again, as in Windows.
+                let in_bar = self.focused_area() == Some(AREA_MENU);
+                if in_bar {
+                    self.ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id)
+                        }
+                    });
+                } else {
+                    self.ui.menu_req = Some((0, false));
+                }
+            }
+            Some(c) => {
+                let Some(i) = self.menu_names().iter().position(|n| n.starts_with(c.to_ascii_uppercase())) else { return false };
+                self.ui.menu_req = Some((i, true));
+            }
+        }
+        self.window.request_redraw();
+        true
+    }
+
+    /// The area that holds the keyboard focus, None for the canvas.
+    pub fn focused_area(&self) -> Option<usize> {
+        let id = self.ctx.memory(|m| m.focused())?;
+        let r = self.ctx.read_response(id)?.rect;
+        self.ui.area_rects.iter().find(|(_, a)| a.contains(r.center())).map(|a| a.0)
+    }
+
+    /// F6 / Shift+F6: canvas, menu bar, tools, tool options, each dock group, as in VS.
+    pub fn cycle_area(&mut self, back: bool) {
+        if self.ui_hidden && !self.home {
+            return;
+        }
+        let mut order = vec![AREA_CANVAS];
+        let mut have: Vec<usize> = self.ui.area_rects.iter().map(|a| a.0).collect();
+        have.sort_unstable();
+        have.dedup();
+        order.extend(have);
+        let cur = self.focused_area().unwrap_or(AREA_CANVAS);
+        let k = order.iter().position(|&a| a == cur).unwrap_or(0);
+        let n = order.len();
+        let next = order[if back { (k + n - 1) % n } else { (k + 1) % n }];
+        match next {
+            AREA_CANVAS => {
+                self.ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id)
+                    }
+                });
+                if self.home {
+                    self.ui.area_req = Some(AREA_CANVAS);
+                }
+            }
+            AREA_MENU => self.ui.menu_req = Some((0, false)),
+            a => self.ui.area_req = Some(a),
+        }
+        self.window.request_redraw();
     }
 
     /// A menu entry. Its shortcut comes from the keymap when the action has a command
@@ -717,7 +857,7 @@ impl App {
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        ui.menu_button("File", |ui| {
+        let r = ui.menu_button("File", |ui| {
             self.item(ui, "New...", "Ctrl+N", Action::New);
             self.item(ui, "Open...", "Ctrl+O", Action::Open);
             if self.home {
@@ -741,12 +881,13 @@ impl App {
             self.item(ui, "Close", "Ctrl+W", Action::Close);
             self.item(ui, "Quit", "Alt+F4", Action::Quit);
         });
+        self.menu_key(ui, "File", &r.response);
         if self.home {
             // Nothing to edit yet: only File and Help on the start screen.
             ui.menu_button("Help", |ui| self.help_menu(ui));
             return;
         }
-        ui.menu_button("Edit", |ui| {
+        let r = ui.menu_button("Edit", |ui| {
             let u = self.canvas.undo.last().map(|e| format!("Undo {}", e.label)).unwrap_or_else(|| "Undo".into());
             let r = self.canvas.redo.last().map(|e| format!("Redo {}", e.label)).unwrap_or_else(|| "Redo".into());
             self.item(ui, &u, "Ctrl+Z", Action::Undo);
@@ -762,7 +903,8 @@ impl App {
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
         });
-        ui.menu_button("Image", |ui| {
+        self.menu_key(ui, "Edit", &r.response);
+        let r = ui.menu_button("Image", |ui| {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
@@ -794,7 +936,8 @@ impl App {
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
             self.item(ui, "Flip layer vertically", "", Action::FlipLayerV);
         });
-        ui.menu_button("Layer", |ui| {
+        self.menu_key(ui, "Image", &r.response);
+        let r = ui.menu_button("Layer", |ui| {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
@@ -822,7 +965,8 @@ impl App {
                 self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
             }
         });
-        ui.menu_button("Select", |ui| {
+        self.menu_key(ui, "Layer", &r.response);
+        let r = ui.menu_button("Select", |ui| {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
@@ -832,7 +976,8 @@ impl App {
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
             self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
         });
-        ui.menu_button("View", |ui| {
+        self.menu_key(ui, "Select", &r.response);
+        let r = ui.menu_button("View", |ui| {
             self.item(ui, "Fit to window", "Ctrl+0", Action::Fit);
             self.item(ui, "Actual pixels", "Ctrl+1", Action::ActualSize);
             self.item(ui, "Zoom in", "Ctrl++", Action::ZoomIn);
@@ -899,7 +1044,9 @@ impl App {
             self.item(ui, &tick(!light, "Dark theme"), "", Action::Theme(false));
             self.item(ui, &tick(light, "Light theme"), "", Action::Theme(true));
         });
-        ui.menu_button("Help", |ui| self.help_menu(ui));
+        self.menu_key(ui, "View", &r.response);
+        let r = ui.menu_button("Help", |ui| self.help_menu(ui));
+        self.menu_key(ui, "Help", &r.response);
     }
 
     fn help_menu(&mut self, ui: &mut Ui) {
@@ -922,6 +1069,14 @@ impl App {
     /// not enough does the row wrap. It settles within a few frames and then stays put.
     fn options_bar(&mut self, ui: &mut Ui) {
         let right = ui.max_rect().max.x;
+        // F6 lands on this point and Tab moves on to the first option.
+        let anchor = ui.interact(Rect::from_min_size(ui.max_rect().min, vec2(1.0, 1.0)), ui.scope_id().with("options-anchor"), Sense::focusable_noninteractive());
+        if self.ui.area_req == Some(AREA_OPTIONS) {
+            self.ui.area_req = None;
+            anchor.request_focus();
+            self.ui.inject.push(key_event(egui::Key::Tab));
+            ui.ctx().request_repaint();
+        }
         let key = (self.tool, self.canvas.xform.is_some());
         let o = &mut self.ui.opts;
         if o.key != Some(key) {
@@ -1173,6 +1328,11 @@ impl App {
                 }
                 let fg = if selected || resp.hovered() { t.text } else { t.text_dim };
                 theme::icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), Icon::Tool(*tool), fg);
+                theme::focus_ring(ui, &resp);
+                if (selected || i == 0) && self.ui.area_req == Some(AREA_TOOLS) && (selected || !TOOLS.iter().any(|x| x.0 == self.tool)) {
+                    self.ui.area_req = None;
+                    resp.request_focus();
+                }
                 if resp.clicked() {
                     self.tool = *tool;
                 }
@@ -1213,6 +1373,7 @@ impl App {
         for (k, &g) in groups.iter().enumerate() {
             let (hr, ch) = self.dock_header(ui, g, k == 0);
             headers.push((g, hr));
+            self.ui.area_rects.push((AREA_DOCK + g, hr));
             changed |= ch;
             if self.ui.dock.folded[g] {
                 continue;
@@ -1227,6 +1388,9 @@ impl App {
             let fill = Some(g) == filler;
             let h = if fill { avail } else { pane.cap().min(avail) };
             self.pane_body(ui, pane, h, fill);
+            if let Some(a) = self.ui.area_rects.iter_mut().find(|a| a.0 == AREA_DOCK + g) {
+                a.1.max.y = ui.cursor().min.y;
+            }
         }
         // A tab dragged onto another group's header moves there.
         if let Some(pane) = self.ui.tab_drag {
@@ -1277,6 +1441,10 @@ impl App {
         for (k, pane) in panes.iter().enumerate() {
             let on = k == self.ui.dock.open[g];
             let resp = theme::tab(&mut child, pane.name(), on && !folded);
+            if on && self.ui.area_req == Some(AREA_DOCK + g) {
+                self.ui.area_req = None;
+                resp.request_focus();
+            }
             if resp.clicked() {
                 if on && !folded {
                     // A click on the open tab folds the group, like a header.
@@ -2906,8 +3074,18 @@ ui.add_space(4.0);
                 theme::icon(p, Rect::from_center_size(pos2(r.min.x + 30.0, r.center().y), vec2(22.0, 22.0)), ic, if hov { t.accent } else { t.text });
                 p.text(pos2(r.min.x + 58.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text);
                 p.text(pos2(r.min.x + 58.0, r.center().y + 10.0), Align2::LEFT_CENTER, desc, FontId::proportional(theme::SMALL), t.text_dim);
+                theme::focus_ring(ui, &resp);
                 resp.on_hover_cursor(CursorIcon::PointingHand).tip(keys).clicked()
             };
+            let want = self.ui.area_req == Some(AREA_CANVAS);
+            if want {
+                self.ui.area_req = None;
+                // The first tile is the next focusable widget after this point.
+                let anchor = ui.interact(Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0)), ui.scope_id().with("home-anchor"), Sense::focusable_noninteractive());
+                anchor.request_focus();
+                self.ui.inject.push(key_event(egui::Key::Tab));
+                ui.ctx().request_repaint();
+            }
             if big(ui, Icon::Add, "New canvas", "Start from an empty picture", "New canvas   Ctrl+N") {
                 self.actions.push(Action::New);
             }

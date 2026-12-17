@@ -404,6 +404,7 @@ pub fn icon_button(ui: &mut Ui, ic: Icon, size: f32, on: bool, tip: &str) -> Res
     };
     p.rect_filled(r, CornerRadius::same(RADIUS), bg);
     let col = if on || resp.hovered() { t.text } else { t.text_dim };
+    focus_ring(ui, &resp);
     let k = (size * 0.5).clamp(12.0, 18.0);
     icon(p, Rect::from_center_size(r.center(), vec2(k, k)), ic, col);
     resp.tip(tip)
@@ -424,7 +425,15 @@ pub fn tab(ui: &mut Ui, label: &str, on: bool) -> Response {
     if on {
         p.hline(r.x_range().shrink(4.0), r.bottom() - 1.0, Stroke::new(2.0, t.accent));
     }
+    focus_ring(ui, &resp);
     resp
+}
+
+/// Keyboard focus on a self-drawn control: a 1 px accent outline, as in Visual Studio.
+pub fn focus_ring(ui: &Ui, resp: &Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(resp.rect.shrink(1.0), CornerRadius::same(RADIUS), Stroke::new(1.0, th().accent), egui::StrokeKind::Inside);
+    }
 }
 
 /// The area around the canvas as the view shader wants it (0..1, same space as egui).
