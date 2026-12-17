@@ -56,3 +56,16 @@ What the self test cannot do, because it needs the real window in front, a mouse
 - [ ] In quick mask, fill, gradient, shapes and move say why they do not work.
 - [ ] Radial in the brush options: 2 to 16 axes, dashed lines from the centre, every dab turned around it.
 - [ ] Centre, then a click on the canvas moves the centre for radial and mirror X/Y; Reset brings it back.
+- [ ] Ctrl+Z after a new selection, Deselect or Invert brings the earlier selection back; Ctrl+Shift+Z again.
+- [ ] Paint in quick mask, press Q, then Ctrl+Z: the marching ants change back stroke by stroke.
+
+## Second view
+
+- [ ] View, Second view: the picture twice side by side, a line between the panes.
+- [ ] Move the pointer over a pane: zoom, rotate, pan and paint work there, the other pane keeps its view.
+- [ ] A stroke in one pane shows in the other at once.
+- [ ] View, Second view again: one view, the active pane's zoom kept.
+
+## Idle
+
+- [ ] With fude in the background, moving the mouse over other windows does not show CPU for fude in Task Manager.

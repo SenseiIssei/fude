@@ -18,6 +18,7 @@ mod tips;
 mod pen;
 mod quickmask;
 mod selhist;
+mod splitview;
 mod seltools;
 mod raster;
 mod reference;
@@ -186,7 +187,7 @@ Updating the graphics driver usually helps.                          Fude needs 
         let egui_state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(max_tex));
         let mut app = app::App::new(window.clone(), gpu, ctx.clone());
         {
-            let rect = app.canvas_rect.clone();
+            let rect = app.canvas_all.clone();
             let ctx = ctx.clone();
             pen::install(window.clone(), Box::new(move |x, y| app::hit_test(&ctx, &rect, x, y)));
         }

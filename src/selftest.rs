@@ -914,6 +914,7 @@ impl App {
         self.parity_features(dir, &mut r, &mut check);
         self.round7_features(dir, &mut r, &mut check);
         self.selection_history(&mut r, &mut check);
+        self.second_view(dir, &mut r, &mut check);
 
         // Screenshots
         self.tool = Tool::Brush;
@@ -1941,6 +1942,47 @@ impl App {
         self.brush = keep;
         self.actions.push(Action::Deselect);
         self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+    }
+
+    /// View, Second view: two panes on one composite, each with its own zoom; the pane
+    /// under the pointer takes the tools.
+    fn second_view(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.tool = Tool::Hand;
+        let full0 = self.canvas_all.get();
+        self.actions.push(Action::SplitView);
+        let frame = self.test_frame();
+        let (a, all) = (self.canvas_rect.get(), self.canvas_all.get());
+        let other = self.split_other().map(|o| o.1);
+        let ppp = self.ppp();
+        let px = |app: &App, t: &Tex, p: egui::Pos2| app.gpu.read_rgba(&t.texture, (p.x * ppp) as u32, (p.y * ppp) as u32, 1, 1);
+        let (pa, po) = (px(self, &frame, a.center()), other.map(|o| px(self, &frame, o.center())).unwrap_or_default());
+        let shows = |c: &[u8]| c.len() == 4 && c[..3].iter().map(|&v| v as u32).sum::<u32>() > 60;
+        check(
+            r,
+            self.split.is_some() && all == full0 && (a.width() * 2.0 - all.width()).abs() < 4.0 && shows(&pa) && shows(&po),
+            &format!("second view: two panes side by side, both show the picture ({pa:?} / {po:?})"),
+        );
+        let _ = self.shot(&dir.join("second-view.png"));
+        let other_zoom = self.split.as_ref().map_or(0.0, |s| s.view.zoom);
+        let z0 = self.view.zoom;
+        self.actions.push(Action::ZoomIn);
+        self.test_frame();
+        self.finish_view_anim();
+        let own = self.view.zoom > z0 * 1.01 && self.split.as_ref().is_some_and(|s| s.view.zoom == other_zoom);
+        check(r, own, &format!("second view: zoom changes only the active pane ({z0} -> {}, other {other_zoom} -> {:?}, left {:?})", self.view.zoom, self.split.as_ref().map(|s| s.view.zoom), self.split.as_ref().map(|s| s.left)));
+        let o = other.unwrap_or(a).center();
+        let p = Pointer { pos: [o.x * ppp, o.y * ppp], pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(winit::event::MouseButton::Left) };
+        self.pointer_down(p);
+        self.pointer_up(p);
+        self.test_frame();
+        let moved = self.split.as_ref().is_some_and(|s| !s.left) && (self.view.zoom - other_zoom).abs() < 1e-6 && self.canvas_rect.get().center().x > all.center().x;
+        check(r, moved, "second view: a press in the other pane makes it the active one with its own view");
+        self.actions.push(Action::SplitView);
+        self.test_frame();
+        check(r, self.split.is_none() && self.canvas_rect.get() == self.canvas_all.get(), "second view: again gives one view");
+        self.tool = Tool::Brush;
+        self.actions.push(Action::Fit);
         self.test_frame();
     }
 }

@@ -6,6 +6,11 @@
   lasso draws straight lines, as in Photoshop.
 - Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
+- Second view (View menu): the picture twice side by side, each pane with its own zoom,
+  rotation and position. The pane under the pointer takes the tools. No copy of the layers.
+- Selection changes are undo steps: new, added, inverted and dropped selections, and
+  strokes painted in quick mask, also after leaving it.
+- A window in the background no longer wakes up for every mouse move on the screen.
 
 ## 0.2.0 (not released yet)
 

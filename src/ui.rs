@@ -517,6 +517,7 @@ impl App {
         self.ui.area_rects.clear();
         if self.home {
             self.canvas_rect.set(Rect::NOTHING);
+            self.canvas_all.set(Rect::NOTHING);
             egui::Panel::top("menu").frame(title).show(ui, |ui| self.top_bar(ui));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor)).show(ui, |ui| self.home_screen(ui));
             self.command_palette(&ctx);
@@ -665,7 +666,7 @@ impl App {
         let ppp = self.ppp();
         let c = pos2(p.x / ppp, p.y / ppp);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("pen-cursor")));
-        let on_canvas = self.canvas_rect.get().contains(c);
+        let on_canvas = self.canvas_all.get().contains(c);
         if on_canvas {
             for (w, col) in [(3.0, Color32::from_black_alpha(140)), (1.2, Color32::WHITE)] {
                 let s = Stroke::new(w, col);
@@ -1044,6 +1045,8 @@ impl App {
             self.item(ui, "Rotate right", "", Action::RotateBy(15.0));
             self.item(ui, "Reset rotation", "", Action::ResetRotation);
             self.item(ui, "Mirror view", "F", Action::FlipView);
+            let split = if self.split.is_some() { format!("{TICK}Second view") } else { "    Second view".to_string() };
+            self.item(ui, &split, "", Action::SplitView);
             ui.separator();
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
             ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
@@ -2623,9 +2626,22 @@ ui.add_space(4.0);
     }
 
     fn canvas_area(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect();
+        let full = ui.max_rect();
+        if self.split.is_some() && !ui.input(|i| i.pointer.any_down()) {
+            if let Some(p) = ui.ctx().pointer_hover_pos() {
+                self.split_follow(p);
+            }
+        }
+        let rect = self.split_layout(full);
         self.canvas_rect.set(rect);
-        let resp = ui.allocate_rect(rect, Sense::hover());
+        let resp = ui.allocate_rect(full, Sense::hover());
+        if let Some((_, other)) = self.split_other() {
+            // The divider, and a thin line along the top of the active pane.
+            let p = ui.painter();
+            let mid = (rect.center().x + other.center().x) * 0.5;
+            p.vline(mid, full.y_range(), Stroke::new(2.0, th().chrome));
+            p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, th().accent));
+        }
         let ppp = self.ppp();
         let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
         self.hover = hover.map(|p| [p.x * ppp, p.y * ppp]);

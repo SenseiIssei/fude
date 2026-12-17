@@ -250,3 +250,10 @@ Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Le
 - Neue Logik in seltools.rs, quickmask.rs und shaders/quickmask.wgsl; app.rs und canvas.rs haben nur Einhängepunkte.
 - Selbsttest 191/191 (12 neue Prüfungen), auch bei 1100x700. cargo test 32/32.
 - Speicher leer, je 5 Läufe (Median): r7 176,5 MB, r6 174,8 MB (r6 noch ohne den fude-features-Stand von master). Leerlauf-CPU bei beiden 0 bis 400 ms in 20 s, Ausreißer in beiden.
+
+## Runde 8
+
+- Leerlauf: `--wakes` schreibt jedes Bild, Fensterereignis, Aufwachen der Schleife und jede Thread-Nachricht mit dem Modul eines Timer-Rückrufs. Ursache der Ausreißer: winit meldete Rohdaten von Maus und Tastatur (WM_INPUT) für jede Mausbewegung irgendwo auf dem Bildschirm, auch im Hintergrund, in einem Lauf 3300 Mal in 20 s. fude nutzt sie nicht: `DeviceEvents::Never`. Danach 0 WM_INPUT in allen Läufen.
+- Rest: wintab32.dll (Tablettreiber) setzt einen Thread-Timer im Sekundentakt, der auch nach WTClose weiterläuft, etwa 7 M Takte je Aufruf. Mit Wintab rund 190 M Takte in 20 s, ohne (wintab=0) rund 50 M. Nicht geändert, da ohne Tablett nicht prüfbar; ein Laden erst bei Stiftkontakt wäre der Weg.
+- Auswahl im Verlauf: Op::SelMask hält nur das geänderte Rechteck und die alten Umrisse. Q-Striche lassen sich auch nach Q zurücknehmen.
+- Zweite Ansicht: zwei Bereiche nebeneinander, beide aus demselben Composite (eine zweite Uniform und ein Scissor-Rechteck), der Bereich unter dem Zeiger ist aktiv.
