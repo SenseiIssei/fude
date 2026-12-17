@@ -45,7 +45,7 @@ Painting and files:
 
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
 - [ ] Adjustment layers in PSD files
-- [ ] Liquify
+- [x] Liquify
 - [ ] ABR brush import
 - [ ] Opacity from pressure, separate from flow
 - [ ] Colour dynamics (hue and value jitter per dab)

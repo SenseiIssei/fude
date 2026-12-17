@@ -65,6 +65,12 @@ fn nhash(q: vec2<f32>) -> f32 {
     return fract((s.x + s.y) * s.x);
 }
 
+fn load_or_clear(t: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
+    let d = vec2<i32>(textureDimensions(t));
+    if (any(p < vec2(0)) || any(p >= d)) { return vec4(0.0); }
+    return textureLoad(t, p, 0);
+}
+
 fn load_clamped(t: texture_2d<f32>, p: vec2<i32>) -> vec4<f32> {
     let d = vec2<i32>(textureDimensions(t)) - vec2(1);
     return textureLoad(t, clamp(p, vec2(0), d), 0);
@@ -190,6 +196,30 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let y = dot(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)), vec3(0.299, 0.587, 0.114));
                 let rgb = textureLoad(lut, vec2(i32(round(y * 255.0)), 0), 0).rgb;
                 out = vec4(rgb * c.a, c.a);
+            }
+        }
+        case 15u: { // liquify: the table slot holds the displacement grid (RG32F, one
+            // point every params.x px); each pixel takes its colour from where it points.
+            let cell = f.params.x;
+            let gd = vec2<i32>(textureDimensions(lut)) - vec2(1);
+            let g = vec2<f32>(p) / cell;
+            let g0 = vec2<i32>(floor(g));
+            let gt = g - floor(g);
+            let d00 = textureLoad(lut, clamp(g0, vec2(0), gd), 0).xy;
+            let d10 = textureLoad(lut, clamp(g0 + vec2(1, 0), vec2(0), gd), 0).xy;
+            let d01 = textureLoad(lut, clamp(g0 + vec2(0, 1), vec2(0), gd), 0).xy;
+            let d11 = textureLoad(lut, clamp(g0 + vec2(1, 1), vec2(0), gd), 0).xy;
+            let d = mix(mix(d00, d10, gt.x), mix(d01, d11, gt.x), gt.y);
+            if (dot(d, d) > 1e-8) {
+                // Premultiplied bilinear; outside the layer is empty.
+                let q = vec2<f32>(p) + d;
+                let q0 = vec2<i32>(floor(q));
+                let w = q - floor(q);
+                let a = load_or_clear(src, q0);
+                let b = load_or_clear(src, q0 + vec2(1, 0));
+                let cc = load_or_clear(src, q0 + vec2(0, 1));
+                let e = load_or_clear(src, q0 + vec2(1, 1));
+                out = mix(mix(a, b, w.x), mix(cc, e, w.x), w.y);
             }
         }
         default: {}
