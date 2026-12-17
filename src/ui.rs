@@ -43,10 +43,11 @@ pub enum Pane {
     Pen,
     Layers,
     History,
+    Reference,
 }
 
 impl Pane {
-    const ALL: [Pane; 7] = [Pane::Colour, Pane::Navigator, Pane::Brushes, Pane::Brush, Pane::Pen, Pane::Layers, Pane::History];
+    const ALL: [Pane; 8] = [Pane::Colour, Pane::Navigator, Pane::Brushes, Pane::Brush, Pane::Pen, Pane::Layers, Pane::History, Pane::Reference];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -57,6 +58,7 @@ impl Pane {
             Pane::Pen => "Pen",
             Pane::Layers => "Layers",
             Pane::History => "History",
+            Pane::Reference => "Reference",
         }
     }
 
@@ -69,6 +71,7 @@ impl Pane {
             Pane::Pen => "pen",
             Pane::Layers => "layers",
             Pane::History => "history",
+            Pane::Reference => "reference",
         }
     }
 
@@ -86,6 +89,7 @@ impl Pane {
             Pane::Brush | Pane::Pen => 340.0,
             Pane::Layers => 280.0,
             Pane::History => 220.0,
+            Pane::Reference => 360.0,
         }
     }
 }
@@ -103,7 +107,7 @@ pub struct Dock {
 impl Default for Dock {
     fn default() -> Self {
         Self {
-            groups: [vec![Pane::Colour, Pane::Navigator], vec![Pane::Brushes, Pane::Brush, Pane::Pen], vec![Pane::Layers, Pane::History]],
+            groups: [vec![Pane::Colour, Pane::Navigator, Pane::Reference], vec![Pane::Brushes, Pane::Brush, Pane::Pen], vec![Pane::Layers, Pane::History]],
             open: [0; 3],
             folded: [false; 3],
             hidden: false,
@@ -206,7 +210,7 @@ impl Dock {
     fn builtin(name: &str) -> Option<Self> {
         match name {
             "Painting" => Some(Self::default()),
-            "Editing" => Self::decode("navigator,colour;history,brushes,brush,pen;layers|0,0,0|000|0"),
+            "Editing" => Self::decode("navigator,colour,reference;history,brushes,brush,pen;layers|0,0,0|000|0"),
             _ => None,
         }
     }
@@ -530,7 +534,6 @@ impl App {
             }
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
-        self.reference_window(&ctx);
         self.string_overlay(&ctx);
         self.popup_palette(&ctx);
         self.command_palette(&ctx);
@@ -1213,6 +1216,9 @@ impl App {
                     .tip("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
                 ui.toggle_value(&mut self.sym_x, "Mirror X").tip("Symmetry around the vertical centre line");
             }
+            Tool::LassoFill => {
+                ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
+            }
             Tool::Fill => {
                 let mut t = self.fill_tolerance as f32;
                 ui.label("Tolerance");
@@ -1523,6 +1529,7 @@ impl App {
             Pane::Pen => self.pen_panel(ui),
             Pane::Layers => self.layers_panel(ui),
             Pane::History => self.history_panel(ui),
+            Pane::Reference => self.reference_pane(ui),
         }
     }
 
@@ -2781,7 +2788,7 @@ ui.add_space(4.0);
         if hover.is_some() {
             let icon = match self.tool {
                 _ if self.dragging_view() => CursorIcon::Grabbing,
-                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
+                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso
                     if grab.is_some() =>
                 {
                     grab.unwrap_or_default()

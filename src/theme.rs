@@ -360,6 +360,18 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
                 .collect();
             p.extend(Shape::dashed_line(&pts, s, 3.0, 2.5));
         }
+        Tool::LassoFill => {
+            // A lasso loop, filled.
+            let pts: Vec<Pos2> = (0..28)
+                .map(|i| {
+                    let t = i as f32 / 28.0 * std::f32::consts::TAU;
+                    at(0.52 + 0.4 * t.cos(), 0.4 + 0.28 * t.sin() + 0.04 * (3.0 * t).sin())
+                })
+                .collect();
+            p.add(Shape::convex_polygon(pts.clone(), col.gamma_multiply(0.45), Stroke::NONE));
+            p.add(Shape::closed_line(pts, s));
+            p.add(Shape::line(vec![at(0.2, 0.6), at(0.18, 0.8), at(0.3, 0.95)], s));
+        }
         Tool::Lasso => {
             let pts: Vec<Pos2> = (0..=28)
                 .map(|i| {

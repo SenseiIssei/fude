@@ -10,6 +10,58 @@ impl App {
         self.gap_fill(r, check);
         self.reference_image(dir, r, check);
         self.pulled_string(dir, r, check);
+        self.lasso_fill_tool(dir, r, check);
+    }
+
+    /// Lasso fill: drag a loop with the pen, the inside fills; a selection limits it.
+    fn lasso_fill_tool(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let n_layers = self.canvas.layers.len();
+        self.tool = Tool::LassoFill;
+        self.set_color([0.2, 0.6, 0.3]);
+        let (c, rad) = ([800.0f32, 900.0f32], 120.0f32);
+        let lasso = |app: &mut App| {
+            app.pointer_down(app.pen([c[0] + rad, c[1]], 0.7));
+            for i in 1..=60 {
+                let a = i as f32 / 60.0 * std::f32::consts::TAU;
+                let p = app.pen([c[0] + rad * a.cos(), c[1] + rad * a.sin()], 0.7);
+                app.pointer_move(p);
+                if i == 40 {
+                    app.test_frame();
+                }
+            }
+            let end = app.pen([c[0] + rad * 0.99, c[1] + 2.0], 0.7);
+            app.pointer_up(end);
+            app.test_frame();
+        };
+        let steps = self.canvas.undo.len();
+        let t0 = Instant::now();
+        lasso(self);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let inside = self.layer_px(c[0] as i32, c[1] as i32);
+        let edge = self.layer_px((c[0] + rad - 4.0) as i32, c[1] as i32)[3];
+        let out = self.layer_px((c[0] + rad + 6.0) as i32, c[1] as i32)[3];
+        let label = self.canvas.undo.last().map(|e| e.label);
+        check(
+            r,
+            inside[3] == 255 && inside[1] > 140 && edge == 255 && out == 0 && self.canvas.undo.len() == steps + 1 && label == Some("Lasso fill"),
+            &format!("lasso fill fills the loop and nothing outside it, one history step (inside {inside:?}, outside {out}, {ms:.0} ms)"),
+        );
+        let _ = self.shot(&dir.join("lasso-fill.png"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        check(r, self.layer_px(c[0] as i32, c[1] as i32)[3] == 0, "undo takes the lasso fill away");
+        // Only the left half is selected: the right half stays empty.
+        self.apply_selection(crate::raster::rect_poly([c[0] - 200.0, c[1] - 200.0], [c[0], c[1] + 200.0]), crate::raster::SelMode::Replace);
+        lasso(self);
+        let left = self.layer_px(c[0] as i32 - 40, c[1] as i32)[3];
+        let right = self.layer_px(c[0] as i32 + 40, c[1] as i32)[3];
+        check(r, left == 255 && right == 0, &format!("lasso fill keeps inside the selection (left {left}, right {right})"));
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        check(r, self.canvas.layers.len() == n_layers - 1, "lasso fill test layer removed");
     }
 
     /// A zigzag stroke: without the string the brush hits every peak, with a string longer
@@ -172,4 +224,117 @@ impl App {
         self.test_frame();
         check(r, self.canvas.layers.len() == n_layers - 1, "gap fill test layer removed");
     }
+
+    /// File checks, run at the end on a fresh document: a ZIP compressed PSD opens, and a
+    /// clipping mask survives a PSD round trip.
+    pub(super) fn parity_files(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        // ---- ZIP compressed layers, with and without prediction.
+        let (w, h) = (300u32, 200u32);
+        let plane = |f: &dyn Fn(u32, u32) -> u8| -> Vec<u8> { (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| f(x, y)).collect() };
+        let alpha = plane(&|x, _| if x < 250 { 255 } else { 0 });
+        let red = plane(&|x, _| (x * 255 / w) as u8);
+        let green = plane(&|_, y| (y * 255 / h) as u8);
+        let blue = plane(&|_, _| 90);
+        let psd = zip_psd(w, h, &[(-1, &alpha, true), (0, &red, false), (1, &green, true), (2, &blue, false)]);
+        let path = dir.join("zip.psd");
+        let _ = std::fs::write(&path, psd);
+        let t0 = Instant::now();
+        self.open_path(path);
+        self.test_frame();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let px = self.layer_px(150, 100);
+        let clear = self.layer_px(280, 100)[3];
+        let want = [(150 * 255 / w) as u8, (100 * 255 / h) as u8, 90];
+        let ok = (self.canvas.w, self.canvas.h) == (w, h) && self.canvas.layers.iter().any(|l| l.name == "zip") && px[3] == 255 && px[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1) && clear == 0;
+        check(r, ok, &format!("a PSD with ZIP compressed layers opens ({px:?}, want {want:?}, {ms:.0} ms)"));
+
+        // ---- Clipping mask: export, read back.
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([100.0, 100.0], [300.0, 200.0], [0.9, 0.1, 0.1]);
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([0.0, 0.0], [400.0, 300.0], [0.1, 0.2, 0.9]);
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::ToggleClip);
+        self.test_frame();
+        let shown = (self.comp_px(200, 150), self.comp_px(50, 50));
+        let path = dir.join("clip.psd");
+        let merged = self.canvas.read_composite(&mut self.gpu);
+        let doc = self.collect_doc();
+        let res = crate::io::export_psd(&path, &doc, merged);
+        let back = crate::io::load_psd(&path);
+        let clips: Vec<bool> = back.as_ref().map(|d| d.layers.iter().map(|l| l.clip).collect()).unwrap_or_default();
+        let want: Vec<bool> = doc.layers.iter().map(|l| l.clip).collect();
+        check(
+            r,
+            res.is_ok() && shown.0[2] > 200 && shown.1[0] > 240 && clips == want && clips.last() == Some(&true) && clips.iter().filter(|c| **c).count() == 1,
+            &format!("a clipping mask survives a PSD round trip (clip flags {clips:?}, inside {:?}, outside {:?})", shown.0, shown.1),
+        );
+    }
+}
+
+/// A one layer PSD (8 bit RGB) whose channels are ZIP compressed; `true` means with
+/// prediction (row differences), as Photoshop writes when asked for ZIP.
+fn zip_psd(w: u32, h: u32, chans: &[(i16, &[u8], bool)]) -> Vec<u8> {
+    let be16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_be_bytes());
+    let be32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_be_bytes());
+    let blobs: Vec<Vec<u8>> = chans
+        .iter()
+        .map(|&(_, plane, predict)| {
+            let mut plain = plane.to_vec();
+            if predict {
+                for row in plain.chunks_exact_mut(w as usize) {
+                    for i in (1..row.len()).rev() {
+                        row[i] = row[i].wrapping_sub(row[i - 1]);
+                    }
+                }
+            }
+            let mut c = vec![0, if predict { 3 } else { 2 }];
+            c.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+            c
+        })
+        .collect();
+    let mut li = Vec::new();
+    be16(&mut li, 1);
+    for v in [0, 0, h, w] {
+        be32(&mut li, v);
+    }
+    be16(&mut li, chans.len() as u16);
+    for ((id, _, _), b) in chans.iter().zip(&blobs) {
+        li.extend_from_slice(&id.to_be_bytes());
+        be32(&mut li, b.len() as u32);
+    }
+    li.extend_from_slice(b"8BIMnorm");
+    li.extend_from_slice(&[255, 0, 0, 0]);
+    be32(&mut li, 12);
+    be32(&mut li, 0);
+    be32(&mut li, 0);
+    li.extend_from_slice(&[3, b'z', b'i', b'p']);
+    for b in &blobs {
+        li.extend_from_slice(b);
+    }
+    if li.len() % 2 != 0 {
+        li.push(0);
+    }
+    let mut f = b"8BPS".to_vec();
+    be16(&mut f, 1);
+    f.extend_from_slice(&[0; 6]);
+    be16(&mut f, 3);
+    be32(&mut f, h);
+    be32(&mut f, w);
+    be16(&mut f, 8);
+    be16(&mut f, 3);
+    be32(&mut f, 0);
+    be32(&mut f, 0);
+    be32(&mut f, li.len() as u32 + 8);
+    be32(&mut f, li.len() as u32);
+    f.extend(li);
+    be32(&mut f, 0);
+    be16(&mut f, 0);
+    f.extend(std::iter::repeat_n(255u8, (w * h * 3) as usize));
+    f
 }

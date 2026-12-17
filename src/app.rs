@@ -25,6 +25,8 @@ pub enum Tool {
     Brush,
     Eraser,
     Fill,
+    /// Drag around an area: it fills with the foreground colour on release.
+    LassoFill,
     Gradient,
     Shape,
     Picker,
@@ -39,10 +41,11 @@ pub enum Tool {
     Text,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 14] = [
+pub const TOOLS: [(Tool, &str, &str); 15] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Fill, "Fill", "G"),
+    (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
     (Tool::Shape, "Line and shapes", "U  (Shift: 15°, square, circle)"),
     (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
@@ -95,6 +98,8 @@ enum Drag {
     Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32, pts0: [[f32; 2]; 16] },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
+    /// Lasso fill: the outline being drawn.
+    LassoFill { pts: Vec<[f32; 2]> },
     Gradient { a: [f32; 2] },
     /// Line or shape tool: drawn from `a` to `b`.
     Draw { a: [f32; 2], b: [f32; 2] },
@@ -1449,13 +1454,13 @@ impl App {
             }
         }
         // Painting tools need a layer with pixels, not a group.
-        if self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::Shape | Tool::Gradient) {
+        if self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
-        if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
+        if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::LassoFill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
             self.say(MASK_NO_TOOL);
             self.drag_src = None;
             self.window.request_redraw();
@@ -1560,6 +1565,14 @@ impl App {
             Tool::Lasso => {
                 let mode = self.sel_mode_now();
                 self.drag = Drag::Lasso { pts: vec![d], mode };
+            }
+            Tool::LassoFill => {
+                if self.canvas.active_hidden() {
+                    self.say("The active layer is hidden");
+                    self.drag_src = None;
+                    return;
+                }
+                self.drag = Drag::LassoFill { pts: vec![d] };
             }
             Tool::Hand => self.drag = Drag::Pan { start: p.pos, pan0: self.view.pan },
             Tool::Zoom => self.drag = Drag::Zoom { start: p.pos, zoom0: self.view.zoom, anchor_doc: d, anchor: p.pos },
@@ -1762,7 +1775,7 @@ impl App {
                 let k = *k;
                 self.vps[k] = self.view.screen_to_doc(p.pos, doc);
             }
-            Drag::Lasso { pts, .. } => {
+            Drag::Lasso { pts, .. } | Drag::LassoFill { pts } => {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let last = *pts.last().unwrap();
                 let min = 1.5 / self.view.zoom;
@@ -1854,6 +1867,7 @@ impl App {
                     self.canvas.clear_selection();
                 }
             }
+            Drag::LassoFill { pts } => self.lasso_fill(&pts),
             _ => {}
         }
         self.window.request_redraw();
@@ -1902,6 +1916,45 @@ impl App {
         if let Some((r, cov)) = res {
             let style = StrokeStyle::plain(self.color, 1.0, false);
             self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Fill");
+            self.remember_color();
+        }
+    }
+
+    /// Fills the inside of a drawn outline with the foreground colour, inside the
+    /// selection when there is one. One history step.
+    pub(crate) fn lasso_fill(&mut self, poly: &[[f32; 2]]) {
+        if poly.len() < 3 {
+            return;
+        }
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let mut r = crate::canvas::IRect::EMPTY;
+        for p in poly {
+            r.add_circle(p[0], p[1], 1.0);
+        }
+        let r = r.intersect(&crate::canvas::IRect::full(w, h));
+        if r.is_empty() {
+            return;
+        }
+        let mask = raster::polygon_mask(w, h, poly);
+        let sel = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
+        let (rw, rh) = (r.w() as usize, r.h() as usize);
+        let mut cov = vec![0f32; rw * rh];
+        let mut any = false;
+        for y in 0..rh {
+            for x in 0..rw {
+                let i = (r.y0 as usize + y) * w as usize + r.x0 as usize + x;
+                let mut c = mask[i] as f32 / 255.0;
+                if let Some(s) = sel {
+                    c *= s[i] as f32 / 255.0;
+                }
+                any |= c > 0.0;
+                cov[y * rw + x] = c;
+            }
+        }
+        drop(mask);
+        if any {
+            let style = StrokeStyle::plain(self.color, 1.0, false);
+            self.canvas.apply_mask(&mut self.gpu, r, &cov, style, "Lasso fill");
             self.remember_color();
         }
     }
@@ -3410,6 +3463,7 @@ impl App {
                 (poly.iter().map(to).collect(), true)
             }
             Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
+            Drag::LassoFill { pts } => (pts.iter().map(to).collect(), true),
             Drag::Draw { a, b } if self.shape_fill => (self.shape_path(*a, *b).iter().map(to).collect(), true),
             _ => (Vec::new(), false),
         };

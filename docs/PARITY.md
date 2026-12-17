@@ -10,9 +10,9 @@ what painters working with a pen tablet miss first when they switch.
 - **Done**: fude has it.
 - **Not planned**: left out on purpose. fude has no AI features, not even with local models.
 
-Built first: fill that closes gaps, reference images, pulled string stabiliser. They touch
-line art and painting in every session and cost no memory until used. Next in line: lasso
-fill, liquify, adjustment layers, ABR brush import.
+Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
+fill. They touch line art and painting in every session and cost no memory until used.
+Next in line: liquify, adjustment layers, ABR brush import.
 
 ## Painting
 
@@ -48,7 +48,7 @@ fill, liquify, adjustment layers, ABR brush import.
 |---|---|---|---|---|
 | Bucket fill with tolerance, grow, sample all layers | yes | yes | yes | Done |
 | Fill that closes gaps in line art | no | yes (close gap) | yes, "Close gaps" treats openings up to 32 px as closed | Done |
-| Lasso fill / enclose and fill | no | yes (enclose and fill) | no | P1 |
+| Lasso fill / enclose and fill | no | yes (enclose and fill) | yes, "Lasso fill" tool (Shift+L), stays inside the selection | Done |
 | Rectangle, ellipse, lasso selection | yes | yes | yes, with add, subtract, intersect | Done |
 | Polygonal lasso | yes | yes | freehand lasso only | P2 |
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
@@ -81,7 +81,7 @@ fill, liquify, adjustment layers, ABR brush import.
 | Mirror the view | yes | yes | yes, F | Done |
 | Navigator | yes | yes (overview) | yes | Done |
 | Rulers, guides, grid | yes | yes | yes, with snapping | Done |
-| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a floating reference window (View menu), click to pick colours | Done |
+| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a "Reference" tab in the dock (View menu), click to pick colours | Done |
 | Second view of the same document | yes | yes | no | P2 |
 | Canvas only mode | yes | yes | yes, Tab hides the UI | Done |
 
@@ -112,7 +112,8 @@ fill, liquify, adjustment layers, ABR brush import.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Open and save PSD with layers and groups | yes | yes | yes | Done |
+| Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
+| Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | ORA, KRA, TIFF, WebP | some | yes | no | P2 |
