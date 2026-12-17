@@ -422,7 +422,9 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         info.extend_from_slice(b"8BIM");
         info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)]);
         info.push(l.map(|l| (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255));
-        info.push(l.is_some_and(|l| l.clip && !l.group) as u8); // 1 = clipped to the layer below
+        // 1 = clipped to the layer below, as Photoshop writes it. Krita (5.3) ignores this
+        // byte on import, so there clipped layers show as normal layers.
+        info.push(l.is_some_and(|l| l.clip && !l.group) as u8);
         let mut flags = 0u8;
         if l.is_some_and(|l| l.lock_alpha && !l.group) {
             flags |= 1;

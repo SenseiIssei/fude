@@ -10,9 +10,9 @@ what painters working with a pen tablet miss first when they switch.
 - **Done**: fude has it.
 - **Not planned**: left out on purpose. fude has no AI features, not even with local models.
 
-Built first: fill that closes gaps, reference images, pulled string stabiliser. They touch
-line art and painting in every session and cost no memory until used. Next in line: lasso
-fill, liquify, adjustment layers, ABR brush import.
+Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
+fill. They touch line art and painting in every session and cost no memory until used.
+Next in line: liquify, adjustment layers, ABR brush import.
 
 ## Painting
 
@@ -112,7 +112,8 @@ fill, liquify, adjustment layers, ABR brush import.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Open and save PSD with layers and groups | yes | yes | yes | Done |
+| Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
+| Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | ORA, KRA, TIFF, WebP | some | yes | no | P2 |

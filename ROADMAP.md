@@ -37,8 +37,9 @@ Painting and files:
 - [x] Pulled string stabiliser
 - [x] Lasso fill (enclose and fill)
 - [ ] Fixes from tablet and graphics card reports
-- [ ] Clipping masks in exported PSD checked in other apps and fixed if needed
-- [ ] ZIP compressed PSD layers can be opened
+- [x] Clipping masks in exported PSD checked in other apps and fixed if needed
+  (the file is right; Krita 5.3 does not read the clipping flag from any PSD)
+- [x] ZIP compressed PSD layers can be opened
 
 ## 0.3: non-destructive editing and better brushes
 

@@ -225,7 +225,8 @@ impl App {
         check(r, self.canvas.layers.len() == n_layers - 1, "gap fill test layer removed");
     }
 
-    /// File checks, run at the end: a ZIP compressed PSD opens.
+    /// File checks, run at the end on a fresh document: a ZIP compressed PSD opens, and a
+    /// clipping mask survives a PSD round trip.
     pub(super) fn parity_files(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         // ---- ZIP compressed layers, with and without prediction.
         let (w, h) = (300u32, 200u32);
@@ -247,6 +248,32 @@ impl App {
         let ok = (self.canvas.w, self.canvas.h) == (w, h) && self.canvas.layers.iter().any(|l| l.name == "zip") && px[3] == 255 && px[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1) && clear == 0;
         check(r, ok, &format!("a PSD with ZIP compressed layers opens ({px:?}, want {want:?}, {ms:.0} ms)"));
 
+        // ---- Clipping mask: export, read back.
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([100.0, 100.0], [300.0, 200.0], [0.9, 0.1, 0.1]);
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([0.0, 0.0], [400.0, 300.0], [0.1, 0.2, 0.9]);
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::ToggleClip);
+        self.test_frame();
+        let shown = (self.comp_px(200, 150), self.comp_px(50, 50));
+        let path = dir.join("clip.psd");
+        let merged = self.canvas.read_composite(&mut self.gpu);
+        let doc = self.collect_doc();
+        let res = crate::io::export_psd(&path, &doc, merged);
+        let back = crate::io::load_psd(&path);
+        let clips: Vec<bool> = back.as_ref().map(|d| d.layers.iter().map(|l| l.clip).collect()).unwrap_or_default();
+        let want: Vec<bool> = doc.layers.iter().map(|l| l.clip).collect();
+        check(
+            r,
+            res.is_ok() && shown.0[2] > 200 && shown.1[0] > 240 && clips == want && clips.last() == Some(&true) && clips.iter().filter(|c| **c).count() == 1,
+            &format!("a clipping mask survives a PSD round trip (clip flags {clips:?}, inside {:?}, outside {:?})", shown.0, shown.1),
+        );
     }
 }
 
