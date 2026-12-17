@@ -27,6 +27,9 @@ pub struct Brush {
     /// 0: pressure leaves the size alone, 1: zero pressure means zero size.
     pub size_pressure: f32,
     pub flow_pressure: f32,
+    /// 0: pressure leaves the opacity alone, 1: light pressure paints nearly clear. Unlike
+    /// flow, a light dab never builds up past its own opacity.
+    pub opacity_pressure: f32,
     pub grain: f32,
     pub grain_scale: f32,
     pub scatter: f32,
@@ -72,6 +75,7 @@ impl Brush {
             angle_mode: AngleMode::Fixed,
             size_pressure: 0.85,
             flow_pressure: 0.0,
+            opacity_pressure: 0.0,
             grain: 0.0,
             grain_scale: 2.0,
             scatter: 0.0,
@@ -92,7 +96,7 @@ impl Brush {
         let f = [
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
-            self.angle_jitter, self.smoothing,
+            self.angle_jitter, self.smoothing, self.opacity_pressure,
         ];
         let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
         let mode = match self.angle_mode {
@@ -132,6 +136,7 @@ impl Brush {
             size_jitter: f[12].clamp(0.0, 1.0),
             angle_jitter: f[13].clamp(0.0, 1.0),
             smoothing: f[14].clamp(0.0, 1.0),
+            opacity_pressure: f.get(15).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             angle_mode: match num(2) {
                 1 => AngleMode::Direction,
                 2 => AngleMode::Tilt,
@@ -464,7 +469,8 @@ impl StrokeEngine {
             roundness: b.roundness.clamp(0.05, 1.0),
             hardness: b.hardness.clamp(0.0, 1.0),
             flow: flow.clamp(0.0, 1.0),
-            pad: 0.0,
+            opacity: (1.0 - b.opacity_pressure * (1.0 - s.pressure)).clamp(0.0, 1.0),
+            seed: self.rand(),
         };
         out.push(base);
         if let Some(ax) = self.mirror_x {

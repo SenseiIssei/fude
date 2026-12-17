@@ -165,12 +165,14 @@ pub struct StrokeStyle {
     pub tip: bool,
     /// Use the paper texture instead of the built-in noise.
     pub paper: bool,
+    /// The dabs carry their own opacity (opacity from pressure).
+    pub ceiling: bool,
 }
 
 impl StrokeStyle {
     /// A plain round stroke without grain.
     pub fn plain(color: [f32; 3], opacity: f32, erase: bool) -> Self {
-        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false }
+        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, ceiling: false }
     }
 }
 
@@ -182,6 +184,8 @@ pub(crate) struct ActiveStroke {
     pub(crate) bounds: IRect,
     pub(crate) mask_full: bool,
     pub(crate) smudge: Option<Smudge>,
+    /// Opacity from pressure: the highest coverage the dabs allow, only for such strokes.
+    pub(crate) ceil: Option<Box<crate::dynamics::Ceiling>>,
 }
 
 /// A smudge stroke works on the layer directly, dab by dab.
@@ -1875,7 +1879,8 @@ impl Canvas {
         let id = layer.id;
         self.stroke_prep(gpu, &style);
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None });
+        let ceil = crate::dynamics::Ceiling::for_stroke(gpu, self.w, self.h, style.ceiling);
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, ceil });
         true
     }
 
@@ -1917,7 +1922,7 @@ impl Canvas {
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
         let smudge = Smudge { orig, tmp, tmp_size, last: None, strength };
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge) });
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), ceil: None });
         true
     }
 
@@ -1984,7 +1989,7 @@ impl Canvas {
                     roundness: s.roundness,
                     angle: s.angle,
                     hardness: s.hardness,
-                    strength: (s.flow * sm.strength).clamp(0.0, 1.0),
+                    strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
                     flags: (has_sel as u32) | ((lock as u32) << 1),
                     origin: [src.x0, src.y0],
                 };
@@ -2037,7 +2042,9 @@ impl Canvas {
         for s in &self.pending {
             r.add_circle(s.pos[0], s.pos[1], s.radius);
         }
-        {
+        if let Some(c) = self.stroke.as_ref().and_then(|s| s.ceil.as_ref()) {
+            c.draw(gpu, enc, &self.mask.view, &self.stamp_buf, self.pending.len() as u32, r.intersect(&self.full()));
+        } else {
             let mut pass = gpu::load_pass(enc, &self.mask.view, "stamps");
             pass.set_pipeline(&gpu.stamp_pipeline);
             pass.set_bind_group(0, &gpu.stamp_bind, &[]);
@@ -2124,7 +2131,7 @@ impl Canvas {
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None });
+        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None, ceil: None });
         self.end_stroke(gpu, label);
     }
 
@@ -2140,7 +2147,7 @@ impl Canvas {
         gpu.write_rgba(&self.mask.texture, r.x0 as u32, r.y0 as u32, r.w(), r.h(), bytemuck::cast_slice(&halfs), 2);
         self.pending.clear();
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None });
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None, ceil: None });
         self.end_stroke(gpu, label);
     }
 

@@ -26,7 +26,9 @@ struct Stamp {
     @location(3) roundness: f32,
     @location(4) hardness: f32,
     @location(5) flow: f32,
-    @location(6) pad: f32,
+    // Highest coverage this dab may leave (opacity from pressure); 1 without.
+    @location(6) opacity: f32,
+    @location(7) seed: f32,
 };
 
 struct VOut {
@@ -35,6 +37,7 @@ struct VOut {
     @location(1) aa: f32,
     @location(2) hardness: f32,
     @location(3) flow: f32,
+    @location(4) opacity: f32,
 };
 
 @vertex
@@ -59,6 +62,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, s: Stamp) -> VOut {
     o.hardness = s.hardness;
     // Tips smaller than a pixel fade instead of flickering in and out.
     o.flow = s.flow * clamp(s.radius * 1.4, 0.0, 1.0);
+    o.opacity = s.opacity;
     return o;
 }
 
@@ -86,8 +90,8 @@ fn grain(p: vec2<f32>) -> f32 {
     return smoothstep(0.25, 0.75, n);
 }
 
-@fragment
-fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+// Tip coverage at this pixel, before the flow.
+fn tip_cover(v: VOut) -> f32 {
     let d = length(v.uv);
     let edge = min(v.hardness, 1.0 - v.aa);
     var a = 1.0 - smoothstep(edge, 1.0, d);
@@ -113,6 +117,28 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         }
         a = a * mix(1.0, gv, g.grain);
     }
-    let o = clamp(a * v.flow, 0.0, 1.0);
+    return a;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let o = clamp(tip_cover(v) * v.flow, 0.0, 1.0);
     return vec4(o, 0.0, 0.0, o);
+}
+
+struct Two {
+    @location(0) cover: vec4<f32>,
+    @location(1) ceiling: vec4<f32>,
+};
+
+// Opacity from pressure: the coverage builds up as always, and a second target keeps the
+// highest ceiling any dab set at each pixel (tip shape times the dab's opacity, blended
+// with max). The stroke is then capped by it, so a light dab never lightens what a
+// firmer one painted before.
+@fragment
+fn fs_ceil(v: VOut) -> Two {
+    let a = tip_cover(v);
+    let o = clamp(a * v.flow, 0.0, 1.0);
+    let c = clamp(a * v.opacity, 0.0, 1.0);
+    return Two(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c));
 }

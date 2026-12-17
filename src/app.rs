@@ -1386,6 +1386,7 @@ impl App {
             grain_scale: b.grain_scale,
             tip: self.tip_on,
             paper: self.paper_on,
+            ceiling: b.opacity_pressure > 0.0,
         }
     }
 

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::app::{Action, App, Dialog, Tool};
+use crate::brush::Brush;
 
 impl App {
     pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
@@ -12,6 +13,79 @@ impl App {
         self.pulled_string(dir, r, check);
         self.lasso_fill_tool(dir, r, check);
         self.shortcuts(r, check);
+    }
+
+    /// A straight line at one pressure.
+    fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
+        self.pointer_down(self.pen(a, pressure));
+        for k in 1..=40 {
+            let t = k as f32 / 40.0;
+            self.pointer_move(self.pen([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], pressure));
+            if k % 10 == 0 {
+                self.test_frame();
+            }
+        }
+        self.pointer_up(self.pen(b, pressure));
+        self.test_frame();
+    }
+
+    /// Opacity from pressure: a light stroke stays light however many dabs overlap, and
+    /// crossing a darker part of the stroke does not lighten it.
+    fn brush_dynamics(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let old = (self.brush.clone(), self.tool, self.color);
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.tool = Tool::Brush;
+        self.color = [0.0, 0.0, 0.0];
+        self.brush = Brush { size: 20.0, hardness: 1.0, flow: 1.0, opacity: 1.0, size_pressure: 0.0, flow_pressure: 0.0, opacity_pressure: 1.0, smoothing: 0.0, spacing: 0.05, ..Brush::base("Test") };
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 60.0], [360.0, 60.0], 0.3);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let light = self.comp_px(200, 60);
+        // One stroke: firm across, then light down through it.
+        self.pointer_down(self.pen([40.0, 200.0], 1.0));
+        for k in 1..=40 {
+            self.pointer_move(self.pen([40.0 + 4.0 * k as f32, 200.0], 1.0));
+        }
+        for k in 1..=40 {
+            self.pointer_move(self.pen([200.0, 200.0 + 2.0 * k as f32], 0.3));
+        }
+        for k in 1..=60 {
+            self.pointer_move(self.pen([200.0, 280.0 - 2.0 * k as f32], 0.3));
+        }
+        self.pointer_up(self.pen([200.0, 160.0], 0.3));
+        self.test_frame();
+        let (crossed, light2) = (self.comp_px(200, 200), self.comp_px(200, 170));
+        let pipes = self.gpu.ceil.get().is_some();
+        // Flow from pressure for comparison: the same light line builds up much darker.
+        self.brush.opacity_pressure = 0.0;
+        self.brush.flow_pressure = 1.0;
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 120.0], [360.0, 120.0], 0.3);
+        let ms_plain = t0.elapsed().as_secs_f32() * 1000.0;
+        let flow = self.comp_px(200, 120);
+        check(
+            r,
+            (135..=165).contains(&light[0]) && crossed[0] < 20 && (135..=165).contains(&light2[0]) && flow[0] < 60 && pipes && self.canvas.stroke.is_none(),
+            &format!("opacity from pressure: a light line (pressure 0.3, 0.41 after the curve) stays at {} (flow from pressure builds up to {}), crossing the firm part keeps it at {}; {ms:.1} ms for the line, {ms_plain:.1} ms without", light[0], flow[0], crossed[0]),
+        );
+        // Cost once the pipelines exist, on a small and a big picture.
+        self.brush.opacity_pressure = 1.0;
+        self.brush.flow_pressure = 0.0;
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 250.0], [360.0, 250.0], 0.3);
+        let again = t0.elapsed().as_secs_f32() * 1000.0;
+        self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        let t0 = Instant::now();
+        self.pressure_line([400.0, 1000.0], [2600.0, 1000.0], 0.3);
+        let big = t0.elapsed().as_secs_f32() * 1000.0;
+        self.brush.opacity_pressure = 0.0;
+        let t0 = Instant::now();
+        self.pressure_line([400.0, 1200.0], [2600.0, 1200.0], 0.3);
+        let big_plain = t0.elapsed().as_secs_f32() * 1000.0;
+        check(r, self.comp_px(1500, 1000)[0] < 200, &format!("opacity from pressure, cost per line with 4 frames: {again:.1} ms at 400 x 300; {big:.1} ms at 3000 x 2000 ({big_plain:.1} ms without)"));
+        (self.brush, self.tool, self.color) = old;
     }
 
     /// Photoshop brush files: both layouts come in as presets with their names, spacing
@@ -616,6 +690,7 @@ impl App {
         self.adjustment_layers(dir, r, check);
         self.liquify_check(dir, r, check);
         self.abr_import(dir, r, check);
+        self.brush_dynamics(r, check);
     }
 }
 

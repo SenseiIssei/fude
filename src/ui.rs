@@ -1928,6 +1928,9 @@ Right click removes it" } else { "" };
             ui.label("Pressure: flow");
             pct_slider(ui, &mut b.flow_pressure, "");
             ui.end_row();
+            ui.label("Pressure: opacity").tip("Light pressure paints lighter, and going over the same spot does not build it up");
+            pct_slider(ui, &mut b.opacity_pressure, "");
+            ui.end_row();
             ui.label("Tip");
             let tip_name = |b: &crate::brush::Brush| match b.tip {
                 crate::brush::TIP_IMAGE => "Picture".to_string(),
@@ -4107,7 +4110,8 @@ fn brush_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
         let x = r.min.x + t * r.width();
         let y = r.center().y + (t * std::f32::consts::TAU).sin() * r.height() * 0.22;
         let rad = (max_r * (1.0 - b.size_pressure * (1.0 - pr)) * b.roundness.max(0.3)).max(0.6);
-        let a = (b.opacity * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
+        let op = b.opacity * (1.0 - b.opacity_pressure * (1.0 - pr));
+        let a = (op * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
         let ink = th().text;
         let c = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (a * 200.0) as u8);
         p.circle_filled(pos2(x, y), rad, c);

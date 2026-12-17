@@ -4,6 +4,7 @@
 
 mod abr;
 mod adjust;
+mod dynamics;
 mod app;
 mod brush;
 mod canvas;

@@ -27,7 +27,7 @@ line are the P2 items.
 | Scatter, size and angle jitter | yes | yes | yes | Done |
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
 | Colour dynamics (hue / value jitter per dab) | yes | yes | no | P2 |
-| Opacity from pressure (separate from flow) | yes | yes | flow pressure only | P2 |
+| Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
 | Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | no | P2 |
 | Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |

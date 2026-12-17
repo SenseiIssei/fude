@@ -128,6 +128,9 @@ pub struct Gpu {
     pub linear: wgpu::Sampler,
 
     pub stamp_pipeline: wgpu::RenderPipeline,
+    pub stamp_layout: wgpu::BindGroupLayout,
+    /// Pipelines for opacity from pressure, made the first time a brush uses it.
+    pub ceil: std::cell::OnceCell<crate::dynamics::CeilGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -226,7 +229,10 @@ pub struct StampInstance {
     pub roundness: f32,
     pub hardness: f32,
     pub flow: f32,
-    pub pad: f32,
+    /// Highest coverage the dab may leave (opacity from pressure), 1 for none.
+    pub opacity: f32,
+    /// A random number in 0..1 for per dab colour.
+    pub seed: f32,
 }
 
 #[repr(C)]
@@ -503,8 +509,8 @@ impl Gpu {
             bind_group_layouts: &[Some(&stamp_layout)],
             immediate_size: 0,
         });
-        const STAMP_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-            0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32
+        const STAMP_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+            0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32, 7 => Float32
         ];
         let stamp_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("stamp"),
@@ -677,6 +683,8 @@ impl Gpu {
             arena,
             linear,
             stamp_pipeline,
+            stamp_layout,
+            ceil: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

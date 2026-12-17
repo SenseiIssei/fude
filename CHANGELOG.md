@@ -10,6 +10,9 @@
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
 - Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
   file, old and new versions, become brush presets with their names and spacing.
+- Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
+  touch paints lighter and does not build up when you go over the same spot, and it never
+  lightens what a firmer touch painted in the same stroke.
 
 ## 0.2.0 (not released yet)
 
