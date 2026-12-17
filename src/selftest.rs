@@ -1639,6 +1639,17 @@ impl App {
         self.test_events.push(egui::Event::PointerGone);
         self.test_frame();
         check(r, tip, "resting on a tool shows its tooltip with the key");
+        // Tooltips take their keys from the keymap, so a new binding shows up there too.
+        {
+            use crate::app::Action as A;
+            use crate::keys::Target;
+            let up = self.keymap.label_for(&A::MoveLayerUp).unwrap_or("").replace("Plus", "+");
+            let brush = self.keymap.label_target(&Target::Tool(crate::app::Tool::Brush)).flatten().unwrap_or("").to_string();
+            let t_up = self.ka("Move layer up", A::MoveLayerUp);
+            let t_brush = self.kt("Brush", Target::Tool(crate::app::Tool::Brush), "?");
+            let ok = !up.is_empty() && t_up.ends_with(&up) && !brush.is_empty() && t_brush.ends_with(&brush);
+            check(r, ok, &format!("tooltips show the current keys (\"{t_up}\", \"{t_brush}\")"));
+        }
 
         // ---- Dialogs in the house style.
         self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0 };
