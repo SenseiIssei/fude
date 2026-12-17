@@ -9,6 +9,7 @@ mod gpu;
 mod io;
 mod keys;
 mod text;
+mod frame;
 mod theme;
 mod tips;
 mod pen;
@@ -60,6 +61,11 @@ fn parse_args() -> Args {
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+            Some("--ui-scale") => {
+                if let Some(v) = it.next().and_then(|v| v.to_str()?.trim_end_matches('%').parse::<f32>().ok()) {
+                    ui::set_scale_override((v / 100.0).clamp(1.0, 2.0));
+                }
+            }
             Some("--size") => a.size = pair(it.next(), 'x').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
             _ => a.open = Some(arg.into()),
         }
@@ -151,6 +157,8 @@ Updating the graphics driver usually helps.                          Fude needs 
             let ctx = ctx.clone();
             pen::install(window.clone(), Box::new(move |x, y| app::hit_test(&ctx, &rect, x, y)));
         }
+        frame::install(window.clone());
+        frame::set_theme(theme::is_light(), theme::th().line);
         pen::set_rotate180(app.lefty);
         if let Some(dir) = self.args.selftest.take() {
             let report = app.selftest(&dir);

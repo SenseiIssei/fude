@@ -142,3 +142,75 @@ Messung (gleiches Bild 1800 x 1100, Fenster 1600 x 950, Release-Build):
 
 Kein Neuzeichnen ohne Eingabe, keine neue Bibliothek. Der Selbsttest prüft zusätzlich
 die Befehlspalette, das helle Theme und das Speichern der Dock-Anordnung.
+
+### Zweite Runde: übrige Flächen, Arbeitsbereiche, Skalierung
+
+- Alle Dialoge haben jetzt denselben Aufbau: Titelzeile mit 1 px Linie darunter,
+  Felder im Raster, unten rechts die Knöpfe in Windows-Reihenfolge, der Hauptknopf in
+  Akzentblau. Enter löst ihn aus, Esc bricht ab. Das gilt für Neues Bild, Bild- und
+  Leinwandgröße, Auswahl ändern, Tonwerte, Kurven, alle Filter, Einstellungen,
+  Text, Ungespeicherte Änderungen, Wiederherstellen und Über. Exportieren nutzt
+  weiter den Dateidialog von Windows.
+- Startbildschirm mit Kacheln wie im Startfenster von Visual Studio: Symbol, Titel,
+  eine Zeile Beschreibung.
+- Tooltips zeigen den Befehl und daneben gedämpft das Tastenkürzel.
+- Pop-up-Palette und Zoom-Anzeige nehmen die Farben des Themes.
+- Arbeitsbereiche unter Ansicht > Workspace: „Painting“ (Farbe und Pinsel vorne) und
+  „Editing“ (Navigator, Verlauf und eine hohe Ebenenliste) sind dabei, eigene lassen
+  sich unter einem Namen speichern und wieder löschen. Alle stehen auch in der
+  Befehlspalette.
+- Fokus-Modus mit F11: nur das Bild, randloses Vollbild. F11 oder Esc holt alles zurück.
+- Oberflächengröße 100 bis 200 % in den Einstellungen, vorgegeben ist „wie Windows“.
+  Eine feste Größe bleibt auch auf einem Bildschirm mit anderer Windows-Skalierung
+  gleich. Alte Einstellungen werden übernommen. Zum Testen gibt es `--ui-scale 150`.
+
+Der Selbsttest rendert dazu 1920 x 1080 bei 100 und 125 % sowie 2560 x 1440 bei
+125, 150 und 200 % und prüft, dass alles passt und das Bild genug Platz behält.
+Bilder in `docs/design/r2-*.png`, zusammen 200 KB.
+
+Messung (Release-Build, Fenster 1600 x 950, eigene Einstellungsordner):
+
+| | vorher (046a3d6) | nachher |
+|---|---|---|
+| Private Bytes Startbildschirm | 164,1 MB | 164,0 MB |
+| Private Bytes mit Bild 1800 x 1100 | 226,9 MB | 226,9 MB |
+| CPU in 20 bis 30 s Ruhe | 31 bis 94 ms | 0 bis 78 ms |
+| Programmgröße | 10,89 MB | 10,94 MB |
+| Selbsttest | 123 von 123 | 132 von 132 |
+
+### Eigener Fensterrahmen
+
+Der Windows-Rand ist weg: Logo, Menü und Befehlssuche sitzen in der Titelleiste, rechts
+Minimieren, Maximieren/Wiederherstellen und Schließen in den Farben des Themes,
+Schließen beim Darüberfahren rot.
+
+Technik (src/frame.rs, nur windows-sys, kein neues Crate): Der Systemrahmen bleibt, nur
+die Titelzeile wird per WM_NCCALCSIZE zur Client-Fläche. So bleiben Größe ziehen an
+Kanten und Ecken, Aero Snap, Win+Pfeile, Schatten, runde Ecken und Systemmenü
+Sache von Windows. WM_NCHITTEST meldet freie Stellen der Leiste als Titel (Ziehen,
+Doppelklick, Rechtsklick), den Maximieren-Knopf als HTMAXBUTTON (Snap-Layouts von
+Windows 11) und alles Bedienbare als Client. Die Rechtecke kommen aus dem letzten
+egui-Frame, offene Menüs und Fenster über der Leiste zählen als bedienbar.
+Maximiert füllt das Fenster genau den Arbeitsbereich des Bildschirms, bei
+automatisch ausgeblendeter Taskleiste bleibt dort ein Pixel frei. Im Vollbild des
+Fokus-Modus greift der Rahmen nicht. Der Windows-Rand folgt dem Theme (dunkler Modus
+und Randfarbe über DWM).
+
+Stift: Auf der Leiste und dem Maximieren-Knopf geht der Stift den normalen Weg von
+Windows (Pen wird dort zur Maus), so funktionieren Tippen und Ziehen auch mit dem im
+Treiber gedrehten Tablet. Kommt ein Tippen auf Maximieren über beide Wege an, zählt
+es nur einmal.
+
+Selbsttest über die echten Fensternachrichten: Ziehen-Bereich, Menü, Maximieren,
+Schließen, obere Kante, Leinwand, Rand links/rechts/unten bleibt, maximiert genau der
+Arbeitsbereich. Speicher und Ruhe-CPU unverändert (mit Bild 226,7 bis 227,6 MB,
+leer 164 MB, Ruhe 0 bis 63 ms in 20 s).
+
+### Optionsleiste bei großer Oberfläche
+
+Passt die Werkzeugleiste nicht in eine Zeile (schmales Fenster, 150 % und mehr), werden
+die Regler kürzer, bis 40 pt. Reicht das nicht, bricht die Leiste in eine zweite Zeile
+um. Sie stellt sich in wenigen Frames ein und zeichnet danach nicht weiter. Die
+Befehlssuche in der Titelleiste hält Abstand zu Dateiname und Fensterknöpfen.
+Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Leiste ohne
+Überstand. Speicher und Ruhe-CPU unverändert gegenüber dem Stand davor.

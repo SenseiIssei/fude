@@ -93,17 +93,26 @@ impl App {
         let mut picked = None;
         let anchor = self.canvas_rect.get().left_top() + vec2(16.0, 16.0);
         let aspect = r.w as f32 / r.h as f32;
+        let title = format!("Reference: {}", r.name);
         egui::Window::new("Reference")
-            .open(&mut open)
-            .collapsible(true)
+            .title_bar(false)
+            .collapsible(false)
             .resizable(true)
+            .frame(crate::theme::dialog_frame())
             .default_pos(anchor)
-            // Width of the picture; the height adds the title bar so the picture fills it.
-            .default_size(vec2(340.0, 340.0 / aspect.max(0.5) + 44.0))
-            .min_size(vec2(120.0, 80.0))
+            // Width of the picture; the height adds the title row so the picture fills it.
+            .default_size(vec2(340.0, 340.0 / aspect.max(0.5) + 40.0))
+            .min_size(vec2(140.0, 100.0))
             .show(ctx, |ui| {
-                let size = ui.available_size().max(vec2(120.0, 80.0));
-                let (area, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                if crate::theme::dialog_header(ui, &title, true) {
+                    open = false;
+                }
+                let size = (ui.available_size() - vec2(8.0, 8.0)).max(vec2(120.0, 60.0));
+                ui.add_space(4.0);
+                let (area, resp) = ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    ui.allocate_exact_size(size, Sense::click_and_drag())
+                }).inner;
                 let fit = (area.width() / r.w as f32).min(area.height() / r.h as f32);
                 let rect = Rect::from_center_size(area.center(), vec2(r.w as f32, r.h as f32) * fit);
                 ui.painter().image(r.tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -116,7 +125,7 @@ impl App {
                         picked = Some(r.color_at((p.x - rect.min.x) / rect.width(), (p.y - rect.min.y) / rect.height()));
                     }
                 }
-                resp.on_hover_text(format!("{}, {} x {}. Click to pick a colour", r.name, r.w, r.h));
+                crate::theme::Tip::tip(resp, format!("{} x {} px\nClick or drag to pick a colour", r.w, r.h));
             });
         if let Some(c) = picked {
             self.set_color(c);

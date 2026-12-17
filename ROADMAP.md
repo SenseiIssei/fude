@@ -24,11 +24,11 @@ Interface in a clean IDE style:
 - [x] Dock with tab groups that can be dragged, folded and hidden; the layout is kept
 - [x] Command palette (Ctrl+Shift+P) over every command, tool, filter and menu entry
 - [x] Status bar with size, colour space, memory, rotation and zoom
-- [ ] Own title bar and window frame with menu, search and window buttons, keeping snap,
+- [x] Own title bar and window frame with menu, search and window buttons, keeping snap,
       resize and the Windows 11 shadow
-- [ ] Start screen, dialogs, pop-up palette and tooltips in the same style, shortcuts in tooltips
-- [ ] Workspaces (save and load a layout), focus mode
-- [ ] Interface scale from 100 to 200 %
+- [x] Start screen, dialogs, pop-up palette and tooltips in the same style, shortcuts in tooltips
+- [x] Workspaces (save and load a layout), focus mode
+- [x] Interface scale from 100 to 200 %
 
 Painting and files:
 
