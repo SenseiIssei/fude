@@ -1,11 +1,12 @@
-//! Reference image: a picture to paint from, in its own floating window beside the
-//! canvas. Nothing is loaded until one is opened; it is scaled down to at most
-//! `MAX_SIDE` pixels and everything is freed when the window closes. A click or drag on
-//! the picture picks its colour.
+//! Reference image: a picture to paint from, in the dock's "Reference" tab. Nothing is
+//! loaded until one is opened; it is scaled down to at most `MAX_SIDE` pixels and
+//! everything is freed when it is closed. A click or drag on the picture picks its colour.
 
 use std::path::Path;
 
 use egui::{pos2, vec2, Color32, CursorIcon, Rect, Sense};
+
+use crate::theme::Tip;
 
 use crate::app::App;
 
@@ -81,56 +82,51 @@ impl App {
             Ok(r) => {
                 self.say(format!("Reference: {} ({} x {})", r.name, r.w, r.h));
                 self.reference = Some(r);
+                self.ui.dock.show(crate::ui::Pane::Reference);
             }
             Err(e) => self.say(format!("Could not open the reference image: {e}")),
         }
     }
 
-    /// The floating reference window. A click or drag on the picture picks its colour.
-    pub fn reference_window(&mut self, ctx: &egui::Context) {
-        let Some(r) = self.reference.as_mut() else { return };
-        let mut open = true;
+    /// The dock tab: the picture fitted to the tab's width, or a button to open one.
+    pub(crate) fn reference_pane(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.reference.as_mut() else {
+            ui.label(egui::RichText::new("A picture to paint from. Click it to pick a colour.").color(crate::theme::th().text_dim));
+            ui.add_space(4.0);
+            if crate::theme::button(ui, "Open image...").clicked() {
+                self.actions.push(crate::app::Action::OpenReference);
+            }
+            return;
+        };
+        let mut close = false;
         let mut picked = None;
-        let anchor = self.canvas_rect.get().left_top() + vec2(16.0, 16.0);
+        ui.horizontal(|ui| {
+            if crate::theme::button(ui, "Open...").tip("Another picture in place of this one").clicked() {
+                self.actions.push(crate::app::Action::OpenReference);
+            }
+            close = crate::theme::button(ui, "Close").tip("Frees the picture").clicked();
+        });
+        let w = ui.available_width().max(60.0);
         let aspect = r.w as f32 / r.h as f32;
-        let title = format!("Reference: {}", r.name);
-        egui::Window::new("Reference")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(true)
-            .frame(crate::theme::dialog_frame())
-            .default_pos(anchor)
-            // Width of the picture; the height adds the title row so the picture fills it.
-            .default_size(vec2(340.0, 340.0 / aspect.max(0.5) + 40.0))
-            .min_size(vec2(140.0, 100.0))
-            .show(ctx, |ui| {
-                if crate::theme::dialog_header(ui, &title, true) {
-                    open = false;
-                }
-                let size = (ui.available_size() - vec2(8.0, 8.0)).max(vec2(120.0, 60.0));
-                ui.add_space(4.0);
-                let (area, resp) = ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.allocate_exact_size(size, Sense::click_and_drag())
-                }).inner;
-                let fit = (area.width() / r.w as f32).min(area.height() / r.h as f32);
-                let rect = Rect::from_center_size(area.center(), vec2(r.w as f32, r.h as f32) * fit);
-                ui.painter().image(r.tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                r.rect = rect;
-                if resp.hovered() {
-                    ctx.set_cursor_icon(CursorIcon::Crosshair);
-                }
-                if resp.clicked() || resp.dragged() {
-                    if let Some(p) = resp.interact_pointer_pos().filter(|p| rect.contains(*p)) {
-                        picked = Some(r.color_at((p.x - rect.min.x) / rect.width(), (p.y - rect.min.y) / rect.height()));
-                    }
-                }
-                crate::theme::Tip::tip(resp, format!("{} x {} px\nClick or drag to pick a colour", r.w, r.h));
-            });
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, (w / aspect).min(320.0)), Sense::click_and_drag());
+        let fit = (rect.width() / r.w as f32).min(rect.height() / r.h as f32);
+        let rect = Rect::from_center_size(rect.center(), vec2(r.w as f32, r.h as f32) * fit);
+        ui.painter().image(r.tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        r.rect = rect;
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        if resp.clicked() || resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos().filter(|p| rect.contains(*p)) {
+                picked = Some(r.color_at((p.x - rect.min.x) / rect.width(), (p.y - rect.min.y) / rect.height()));
+            }
+        }
+        resp.tip("Click or drag to pick a colour");
+        ui.add(egui::Label::new(egui::RichText::new(format!("{}  {} x {} px", r.name, r.w, r.h)).color(crate::theme::th().text_dim)).truncate());
         if let Some(c) = picked {
             self.set_color(c);
         }
-        if !open {
+        if close {
             // Frees the picture and its texture.
             self.reference = None;
         }
