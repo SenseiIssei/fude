@@ -241,3 +241,12 @@ Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Le
 - Latenz: `fude --latency` misst vom ersten Zeiger- oder Stift-Ereignis bis nach present. Mit einem per PostMessage gesendeten Mausstrich (ohne Fokus): Median 0,8 ms, 95 % unter 1,8 ms, höchstens 3,5 ms; je Bild Oberfläche 0,25 ms, Zeichnen und Abschicken 0,45 ms, present 0,12 ms. Mailbox und frame latency 1 waren schon gesetzt.
 - Startspeicher: je 5 Läufe (Median) r5 175,3 MB, mit K32GetProcessMemoryInfo statt psapi 175,2, ohne Speicheranzeige 174,6, ohne Segoe UI 173,8, ohne Icons 174,7. Keiner der drei Teile kostet die 8 MB. psapi.dll wird nicht mehr geladen.
 
+
+## Runde 7
+
+- Polygon-Lasso als eigenes Werkzeug (L zweimal wechselt zwischen Freihand und Polygon): Klick setzt Ecken, Doppelklick, Enter oder Klick auf die erste Ecke schließt, Esc bricht ab, Rücktaste nimmt eine Ecke zurück, Shift rastet auf 45°. Alt im Freihand-Lasso schaltet auf gerade Linien, Loslassen von Alt schließt.
+- Maskierungsmodus (Q): der Pinsel malt direkt in die Auswahltextur, ohne Zusatzpuffer. Ein kleiner Durchgang zeichnet den roten Film über die Ansicht und mischt den laufenden Strich so ein, wie er eingebacken wird. Radierer nimmt Rot weg. Rückgängig je Strich, danach Lesen nur des Strichbereichs in die Auswahlkopie. Q zurück gibt Ameisen, alles ausgewählt wird zu keiner Auswahl. Die Pipeline entsteht erst beim ersten Q.
+- Radiale Symmetrie mit 2 bis 16 Achsen und verschiebbarem Mittelpunkt (gilt auch für Mirror X/Y), Optionsleiste und Ansicht-Menü. Die Kopien entstehen in Canvas::add_stamps, brush.rs bleibt unberührt.
+- Neue Logik in seltools.rs, quickmask.rs und shaders/quickmask.wgsl; app.rs und canvas.rs haben nur Einhängepunkte.
+- Selbsttest 191/191 (12 neue Prüfungen), auch bei 1100x700. cargo test 32/32.
+- Speicher leer, je 5 Läufe (Median): r7 176,5 MB, r6 174,8 MB (r6 noch ohne den fude-features-Stand von master). Leerlauf-CPU bei beiden 0 bis 400 ms in 20 s, Ausreißer in beiden.

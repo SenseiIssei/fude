@@ -15,6 +15,8 @@ mod lat;
 mod theme;
 mod tips;
 mod pen;
+mod quickmask;
+mod seltools;
 mod raster;
 mod reference;
 mod selftest;

@@ -174,18 +174,18 @@ impl StrokeStyle {
     }
 }
 
-struct ActiveStroke {
-    style: StrokeStyle,
-    layer: u64,
+pub(crate) struct ActiveStroke {
+    pub(crate) style: StrokeStyle,
+    pub(crate) layer: u64,
     /// Paints on the layer's mask instead of its pixels.
-    on_mask: bool,
-    bounds: IRect,
-    mask_full: bool,
-    smudge: Option<Smudge>,
+    pub(crate) on_mask: bool,
+    pub(crate) bounds: IRect,
+    pub(crate) mask_full: bool,
+    pub(crate) smudge: Option<Smudge>,
 }
 
 /// A smudge stroke works on the layer directly, dab by dab.
-struct Smudge {
+pub(crate) struct Smudge {
     /// The layer as it was before the stroke; cropped into the undo step at the end.
     orig: Tex,
     /// Copy of one dab's surroundings, grown when a dab needs more room.
@@ -466,6 +466,8 @@ pub enum Filter {
 pub enum Op {
     /// A region of a layer's pixels, or of its mask when `mask` is set.
     Pixels { layer: u64, x: u32, y: u32, tex: Tex, mask: bool },
+    /// A region of the selection, painted in quick mask.
+    Sel { x: u32, y: u32, tex: Tex },
     /// A layer's whole mask (None: no mask).
     Mask { id: u64, tex: Option<Tex> },
     Insert { index: usize, layer: Box<Layer> },
@@ -481,7 +483,7 @@ pub enum Op {
 impl Op {
     fn bytes(&self) -> u64 {
         match self {
-            Op::Pixels { tex, .. } => tex.bytes(),
+            Op::Pixels { tex, .. } | Op::Sel { tex, .. } => tex.bytes(),
             Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
             Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
@@ -504,7 +506,7 @@ pub struct Canvas {
     pub layers: Vec<Layer>,
     pub active: usize,
     next_id: u64,
-    comp: [Tex; 2],
+    pub(crate) comp: [Tex; 2],
     /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
     /// needs it. Empty while no group needs one.
     group_comp: Vec<[Tex; 2]>,
@@ -514,9 +516,14 @@ pub struct Canvas {
     scratch: Option<Tex>,
     tmp: Option<Tex>,
     lut: Option<Tex>,
-    mask: Tex,
+    pub(crate) mask: Tex,
     pub sel: Option<Selection>,
-    stroke: Option<ActiveStroke>,
+    pub(crate) stroke: Option<ActiveStroke>,
+    /// Quick mask: strokes paint the selection, shown as a red film.
+    pub qm_on: bool,
+    pub(crate) qm_pipe: Option<crate::quickmask::QmPipe>,
+    /// Radial symmetry for the stroke: axis count and centre.
+    pub radial: Option<(u32, [f32; 2])>,
     pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
     stamp_cap: usize,
@@ -583,6 +590,9 @@ impl Canvas {
             ),
             sel: None,
             stroke: None,
+            qm_on: false,
+            qm_pipe: None,
+            radial: None,
             pending: Vec::with_capacity(1024),
             stamp_buf: Self::make_stamp_buf(gpu, stamp_cap),
             stamp_cap,
@@ -899,6 +909,7 @@ impl Canvas {
                 self.mark_dirty(IRect::new(x as i32, y as i32, (x + tex.w) as i32, (y + tex.h) as i32));
                 Some(Op::Pixels { layer, x, y, tex: cur, mask })
             }
+            Op::Sel { x, y, tex } => self.qm_apply(gpu, x, y, tex),
             Op::Mask { id, tex } => {
                 let i = self.index_of(id)?;
                 self.ensure_full(gpu, i);
@@ -1849,6 +1860,9 @@ impl Canvas {
     }
 
     pub fn begin_stroke(&mut self, gpu: &Gpu, style: StrokeStyle) -> bool {
+        if self.qm_on {
+            return self.qm_begin(gpu, style);
+        }
         self.ensure_active_full(gpu);
         let i = if self.painting_mask() { self.mask_index() } else { self.paint_index() };
         let Some(i) = i else { return false };
@@ -1857,6 +1871,14 @@ impl Canvas {
             return false;
         }
         let id = layer.id;
+        self.stroke_prep(gpu, &style);
+        let on_mask = self.painting_mask();
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None });
+        true
+    }
+
+    /// Clears the stroke mask and sets the stamp shader up for `style`.
+    pub(crate) fn stroke_prep(&mut self, gpu: &Gpu, style: &StrokeStyle) {
         self.pending.clear();
         let mut enc = gpu.encoder("begin stroke");
         gpu::clear_pass(&mut enc, &self.mask.view, wgpu::Color::TRANSPARENT);
@@ -1873,15 +1895,12 @@ impl Canvas {
                 pad: [0; 2],
             }),
         );
-        let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None });
-        true
     }
 
     /// Starts a smudge stroke on the active layer. `strength` is the brush opacity.
     pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32) -> bool {
         self.ensure_active_full(gpu);
-        let Some(i) = self.paint_index() else { return false };
+        let Some(i) = self.paint_index().filter(|_| !self.qm_on) else { return false };
         let layer = &self.layers[i];
         if !self.shows(i) || self.painting_mask() {
             return false;
@@ -1910,10 +1929,14 @@ impl Canvas {
             return;
         }
         let Some(st) = self.stroke.as_mut() else { return };
-        for s in stamps {
+        let start = self.pending.len();
+        self.pending.extend_from_slice(stamps);
+        if let Some((n, c)) = self.radial {
+            crate::seltools::radial(&mut self.pending, start, n, c);
+        }
+        for s in &self.pending[start..] {
             st.bounds.add_circle(s.pos[0], s.pos[1], s.radius);
         }
-        self.pending.extend_from_slice(stamps);
     }
 
     /// One pass per dab straight into the layer. Runs in its own submits so a long burst
@@ -2050,6 +2073,10 @@ impl Canvas {
             self.end_smudge(gpu, st);
             return;
         }
+        if st.layer == crate::quickmask::QM_LAYER {
+            self.qm_end(gpu, enc, st, label);
+            return;
+        }
         let r = self.sel_clip(st.bounds.intersect(&self.full()));
         let Some(i) = self.index_of(st.layer) else {
             gpu.submit(enc);
@@ -2159,7 +2186,7 @@ impl Canvas {
 
     /// `clip` is the clipping base's pixels; without one the layer itself fills the slot
     /// (the shader only reads it when CLIP is set).
-    fn comp_bind(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>, lmask: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    pub(crate) fn comp_bind(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>, lmask: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
         let clip = clip.unwrap_or(layer);
         let lmask = lmask.unwrap_or(&gpu.white.view);
@@ -2879,7 +2906,7 @@ impl Canvas {
                 self.w,
                 self.h,
                 gpu::SEL_FORMAT,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             ),
         };
         gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &mask, 1);

@@ -910,6 +910,7 @@ impl App {
 
         self.new_features(dir, &mut r, &mut check);
         self.parity_features(dir, &mut r, &mut check);
+        self.round7_features(dir, &mut r, &mut check);
 
         // Screenshots
         self.tool = Tool::Brush;
@@ -1737,4 +1738,142 @@ impl App {
         self.canvas.active = 0;
         let _ = paper;
     }
+
+    /// Polygon lasso, quick mask and radial symmetry.
+    fn round7_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+        let doc = self.doc_size();
+        let c = [doc[0] * 0.5, doc[1] * 0.5];
+        let sel_at = |app: &App, x: f32, y: f32| app.canvas.sel.as_ref().map_or(0, |s| s.mask[(y as u32 * app.canvas.w + x as u32) as usize]);
+        let click = |app: &mut App, d: [f32; 2]| {
+            let p = app.pen(d, 1.0);
+            app.pointer_down(p);
+            app.pointer_up(p);
+        };
+
+        // ---- Polygon lasso: corners by click, Enter closes, Esc drops, the first corner closes.
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        self.tool = Tool::PolyLasso;
+        let tri = [[c[0] - 200.0, c[1] + 150.0], [c[0] + 200.0, c[1] + 150.0], [c[0], c[1] - 200.0]];
+        for q in tri {
+            click(self, q);
+        }
+        let open = self.poly.as_ref().map_or(0, |p| p.pts.len());
+        self.poly_key(&Key::Named(NamedKey::Enter));
+        self.test_frame();
+        let inside = sel_at(self, c[0], c[1] + 50.0);
+        let outside = sel_at(self, c[0] + 190.0, c[1] - 190.0);
+        check(r, open == 3 && self.poly.is_none() && inside == 255 && outside == 0, &format!("polygon lasso: three clicks and Enter select a triangle ({open} corners, in {inside}, out {outside})"));
+        let _ = self.shot(&dir.join("poly-lasso.png"));
+        let before = self.canvas.sel.as_ref().map(|s| s.mask.iter().map(|&v| v as u64).sum::<u64>());
+        click(self, [c[0] - 300.0, c[1] - 300.0]);
+        click(self, [c[0] - 100.0, c[1] - 300.0]);
+        self.poly_key(&Key::Named(NamedKey::Escape));
+        let after = self.canvas.sel.as_ref().map(|s| s.mask.iter().map(|&v| v as u64).sum::<u64>());
+        check(r, self.poly.is_none() && before == after, "polygon lasso: Esc drops the open polygon");
+        let sq = [[c[0] - 300.0, c[1] - 300.0], [c[0] - 100.0, c[1] - 300.0], [c[0] - 100.0, c[1] - 100.0], [c[0] - 300.0, c[1] - 100.0], [c[0] - 300.0, c[1] - 300.0]];
+        for q in sq {
+            click(self, q);
+        }
+        check(r, self.poly.is_none() && sel_at(self, c[0] - 200.0, c[1] - 200.0) == 255, "polygon lasso: a click on the first corner closes it");
+
+        // ---- Alt while the freehand lasso is down turns it into straight lines.
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        self.tool = Tool::Lasso;
+        self.pointer_down(self.pen([c[0] - 250.0, c[1] - 250.0], 1.0));
+        self.pointer_move(self.pen([c[0] + 250.0, c[1] - 250.0], 1.0));
+        self.mods = ModifiersState::ALT;
+        self.pointer_up(self.pen([c[0] + 250.0, c[1] - 250.0], 1.0));
+        let went_poly = self.poly.is_some();
+        click(self, [c[0], c[1] + 250.0]);
+        self.mods = ModifiersState::empty();
+        self.poly_mods(false);
+        check(r, went_poly && self.poly.is_none() && sel_at(self, c[0], c[1] - 100.0) == 255, "lasso: Alt switches to straight lines, letting go of Alt closes");
+        let lassos = self.keymap.label_for(&Action::QuickMask).unwrap_or("").to_string();
+        self.tool = Tool::Lasso;
+        self.run_command(crate::keys::Target::Tool(Tool::Lasso));
+        let cycled = self.tool == Tool::PolyLasso;
+        self.run_command(crate::keys::Target::Tool(Tool::Lasso));
+        check(r, cycled && self.tool == Tool::Lasso, "the lasso key again switches between freehand and polygon");
+
+        // ---- Quick mask: paint the selection as a red film.
+        self.actions.push(Action::Deselect);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let keep = self.brush.clone();
+        self.brush.smudge = false;
+        self.brush.size = 40.0;
+        self.brush.opacity = 1.0;
+        self.brush.flow = 1.0;
+        self.brush.hardness = 1.0;
+        self.set_color([0.0, 0.0, 0.0]);
+        self.actions.push(Action::QuickMask);
+        self.test_frame();
+        let full = self.canvas.qm_on && sel_at(self, 5.0, 5.0) == 255;
+        self.tool = Tool::Brush;
+        let y = c[1] + 300.0;
+        self.test_stroke(y, c[0] - 300.0, c[0] + 300.0, 0.0);
+        self.test_frame();
+        let painted = sel_at(self, c[0], y);
+        let layer_clean = self.layer_px(c[0] as i32, y as i32)[3] == 0;
+        let _ = self.shot(&dir.join("quick-mask.png"));
+        check(r, full && painted < 40 && layer_clean && lassos == "Q", &format!("quick mask: Q, black paints the film onto the selection, not the layer (value {painted})"));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = sel_at(self, c[0], y);
+        self.actions.push(Action::Redo);
+        self.test_frame();
+        check(r, undone == 255 && sel_at(self, c[0], y) == painted, "quick mask: the stroke undoes and redoes");
+        self.tool = Tool::Fill;
+        click(self, c);
+        check(r, self.canvas.qm_on && self.layer_px(c[0] as i32, c[1] as i32)[3] == 0, "quick mask: the fill tool is refused");
+        self.tool = Tool::Brush;
+        self.actions.push(Action::QuickMask);
+        self.test_frame();
+        let s = self.canvas.sel.as_ref();
+        let ok = !self.canvas.qm_on && s.is_some_and(|s| !s.outlines.is_empty()) && sel_at(self, c[0], y) == painted && sel_at(self, 5.0, 5.0) == 255;
+        check(r, ok, "quick mask: Q again gives a selection with marching ants");
+        self.actions.push(Action::QuickMask);
+        self.actions.push(Action::QuickMask);
+        self.actions.push(Action::SelectAll);
+        self.actions.push(Action::QuickMask);
+        self.actions.push(Action::QuickMask);
+        self.test_frame();
+        check(r, self.canvas.sel.is_none(), "quick mask: all selected comes back as no selection");
+
+        // ---- Radial symmetry: four axes put a dab at each quarter turn.
+        self.sym_radial = true;
+        self.sym_axes = 4;
+        self.sym_center = None;
+        let d = 220.0;
+        self.pointer_down(self.pen([c[0] + d, c[1]], 1.0));
+        self.pointer_up(self.pen([c[0] + d, c[1]], 1.0));
+        self.test_frame();
+        let hits = [[c[0] + d, c[1]], [c[0], c[1] + d], [c[0] - d, c[1]], [c[0], c[1] - d]].iter().filter(|q| self.layer_px(q[0] as i32, q[1] as i32)[3] > 200).count();
+        let gap = self.layer_px((c[0] + d * 0.7) as i32, (c[1] + d * 0.7) as i32)[3];
+        let _ = self.shot(&dir.join("radial.png"));
+        check(r, hits == 4 && gap == 0, &format!("radial symmetry: 4 axes, one dab gives 4 ({hits} found)"));
+        self.actions.push(Action::SymCenter);
+        self.test_frame();
+        let target = [c[0] - 100.0, c[1] + 60.0];
+        click(self, target);
+        let moved = self.sym_center.is_some_and(|m| (m[0] - target[0]).abs() < 1.0 && (m[1] - target[1]).abs() < 1.0) && !self.sym_pick;
+        self.sym_axes = 16;
+        self.sym_x = true;
+        self.pointer_down(self.pen([target[0] + 80.0, target[1]], 1.0));
+        self.pointer_up(self.pen([target[0] + 80.0, target[1]], 1.0));
+        self.test_frame();
+        let n = self.canvas.undo.len();
+        check(r, moved && n > 0, "radial symmetry: the centre moves with a click, 16 axes with mirror paint");
+        self.sym_radial = false;
+        self.sym_x = false;
+        self.sym_axes = 6;
+        self.sym_center = None;
+        self.brush = keep;
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+    }
 }
+
