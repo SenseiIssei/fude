@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::app::{Action, App, Dialog, Tool};
+use crate::brush::Brush;
 
 impl App {
     pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
@@ -12,6 +13,155 @@ impl App {
         self.pulled_string(dir, r, check);
         self.lasso_fill_tool(dir, r, check);
         self.shortcuts(r, check);
+    }
+
+    /// A straight line at one pressure.
+    fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
+        self.pointer_down(self.pen(a, pressure));
+        for k in 1..=40 {
+            let t = k as f32 / 40.0;
+            self.pointer_move(self.pen([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], pressure));
+            if k % 10 == 0 {
+                self.test_frame();
+            }
+        }
+        self.pointer_up(self.pen(b, pressure));
+        self.test_frame();
+    }
+
+    /// Opacity from pressure: a light stroke stays light however many dabs overlap, and
+    /// crossing a darker part of the stroke does not lighten it.
+    fn brush_dynamics(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let old = (self.brush.clone(), self.tool, self.color);
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.tool = Tool::Brush;
+        self.color = [0.0, 0.0, 0.0];
+        self.brush = Brush { size: 20.0, hardness: 1.0, flow: 1.0, opacity: 1.0, size_pressure: 0.0, flow_pressure: 0.0, opacity_pressure: 1.0, smoothing: 0.0, spacing: 0.05, ..Brush::base("Test") };
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 60.0], [360.0, 60.0], 0.3);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let light = self.comp_px(200, 60);
+        // One stroke: firm across, then light down through it.
+        self.pointer_down(self.pen([40.0, 200.0], 1.0));
+        for k in 1..=40 {
+            self.pointer_move(self.pen([40.0 + 4.0 * k as f32, 200.0], 1.0));
+        }
+        for k in 1..=40 {
+            self.pointer_move(self.pen([200.0, 200.0 + 2.0 * k as f32], 0.3));
+        }
+        for k in 1..=60 {
+            self.pointer_move(self.pen([200.0, 280.0 - 2.0 * k as f32], 0.3));
+        }
+        self.pointer_up(self.pen([200.0, 160.0], 0.3));
+        self.test_frame();
+        let (crossed, light2) = (self.comp_px(200, 200), self.comp_px(200, 170));
+        let pipes = self.gpu.dynamics.get().is_some();
+        // Flow from pressure for comparison: the same light line builds up much darker.
+        self.brush.opacity_pressure = 0.0;
+        self.brush.flow_pressure = 1.0;
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 120.0], [360.0, 120.0], 0.3);
+        let ms_plain = t0.elapsed().as_secs_f32() * 1000.0;
+        let flow = self.comp_px(200, 120);
+        check(
+            r,
+            (135..=165).contains(&light[0]) && crossed[0] < 20 && (135..=165).contains(&light2[0]) && flow[0] < 60 && pipes && self.canvas.stroke.is_none(),
+            &format!("opacity from pressure: a light line (pressure 0.3, 0.41 after the curve) stays at {} (flow from pressure builds up to {}), crossing the firm part keeps it at {}; {ms:.1} ms for the line, {ms_plain:.1} ms without", light[0], flow[0], crossed[0]),
+        );
+        // Cost once the pipelines exist, on a small and a big picture.
+        self.brush.opacity_pressure = 1.0;
+        self.brush.flow_pressure = 0.0;
+        let t0 = Instant::now();
+        self.pressure_line([40.0, 250.0], [360.0, 250.0], 0.3);
+        let again = t0.elapsed().as_secs_f32() * 1000.0;
+        self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        let t0 = Instant::now();
+        self.pressure_line([400.0, 1000.0], [2600.0, 1000.0], 0.3);
+        let big = t0.elapsed().as_secs_f32() * 1000.0;
+        self.brush.opacity_pressure = 0.0;
+        let t0 = Instant::now();
+        self.pressure_line([400.0, 1200.0], [2600.0, 1200.0], 0.3);
+        let big_plain = t0.elapsed().as_secs_f32() * 1000.0;
+        check(r, self.comp_px(1500, 1000)[0] < 200, &format!("opacity from pressure, cost per line with 4 frames: {again:.1} ms at 400 x 300; {big:.1} ms at 3000 x 2000 ({big_plain:.1} ms without)"));
+
+        // Colour dynamics: dabs between the foreground and background colour, at the
+        // brush opacity, one undo step, nothing left over after the stroke.
+        let old_bg = self.bg;
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        (self.color, self.bg) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        self.brush = Brush { size: 24.0, hardness: 1.0, flow: 1.0, opacity: 1.0, size_pressure: 0.0, spacing: 0.6, smoothing: 0.0, bg_jitter: 1.0, ..Brush::base("Test") };
+        let steps = self.canvas.undo.len();
+        let t0 = Instant::now();
+        self.pressure_line([30.0, 80.0], [370.0, 80.0], 1.0);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let px: Vec<[u8; 4]> = (0..12).map(|k| self.layer_px(40 + k * 28, 80)).collect();
+        let reds: Vec<u8> = px.iter().map(|p| p[0]).collect();
+        let spread = reds.iter().max().unwrap() - reds.iter().min().unwrap();
+        let pure = px.iter().all(|p| p[1] < 20 && p[3] > 240 && (p[0] as u32 + p[2] as u32) > 200);
+        let one_step = self.canvas.undo.len() == steps + 1 && self.canvas.stroke.is_none();
+        // Hue jitter at half opacity: other hues, and the layer only half covered.
+        self.brush = Brush { opacity: 0.5, hue_jitter: 1.0, bg_jitter: 0.0, ..self.brush.clone() };
+        self.pressure_line([30.0, 200.0], [370.0, 200.0], 1.0);
+        let hues: Vec<[u8; 4]> = (0..12).map(|k| self.layer_px(40 + k * 28, 200)).collect();
+        let half = hues.iter().all(|p| (110..=145).contains(&p[3]));
+        self.brush = Brush { opacity: 1.0, spacing: 0.1, hue_jitter: 0.3, val_jitter: 0.4, bg_jitter: 0.5, ..self.brush.clone() };
+        let t0 = Instant::now();
+        self.pressure_line([30.0, 140.0], [370.0, 140.0], 1.0);
+        let again = t0.elapsed().as_secs_f32() * 1000.0;
+        self.brush.size = 60.0;
+        self.test_stroke(260.0, 40.0, 360.0, 25.0);
+        self.test_frame();
+        let _ = self.shot(&dir.join("colour-dynamics.png"));
+        let other = hues.iter().filter(|p| p[1] > 40 || p[2] > 40).count();
+        check(
+            r,
+            spread > 80 && pure && one_step && half && other >= 4,
+            &format!("colour dynamics: dabs between red and blue (red {reds:?}), with hue jitter {other} of 12 dabs another hue at half opacity (alpha {}), one undo step; {ms:.1} ms for the first line (pipeline made), {again:.1} ms for the next", hues[0][3]),
+        );
+        self.bg = old_bg;
+
+        // Wet mixing: a smudge brush with paint load lays down its own colour mixed with
+        // the paint it drags along; without load it only smears.
+        let wet = |load: f32| Brush { size: 40.0, hardness: 0.6, opacity: 1.0, flow_pressure: 0.0, size_pressure: 0.0, spacing: 0.04, smoothing: 0.0, smudge: true, paint_load: load, ..Brush::base("Test") };
+        let mut mixed = Vec::new();
+        let mut ms = 0.0;
+        for load in [0.0, 0.5] {
+            self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+            self.test_frame();
+            self.actions.push(Action::NewLayer);
+            self.test_frame();
+            self.fill_rect([0.0, 0.0], [200.0, 300.0], [1.0, 0.0, 0.0]);
+            self.fill_rect([200.0, 0.0], [400.0, 300.0], [0.0, 0.0, 1.0]);
+            (self.color, self.brush) = ([0.0, 1.0, 0.0], wet(load));
+            let steps = self.canvas.undo.len();
+            let t0 = Instant::now();
+            self.pressure_line([120.0, 150.0], [300.0, 150.0], 1.0);
+            ms = t0.elapsed().as_secs_f32() * 1000.0;
+            mixed.push((self.layer_px(250, 150), self.canvas.undo.len() == steps + 1 && self.canvas.stroke.is_none()));
+        }
+        // A smudge that starts over the right and bottom edge leaves no holes there.
+        self.brush.paint_load = 0.0;
+        self.pressure_line([396.0, 296.0], [300.0, 200.0], 1.0);
+        let edge_ok = (0..12).all(|k| self.layer_px(399 - k, 299 - k)[3] == 255 && self.layer_px(399, 290 - k * 4)[3] == 255);
+        self.color = [1.0, 0.85, 0.1];
+        (self.brush.size, self.brush.paint_load) = (60.0, 0.5);
+        self.test_stroke(70.0, 30.0, 380.0, 30.0);
+        self.color = [0.0, 1.0, 0.0];
+        self.test_stroke(240.0, 380.0, 30.0, 25.0);
+        self.test_frame();
+        let _ = self.shot(&dir.join("wet-mixing.png"));
+        let (smear, wet_px) = (mixed[0].0, mixed[1].0);
+        check(
+            r,
+            smear[0] > 60 && smear[1] < 10 && wet_px[1] > 50 && (wet_px[0] > 20 || wet_px[2] > 20) && mixed.iter().all(|m| m.1) && edge_ok,
+            &format!("wet mixing: without paint load red is only dragged into the blue ({smear:?}), with paint load 0.5 the green brush mixes with it ({wet_px:?}); one undo step each; no holes where a smudge starts over the edge ({edge_ok}); {ms:.1} ms for the line"),
+        );
+        (self.brush, self.tool, self.color) = old;
     }
 
     /// Photoshop brush files: both layouts come in as presets with their names, spacing
@@ -616,6 +766,7 @@ impl App {
         self.adjustment_layers(dir, r, check);
         self.liquify_check(dir, r, check);
         self.abr_import(dir, r, check);
+        self.brush_dynamics(dir, r, check);
     }
 }
 

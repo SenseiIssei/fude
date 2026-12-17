@@ -10,6 +10,19 @@
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
 - Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
   file, old and new versions, become brush presets with their names and spacing.
+- Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
+  touch paints lighter and does not build up when you go over the same spot, and it never
+  lightens what a firmer touch painted in the same stroke.
+- Colour dynamics (Brush settings, "Colour: ..."): every dab gets its own colour, with hue,
+  saturation and brightness jitter and a mix towards the background colour.
+- Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
+  it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
+  (saved presets keep theirs; Factory presets brings it in).
+
+### Fixed
+
+- A smudge that started over the right or bottom edge of the picture could leave thin
+  see-through stripes there.
 
 ## 0.2.0 (17 December 2026)
 

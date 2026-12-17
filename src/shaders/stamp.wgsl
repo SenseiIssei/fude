@@ -19,6 +19,15 @@ struct Globals {
 @group(0) @binding(2) var paper_tex: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
 
+// Only in the pipelines of dynamics.rs.
+struct Dyn {
+    fg: vec4<f32>,
+    bg: vec4<f32>,
+    // Hue (fraction of the wheel), saturation, brightness, towards the background.
+    jitter: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> dy: Dyn;
+
 struct Stamp {
     @location(0) pos: vec2<f32>,
     @location(1) radius: f32,
@@ -26,7 +35,9 @@ struct Stamp {
     @location(3) roundness: f32,
     @location(4) hardness: f32,
     @location(5) flow: f32,
-    @location(6) pad: f32,
+    // Highest coverage this dab may leave (opacity from pressure); 1 without.
+    @location(6) opacity: f32,
+    @location(7) seed: f32,
 };
 
 struct VOut {
@@ -35,6 +46,8 @@ struct VOut {
     @location(1) aa: f32,
     @location(2) hardness: f32,
     @location(3) flow: f32,
+    @location(4) opacity: f32,
+    @location(5) seed: f32,
 };
 
 @vertex
@@ -59,6 +72,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, s: Stamp) -> VOut {
     o.hardness = s.hardness;
     // Tips smaller than a pixel fade instead of flickering in and out.
     o.flow = s.flow * clamp(s.radius * 1.4, 0.0, 1.0);
+    o.opacity = s.opacity;
+    o.seed = s.seed;
     return o;
 }
 
@@ -86,8 +101,8 @@ fn grain(p: vec2<f32>) -> f32 {
     return smoothstep(0.25, 0.75, n);
 }
 
-@fragment
-fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+// Tip coverage at this pixel, before the flow.
+fn tip_cover(v: VOut) -> f32 {
     let d = length(v.uv);
     let edge = min(v.hardness, 1.0 - v.aa);
     var a = 1.0 - smoothstep(edge, 1.0, d);
@@ -113,6 +128,102 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         }
         a = a * mix(1.0, gv, g.grain);
     }
-    let o = clamp(a * v.flow, 0.0, 1.0);
+    return a;
+}
+
+@fragment
+fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    let o = clamp(tip_cover(v) * v.flow, 0.0, 1.0);
     return vec4(o, 0.0, 0.0, o);
+}
+
+struct Two {
+    @location(0) cover: vec4<f32>,
+    @location(1) ceiling: vec4<f32>,
+};
+
+// Opacity from pressure: the coverage builds up as always, and a second target keeps the
+// highest ceiling any dab set at each pixel (tip shape times the dab's opacity, blended
+// with max). The stroke is then capped by it, so a light dab never lightens what a
+// firmer one painted before.
+@fragment
+fn fs_ceil(v: VOut) -> Two {
+    let a = tip_cover(v);
+    let o = clamp(a * v.flow, 0.0, 1.0);
+    let c = clamp(a * v.opacity, 0.0, 1.0);
+    return Two(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c));
+}
+
+// Four independent numbers in 0..1 from the dab's seed.
+fn rand4(seed: f32) -> vec4<f32> {
+    var x = u32(seed * 16777216.0) * 747796405u + 2891336453u;
+    var r = vec4<f32>();
+    for (var i = 0; i < 4; i++) {
+        x = x * 747796405u + 2891336453u;
+        var w = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+        w = (w >> 22u) ^ w;
+        r[i] = f32(w >> 8u) / 16777216.0;
+    }
+    return r;
+}
+
+fn rgb2hsv(c: vec3<f32>) -> vec3<f32> {
+    let mx = max(c.r, max(c.g, c.b));
+    let mn = min(c.r, min(c.g, c.b));
+    let d = mx - mn;
+    var h = 0.0;
+    if (d > 0.0) {
+        if (mx == c.r) {
+            h = (c.g - c.b) / d;
+        } else if (mx == c.g) {
+            h = (c.b - c.r) / d + 2.0;
+        } else {
+            h = (c.r - c.g) / d + 4.0;
+        }
+        h = fract(h / 6.0 + 1.0);
+    }
+    return vec3(h, select(0.0, d / mx, mx > 0.0), mx);
+}
+
+fn hsv2rgb(c: vec3<f32>) -> vec3<f32> {
+    let k = vec3(1.0, 2.0 / 3.0, 1.0 / 3.0);
+    let p = abs(fract(vec3(c.x) + k) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, vec3(0.0), vec3(1.0)), c.y);
+}
+
+// The dab's own colour: towards the background colour, then hue, saturation and
+// brightness moved by up to the jitter either way.
+fn dab_color(seed: f32) -> vec3<f32> {
+    let r = rand4(seed);
+    let base = mix(dy.fg.rgb, dy.bg.rgb, r.x * dy.jitter.w);
+    var hsv = rgb2hsv(base);
+    hsv.x = fract(hsv.x + (r.y - 0.5) * dy.jitter.x + 1.0);
+    hsv.y = clamp(hsv.y + (r.z - 0.5) * dy.jitter.y, 0.0, 1.0);
+    hsv.z = clamp(hsv.z + (r.w - 0.5) * dy.jitter.z, 0.0, 1.0);
+    return hsv2rgb(hsv);
+}
+
+struct TwoC {
+    @location(0) cover: vec4<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@fragment
+fn fs_color(v: VOut) -> TwoC {
+    let o = clamp(tip_cover(v) * v.flow, 0.0, 1.0);
+    return TwoC(vec4(o, 0.0, 0.0, o), vec4(dab_color(v.seed) * o, o));
+}
+
+struct Three {
+    @location(0) cover: vec4<f32>,
+    @location(1) ceiling: vec4<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+@fragment
+fn fs_both(v: VOut) -> Three {
+    let a = tip_cover(v);
+    let o = clamp(a * v.flow, 0.0, 1.0);
+    let c = clamp(a * v.opacity, 0.0, 1.0);
+    return Three(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c), vec4(dab_color(v.seed) * o, o));
 }
