@@ -224,4 +224,90 @@ impl App {
         self.test_frame();
         check(r, self.canvas.layers.len() == n_layers - 1, "gap fill test layer removed");
     }
+
+    /// File checks, run at the end: a ZIP compressed PSD opens.
+    pub(super) fn parity_files(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        // ---- ZIP compressed layers, with and without prediction.
+        let (w, h) = (300u32, 200u32);
+        let plane = |f: &dyn Fn(u32, u32) -> u8| -> Vec<u8> { (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| f(x, y)).collect() };
+        let alpha = plane(&|x, _| if x < 250 { 255 } else { 0 });
+        let red = plane(&|x, _| (x * 255 / w) as u8);
+        let green = plane(&|_, y| (y * 255 / h) as u8);
+        let blue = plane(&|_, _| 90);
+        let psd = zip_psd(w, h, &[(-1, &alpha, true), (0, &red, false), (1, &green, true), (2, &blue, false)]);
+        let path = dir.join("zip.psd");
+        let _ = std::fs::write(&path, psd);
+        let t0 = Instant::now();
+        self.open_path(path);
+        self.test_frame();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let px = self.layer_px(150, 100);
+        let clear = self.layer_px(280, 100)[3];
+        let want = [(150 * 255 / w) as u8, (100 * 255 / h) as u8, 90];
+        let ok = (self.canvas.w, self.canvas.h) == (w, h) && self.canvas.layers.iter().any(|l| l.name == "zip") && px[3] == 255 && px[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1) && clear == 0;
+        check(r, ok, &format!("a PSD with ZIP compressed layers opens ({px:?}, want {want:?}, {ms:.0} ms)"));
+
+    }
+}
+
+/// A one layer PSD (8 bit RGB) whose channels are ZIP compressed; `true` means with
+/// prediction (row differences), as Photoshop writes when asked for ZIP.
+fn zip_psd(w: u32, h: u32, chans: &[(i16, &[u8], bool)]) -> Vec<u8> {
+    let be16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_be_bytes());
+    let be32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_be_bytes());
+    let blobs: Vec<Vec<u8>> = chans
+        .iter()
+        .map(|&(_, plane, predict)| {
+            let mut plain = plane.to_vec();
+            if predict {
+                for row in plain.chunks_exact_mut(w as usize) {
+                    for i in (1..row.len()).rev() {
+                        row[i] = row[i].wrapping_sub(row[i - 1]);
+                    }
+                }
+            }
+            let mut c = vec![0, if predict { 3 } else { 2 }];
+            c.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+            c
+        })
+        .collect();
+    let mut li = Vec::new();
+    be16(&mut li, 1);
+    for v in [0, 0, h, w] {
+        be32(&mut li, v);
+    }
+    be16(&mut li, chans.len() as u16);
+    for ((id, _, _), b) in chans.iter().zip(&blobs) {
+        li.extend_from_slice(&id.to_be_bytes());
+        be32(&mut li, b.len() as u32);
+    }
+    li.extend_from_slice(b"8BIMnorm");
+    li.extend_from_slice(&[255, 0, 0, 0]);
+    be32(&mut li, 12);
+    be32(&mut li, 0);
+    be32(&mut li, 0);
+    li.extend_from_slice(&[3, b'z', b'i', b'p']);
+    for b in &blobs {
+        li.extend_from_slice(b);
+    }
+    if li.len() % 2 != 0 {
+        li.push(0);
+    }
+    let mut f = b"8BPS".to_vec();
+    be16(&mut f, 1);
+    f.extend_from_slice(&[0; 6]);
+    be16(&mut f, 3);
+    be32(&mut f, h);
+    be32(&mut f, w);
+    be16(&mut f, 8);
+    be16(&mut f, 3);
+    be32(&mut f, 0);
+    be32(&mut f, 0);
+    be32(&mut f, li.len() as u32 + 8);
+    be32(&mut f, li.len() as u32);
+    f.extend(li);
+    be32(&mut f, 0);
+    be16(&mut f, 0);
+    f.extend(std::iter::repeat_n(255u8, (w * h * 3) as usize));
+    f
 }

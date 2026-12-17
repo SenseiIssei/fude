@@ -754,8 +754,56 @@ fn decode_plane(
             }
             Ok(())
         }
-        2 | 3 => Err("ZIP compressed PSD layers are not supported yet, save with RLE or no compression".into()),
+        2 | 3 => inflate_plane(comp == 3, data, pl, dst, offs, scratch),
         c => Err(format!("unknown PSD compression {c}")),
+    }
+}
+
+/// ZIP (zlib) channel data, inflated one row at a time into `scratch`. With prediction
+/// (`delta`) every sample is stored as the difference to the one before it in the row.
+fn inflate_plane(delta: bool, data: &[u8], pl: &Place, dst: &mut [u8], offs: &[usize], scratch: &mut Vec<u8>) -> Result<(), String> {
+    use miniz_oxide::inflate::stream::{inflate, InflateState};
+    use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+    let rb = pl.lw * pl.bpc;
+    scratch.clear();
+    scratch.resize(rb, 0);
+    let mut st = InflateState::new_boxed(DataFormat::Zlib);
+    let mut input = data;
+    for y in 0..pl.lh {
+        let mut filled = 0;
+        while filled < rb {
+            let res = inflate(&mut st, input, &mut scratch[filled..rb], MZFlush::None);
+            input = &input[res.bytes_consumed..];
+            filled += res.bytes_written;
+            let progress = res.bytes_written > 0 || res.bytes_consumed > 0;
+            match res.status {
+                Ok(MZStatus::Ok) | Err(MZError::Buf) if progress => {}
+                Ok(MZStatus::StreamEnd) if filled == rb => {}
+                Ok(MZStatus::Ok | MZStatus::StreamEnd) | Err(MZError::Buf) => return Err(PSD_TRUNC.into()),
+                _ => return Err("PSD layer has broken ZIP data".into()),
+            }
+        }
+        if delta {
+            undo_prediction(scratch, pl.bpc);
+        }
+        pl.store_row(y, scratch, dst, offs);
+    }
+    Ok(())
+}
+
+/// Undoes Photoshop's ZIP prediction on one row: each sample adds the one before it,
+/// bytes for 8 bit, big-endian words for 16 bit.
+fn undo_prediction(row: &mut [u8], bpc: usize) {
+    if bpc == 2 {
+        let mut prev = 0u16;
+        for s in row.chunks_exact_mut(2) {
+            prev = prev.wrapping_add(u16::from_be_bytes([s[0], s[1]]));
+            s.copy_from_slice(&prev.to_be_bytes());
+        }
+    } else {
+        for i in 1..row.len() {
+            row[i] = row[i].wrapping_add(row[i - 1]);
+        }
     }
 }
 
@@ -913,6 +961,10 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
 fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize, w: usize, h: usize) -> Result<LayerData, String> {
     let mut r = Rd::new(data);
     let comp = r.u16()?;
+    if matches!(comp, 2 | 3) {
+        // Photoshop writes the merged image raw or RLE; ZIP here is only in rare files.
+        return Err("PSD with a ZIP compressed merged image and no layers is not supported".into());
+    }
     let colour = if gray { 1 } else { 3 };
     let used = nch.min(colour + alpha as usize);
     if used < colour {
@@ -1304,6 +1356,106 @@ mod tests {
         want[12..24].copy_from_slice(&[200, 100, 4, 128, 50, 100, 5, 0, 9, 100, 6, 255]);
         premultiply(&mut want);
         assert_eq!(l.rgba, want);
+    }
+
+    /// A PSD with one layer covering the canvas, channels as given (alpha, red, green, blue).
+    fn one_layer_psd(w: u32, h: u32, depth: u16, chans: &[(i16, Vec<u8>)]) -> Vec<u8> {
+        let mut li = Vec::new();
+        be16(&mut li, 1);
+        for v in [0i32, 0, h as i32, w as i32] {
+            li.extend_from_slice(&v.to_be_bytes());
+        }
+        be16(&mut li, chans.len() as u16);
+        for (id, d) in chans {
+            li.extend_from_slice(&id.to_be_bytes());
+            be32(&mut li, d.len() as u32);
+        }
+        li.extend_from_slice(b"8BIMnorm");
+        li.extend_from_slice(&[255, 0, 0, 0]);
+        let mut extra = Vec::new();
+        be32(&mut extra, 0);
+        be32(&mut extra, 0);
+        extra.extend_from_slice(&[3, b'z', b'i', b'p']);
+        be32(&mut li, extra.len() as u32);
+        li.extend(extra);
+        for (_, d) in chans {
+            li.extend_from_slice(d);
+        }
+        if li.len() % 2 != 0 {
+            li.push(0);
+        }
+        let mut f = Vec::new();
+        header(&mut f, 3, w, h, depth, 3);
+        be32(&mut f, li.len() as u32 + 8);
+        be32(&mut f, li.len() as u32);
+        f.extend(li);
+        be32(&mut f, 0);
+        be16(&mut f, 0);
+        f.extend(std::iter::repeat_n(0, (w * h * 3 * depth as u32 / 8) as usize));
+        f
+    }
+
+    /// ZIP channel data: compression word, then zlib. `predict` stores row differences.
+    fn zip_channel(rows: &[&[u8]], predict: bool, bpc: usize) -> Vec<u8> {
+        let mut plain = Vec::new();
+        for row in rows {
+            let mut r = row.to_vec();
+            if predict {
+                if bpc == 2 {
+                    for i in (1..r.len() / 2).rev() {
+                        let v = u16::from_be_bytes([r[2 * i], r[2 * i + 1]]).wrapping_sub(u16::from_be_bytes([r[2 * i - 2], r[2 * i - 1]]));
+                        r[2 * i..2 * i + 2].copy_from_slice(&v.to_be_bytes());
+                    }
+                } else {
+                    for i in (1..r.len()).rev() {
+                        r[i] = r[i].wrapping_sub(r[i - 1]);
+                    }
+                }
+            }
+            plain.extend(r);
+        }
+        let mut c = vec![0, if predict { 3 } else { 2 }];
+        c.extend(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+        c
+    }
+
+    #[test]
+    fn psd_zip_layers_with_and_without_prediction() {
+        let a: [&[u8]; 2] = [&[255, 255, 128], &[0, 255, 255]];
+        let rr: [&[u8]; 2] = [&[10, 200, 30], &[250, 5, 128]];
+        let gg: [&[u8]; 2] = [&[1, 2, 3], &[255, 0, 255]];
+        let bb: [&[u8]; 2] = [&[9, 9, 9], &[100, 50, 25]];
+        let chans = vec![(-1, zip_channel(&a, true, 1)), (0, zip_channel(&rr, false, 1)), (1, zip_channel(&gg, true, 1)), (2, zip_channel(&bb, false, 1))];
+        let doc = parse_psd(&one_layer_psd(3, 2, 8, &chans)).unwrap();
+        let mut want = Vec::new();
+        for y in 0..2 {
+            for x in 0..3 {
+                want.extend_from_slice(&[rr[y][x], gg[y][x], bb[y][x], a[y][x]]);
+            }
+        }
+        premultiply(&mut want);
+        assert_eq!(doc.layers[0].name, "zip");
+        assert_eq!(doc.layers[0].rgba, want);
+
+        // 16 bit with prediction on words.
+        let w16 = |v: &[u16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let full = w16(&[0xffff, 0xffff]);
+        let red = w16(&[0x0000, 0x8080]);
+        let rest = w16(&[0xffff, 0x0101]);
+        let chans = vec![
+            (-1, zip_channel(&[&full], true, 2)),
+            (0, zip_channel(&[&red], true, 2)),
+            (1, zip_channel(&[&rest], true, 2)),
+            (2, zip_channel(&[&rest], false, 2)),
+        ];
+        let doc = parse_psd(&one_layer_psd(2, 1, 16, &chans)).unwrap();
+        assert_eq!(doc.layers[0].rgba, [0, 255, 255, 255, 128, 1, 1, 255]);
+
+        // Cut short: an error, not a panic.
+        let mut cut = chans.clone();
+        // Compression word, zlib header and one byte of data: the row cannot fill.
+        cut[1].1.truncate(5);
+        assert!(parse_psd(&one_layer_psd(2, 1, 16, &cut)).is_err());
     }
 
     #[test]

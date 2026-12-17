@@ -1024,6 +1024,8 @@ impl App {
             &format!("PSD opens with its layers and groups ({} layers, {psd_ms:.0} ms), saving will not overwrite it", self.canvas.layers.len()),
         );
 
+        self.parity_files(dir, &mut r, &mut check);
+
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
         r
