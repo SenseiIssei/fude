@@ -1359,7 +1359,9 @@ impl App {
         check(r, (ppp - 1.5).abs() < 0.01, &format!("interface size 150 % gives {:.0} %", ppp * 100.0));
 
         // ---- Common screens: everything has to fit, the picture keeps a usable area.
-        for (sw, sh, k) in [(1920u32, 1080u32, 1.0f32), (1920, 1080, 1.25), (2560, 1440, 1.25), (2560, 1440, 1.5), (2560, 1440, 2.0)] {
+        let tool_before = self.tool;
+        self.tool = crate::app::Tool::Brush;
+        for (sw, sh, k) in [(1600u32, 1000u32, 1.5f32), (1280, 800, 1.5), (1920u32, 1080u32, 1.0f32), (1920, 1080, 1.25), (2560, 1440, 1.25), (2560, 1440, 1.5), (2560, 1440, 2.0)] {
             set_frame_size(sw, sh);
             self.ui_scale = k;
             settle(self);
@@ -1369,8 +1371,11 @@ impl App {
             let canvas = self.canvas_rect.get();
             let ok = (screen.width() - sw as f32 / k).abs() < 1.0 && canvas.width() > 400.0 && canvas.height() > 300.0;
             check(r, ok, &format!("{sw} x {sh} at {pct} %: {:.0} x {:.0} points for the picture", canvas.width(), canvas.height()));
+            let o = &self.ui.opts;
+            check(r, o.over <= 0.5, &format!("{sw} x {sh} at {pct} %: brush options fit (sliders {:.0} pt, wrapped {})", o.slider, o.wrap));
         }
         set_frame_size(W, H);
+        self.tool = tool_before;
         self.ui_scale = old;
         settle(self);
 

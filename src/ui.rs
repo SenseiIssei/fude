@@ -287,6 +287,7 @@ pub struct UiState {
     pub mem: Option<(std::time::Instant, u64)>,
     /// Interface size while its slider is being dragged (applied when let go).
     pub scale_edit: Option<f32>,
+    pub opts: OptionsFit,
     /// Title bar of this frame: whole bar, maximize button, fude's controls (points).
     pub caption: Option<(Rect, Rect, Vec<Rect>)>,
     pub rename: Option<(u64, String)>,
@@ -305,6 +306,20 @@ pub struct UiState {
     pub text_sig: String,
     /// The Japanese font is in the UI fonts (only while the text dialog needs it).
     pub cjk_font: bool,
+}
+
+const OPT_SLIDER: f32 = 96.0;
+const OPT_MIN: f32 = 40.0;
+
+/// How the options row fits: slider length, wrapped or not, for which tool.
+#[derive(Default)]
+pub struct OptionsFit {
+    key: Option<(Tool, bool)>,
+    pub slider: f32,
+    pub wrap: bool,
+    wrap_at: f32,
+    /// Overhang of the last frame in points (positive: cut off).
+    pub over: f32,
 }
 
 /// Height of the title bar, as in Visual Studio.
@@ -474,12 +489,7 @@ impl App {
         }
         if !self.ui_hidden {
             egui::Panel::top("menu").show_separator_line(false).frame(title).show(ui, |ui| self.top_bar(ui));
-            egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(24.0);
-                    self.tool_options(ui)
-                });
-            });
+            egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| self.options_bar(ui));
             egui::Panel::bottom("status").frame(bar(t.chrome, 8, 1)).show(ui, |ui| self.status_bar(ui));
             egui::Panel::left("tools").resizable(false).exact_size(44.0).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui));
             if !self.ui.dock.hidden {
@@ -646,10 +656,18 @@ impl App {
                 })
                 .inner;
             controls.push(Rect::from_min_max(full.min - vec2(8.0, 0.0), pos2(menus_end, full.max.y)));
-            // Command search in the middle of the bar, like the search in Visual Studio.
-            let w = 340.0f32.min(full.max.x - menus_end - 240.0);
+            // Command search in the middle of the bar, like the search in Visual Studio,
+            // never over the name and buttons at the right.
+            let name_w = if self.home {
+                0.0
+            } else {
+                let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
+                ui.painter().layout_no_wrap(format!("{name}  \u{25CF}"), FontId::proportional(theme::SMALL), t.text_dim).size().x + 12.0
+            };
+            let right_lim = full.max.x - (3.0 * 46.0 + 8.0 + 28.0 + name_w + 16.0);
+            let w = 340.0f32.min(right_lim - menus_end - 32.0);
             if w > 140.0 {
-                let x0 = (full.center().x - w * 0.5).max(menus_end + 16.0);
+                let x0 = (full.center().x - w * 0.5).max(menus_end + 16.0).min(right_lim - w);
                 let r = Rect::from_min_size(pos2(x0, full.center().y - 11.0), vec2(w, 22.0));
                 let resp = ui.interact(r, ui.scope_id().with("command-search"), Sense::click());
                 controls.push(r);
@@ -899,8 +917,58 @@ impl App {
         self.item(ui, "About Fude", "", Action::About);
     }
 
+    /// The tool's options in one row. When the row does not fit (a narrow window or a
+    /// large interface size) the sliders get shorter, down to 40 pt; only if that is still
+    /// not enough does the row wrap. It settles within a few frames and then stays put.
+    fn options_bar(&mut self, ui: &mut Ui) {
+        let right = ui.max_rect().max.x;
+        let key = (self.tool, self.canvas.xform.is_some());
+        let o = &mut self.ui.opts;
+        if o.key != Some(key) {
+            *o = OptionsFit { key: Some(key), slider: OPT_SLIDER, ..Default::default() };
+        }
+        let wrap = o.wrap;
+        let end = if wrap {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_min_height(24.0);
+                self.tool_options(ui);
+                ui.min_rect().max.x
+            })
+            .inner
+        } else {
+            ui.horizontal(|ui| {
+                ui.set_min_height(24.0);
+                self.tool_options(ui);
+                ui.min_rect().max.x
+            })
+            .inner
+        };
+        let o = &mut self.ui.opts;
+        let over = end - right;
+        o.over = over;
+        let before = (o.slider, o.wrap);
+        if !wrap {
+            if over > 0.5 {
+                if o.slider > OPT_MIN {
+                    o.slider = (o.slider - (over / 3.0).max(4.0)).max(OPT_MIN);
+                } else {
+                    o.wrap = true;
+                    o.wrap_at = right;
+                }
+            } else if over < -48.0 && o.slider < OPT_SLIDER {
+                // Room again: grow slowly, so it can never overshoot into a wrap.
+                o.slider = (o.slider + ((-over - 48.0) / 8.0).max(2.0)).min(OPT_SLIDER);
+            }
+        } else if right > o.wrap_at + 48.0 {
+            o.wrap = false;
+        }
+        if (o.slider, o.wrap) != before {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn tool_options(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().slider_width = 96.0;
+        ui.spacing_mut().slider_width = self.ui.opts.slider;
         if let Some(x) = self.canvas.xform.as_mut() {
             use crate::canvas::XMode;
             ui.label(egui::RichText::new("Transform").strong());

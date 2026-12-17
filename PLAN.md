@@ -205,3 +205,12 @@ Selbsttest über die echten Fensternachrichten: Ziehen-Bereich, Menü, Maximiere
 Schließen, obere Kante, Leinwand, Rand links/rechts/unten bleibt, maximiert genau der
 Arbeitsbereich. Speicher und Ruhe-CPU unverändert (mit Bild 226,7 bis 227,6 MB,
 leer 164 MB, Ruhe 0 bis 63 ms in 20 s).
+
+### Optionsleiste bei großer Oberfläche
+
+Passt die Werkzeugleiste nicht in eine Zeile (schmales Fenster, 150 % und mehr), werden
+die Regler kürzer, bis 40 pt. Reicht das nicht, bricht die Leiste in eine zweite Zeile
+um. Sie stellt sich in wenigen Frames ein und zeichnet danach nicht weiter. Die
+Befehlssuche in der Titelleiste hält Abstand zu Dateiname und Fensterknöpfen.
+Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Leiste ohne
+Überstand. Speicher und Ruhe-CPU unverändert gegenüber dem Stand davor.
