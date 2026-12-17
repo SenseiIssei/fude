@@ -278,6 +278,18 @@ impl Keymap {
         self.cmds.iter().any(|c| matches!(&c.target, Target::Act(x) if x == a))
     }
 
+    /// Whether a command runs `t`, and its first key if it has one: for tooltips.
+    pub fn label_target(&self, t: &Target) -> Option<Option<&str>> {
+        let same = |c: &Target| match (c, t) {
+            (Target::Act(x), Target::Act(y)) => x == y,
+            (Target::Tool(x), Target::Tool(y)) => x == y,
+            (Target::SwapColors, Target::SwapColors) | (Target::ResetColors, Target::ResetColors) => true,
+            _ => false,
+        };
+        let i = self.cmds.iter().position(|c| same(&c.target))?;
+        Some(self.keys[i].first().map(String::as_str))
+    }
+
     pub fn label_for(&self, a: &Action) -> Option<&str> {
         let i = self.cmds.iter().position(|c| matches!(&c.target, Target::Act(x) if x == a))?;
         self.keys[i].first().map(String::as_str)
