@@ -287,6 +287,8 @@ pub struct UiState {
     pub mem: Option<(std::time::Instant, u64)>,
     /// Interface size while its slider is being dragged (applied when let go).
     pub scale_edit: Option<f32>,
+    /// Title bar of this frame: whole bar, maximize button, fude's controls (points).
+    pub caption: Option<(Rect, Rect, Vec<Rect>)>,
     pub rename: Option<(u64, String)>,
     pub props_before: Option<(u64, crate::canvas::LayerProps)>,
     pub layer_drag: Option<usize>,
@@ -304,6 +306,9 @@ pub struct UiState {
     /// The Japanese font is in the UI fonts (only while the text dialog needs it).
     pub cjk_font: bool,
 }
+
+/// Height of the title bar, as in Visual Studio.
+pub const TITLE_H: f32 = 32.0;
 
 static SCALE_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -454,17 +459,21 @@ impl App {
             ctx.set_zoom_factor(z);
         }
         let bar = |fill: Color32, x: i8, y: i8| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y));
+        // The title bar reaches the top right corner, where the window buttons sit.
+        let title = egui::Frame::new().fill(t.chrome).inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 });
+        self.ui.caption = None;
         if self.home {
             self.canvas_rect.set(Rect::NOTHING);
-            egui::Panel::top("menu").frame(bar(t.chrome, 8, 2)).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::top("menu").frame(title).show(ui, |ui| self.top_bar(ui));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor)).show(ui, |ui| self.home_screen(ui));
             self.command_palette(&ctx);
             self.dialogs(&ctx);
             self.pen_cursor(&ctx);
+            self.publish_caption(&ctx);
             return;
         }
         if !self.ui_hidden {
-            egui::Panel::top("menu").show_separator_line(false).frame(bar(t.chrome, 8, 2)).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::top("menu").show_separator_line(false).frame(title).show(ui, |ui| self.top_bar(ui));
             egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(24.0);
@@ -492,6 +501,103 @@ impl App {
         self.command_palette(&ctx);
         self.dialogs(&ctx);
         self.pen_cursor(&ctx);
+        self.publish_caption(&ctx);
+    }
+
+    /// Tells the window frame which parts of the title bar drag the window. Open menus,
+    /// pop-ups and floating windows over the bar count as fude's own controls.
+    fn publish_caption(&mut self, ctx: &egui::Context) {
+        let Some((bar, max, mut controls)) = self.ui.caption.take() else {
+            crate::frame::set_caption(crate::frame::Caption::default());
+            return;
+        };
+        let screen = ctx.content_rect();
+        ctx.memory(|m| {
+            for l in m.layer_ids() {
+                if l.order == egui::Order::Background || !m.areas().is_visible(&l) {
+                    continue;
+                }
+                if let Some(r) = m.area_rect(l.id) {
+                    // A modal's backdrop covers everything; the bar still drags above it.
+                    let backdrop = r.width() >= screen.width() * 0.95 && r.height() >= screen.height() * 0.95;
+                    if r.intersects(bar) && !backdrop {
+                        controls.push(r);
+                    }
+                }
+            }
+        });
+        let k = ctx.pixels_per_point();
+        let px = |r: Rect| Rect::from_min_max((r.min.to_vec2() * k).to_pos2(), (r.max.to_vec2() * k).to_pos2());
+        crate::frame::set_caption(crate::frame::Caption { bar: px(bar), max: px(max), controls: controls.into_iter().map(px).collect() });
+    }
+
+    /// Minimize, maximize or restore, close: drawn like the caption buttons of Windows 11,
+    /// in the theme's colours, close turns red.
+    fn window_buttons(&mut self, ui: &mut Ui, h: f32) -> (Rect, Vec<Rect>) {
+        let t = th();
+        let (native_hover, native_down) = crate::frame::max_state();
+        let maxed = crate::frame::is_maximized();
+        let mut max = Rect::NOTHING;
+        let mut own = Vec::new();
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for k in 0..3 {
+            let (r, resp) = ui.allocate_exact_size(vec2(46.0, h), Sense::click());
+            let hov = resp.hovered() || (k == 1 && native_hover);
+            let down = resp.is_pointer_button_down_on() || (k == 1 && native_down);
+            let (bg, fg) = match k {
+                0 if down => (Color32::from_rgb(241, 112, 122), Color32::WHITE),
+                0 if hov => (Color32::from_rgb(196, 43, 28), Color32::WHITE),
+                _ if down => (t.pressed, t.text),
+                _ if hov => (t.hover, t.text),
+                _ => (Color32::TRANSPARENT, t.text),
+            };
+            let p = ui.painter();
+            p.rect_filled(r, CornerRadius::ZERO, bg);
+            let c = r.center();
+            let st = Stroke::new(1.0, fg);
+            let g = 5.0;
+            match k {
+                0 => {
+                    p.line_segment([c + vec2(-g, -g), c + vec2(g, g)], st);
+                    p.line_segment([c + vec2(-g, g), c + vec2(g, -g)], st);
+                }
+                1 if maxed => {
+                    let back = Rect::from_min_max(c + vec2(-g + 2.0, -g), c + vec2(g, g - 2.0));
+                    let front = Rect::from_min_max(c + vec2(-g, -g + 2.0), c + vec2(g - 2.0, g));
+                    p.line_segment([back.left_top() + vec2(0.0, 2.0), back.left_top()], st);
+                    p.line_segment([back.left_top(), back.right_top()], st);
+                    p.line_segment([back.right_top(), back.right_bottom()], st);
+                    p.line_segment([back.right_bottom(), back.right_bottom() - vec2(2.0, 0.0)], st);
+                    p.rect_stroke(front, CornerRadius::same(1), st, StrokeKind::Middle);
+                }
+                1 => {
+                    p.rect_stroke(Rect::from_center_size(c, vec2(2.0 * g, 2.0 * g)), CornerRadius::same(1), st, StrokeKind::Middle);
+                }
+                _ => {
+                    p.line_segment([c + vec2(-g, 0.0), c + vec2(g, 0.0)], st);
+                }
+            }
+            let tip = match k {
+                0 => "Close   Alt+F4",
+                1 if maxed => "Restore down   Win+Down",
+                1 => "Maximize   Win+Up",
+                _ => "Minimize   Win+Down",
+            };
+            let clicked = resp.tip(tip).clicked();
+            if k == 1 {
+                max = r;
+            } else {
+                own.push(r);
+            }
+            if clicked {
+                match k {
+                    0 => self.actions.push(Action::Quit),
+                    1 => crate::frame::toggle_maximized(),
+                    _ => crate::frame::minimize(),
+                }
+            }
+        }
+        (max, own)
     }
 
     /// Left-handed mode: Windows draws its cursor at the unrotated spot, so hide it and
@@ -525,8 +631,10 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let t = th();
-        ui.horizontal(|ui| {
-            ui.set_min_height(26.0);
+        let mut controls = Vec::new();
+        let mut max = Rect::NOTHING;
+        let bar = ui.horizontal(|ui| {
+            ui.set_min_height(TITLE_H);
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             draw_logo(ui.painter(), r);
             ui.add_space(2.0);
@@ -537,12 +645,14 @@ impl App {
                     ui.cursor().min.x
                 })
                 .inner;
+            controls.push(Rect::from_min_max(full.min - vec2(8.0, 0.0), pos2(menus_end, full.max.y)));
             // Command search in the middle of the bar, like the search in Visual Studio.
             let w = 340.0f32.min(full.max.x - menus_end - 240.0);
             if w > 140.0 {
                 let x0 = (full.center().x - w * 0.5).max(menus_end + 16.0);
                 let r = Rect::from_min_size(pos2(x0, full.center().y - 11.0), vec2(w, 22.0));
                 let resp = ui.interact(r, ui.scope_id().with("command-search"), Sense::click());
+                controls.push(r);
                 let p = ui.painter();
                 p.rect_filled(r, CornerRadius::same(theme::RADIUS), if resp.hovered() { t.hover } else { t.raised });
                 p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, if resp.hovered() { t.accent } else { t.line }), StrokeKind::Inside);
@@ -554,9 +664,15 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (m, own) = ui.scope(|ui| self.window_buttons(ui, TITLE_H)).inner;
+                max = m;
+                controls.extend(own);
+                ui.add_space(8.0);
                 let light = theme::is_light();
                 let tip = if light { "Dark theme" } else { "Light theme" };
-                if theme::icon_button(ui, if light { Icon::Moon } else { Icon::Sun }, 24.0, false, tip).clicked() {
+                let resp = theme::icon_button(ui, if light { Icon::Moon } else { Icon::Sun }, 24.0, false, tip);
+                controls.push(resp.rect);
+                if resp.clicked() {
                     self.actions.push(Action::Theme(!light));
                 }
                 if !self.home {
@@ -567,6 +683,9 @@ impl App {
                 }
             });
         });
+        let r = bar.response.rect;
+        let bar = Rect::from_min_max(pos2(0.0, 0.0), pos2(ui.ctx().content_rect().max.x, r.max.y));
+        self.ui.caption = Some((bar, max, controls));
     }
 
     /// A menu entry. Its shortcut comes from the keymap when the action has a command

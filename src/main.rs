@@ -9,6 +9,7 @@ mod gpu;
 mod io;
 mod keys;
 mod text;
+mod frame;
 mod theme;
 mod tips;
 mod pen;
@@ -156,6 +157,8 @@ Updating the graphics driver usually helps.                          Fude needs 
             let ctx = ctx.clone();
             pen::install(window.clone(), Box::new(move |x, y| app::hit_test(&ctx, &rect, x, y)));
         }
+        frame::install(window.clone());
+        frame::set_theme(theme::is_light(), theme::th().line);
         pen::set_rotate180(app.lefty);
         if let Some(dir) = self.args.selftest.take() {
             let report = app.selftest(&dir);

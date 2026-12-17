@@ -1374,6 +1374,49 @@ impl App {
         self.ui_scale = old;
         settle(self);
 
+        // ---- Own title bar: Windows asks fude which part of the bar is what.
+        #[cfg(windows)]
+        {
+            use crate::frame::*;
+            self.test_frame();
+            let c = caption();
+            let y = c.bar.center().y;
+            let free = (0..160).map(|i| c.bar.min.x + 10.0 * i as f32).find(|&x| {
+                let p = egui::pos2(x, y);
+                !c.max.contains(p) && !c.controls.iter().any(|r| r.expand(4.0).contains(p))
+            });
+            let drag = free.map(|x| test_hit(x as i32, y as i32));
+            let menu = test_hit(c.bar.min.x as i32 + 48, y as i32);
+            let max = test_hit(c.max.center().x as i32, y as i32);
+            let close = c.controls.iter().find(|r| r.max.x >= c.bar.max.x - 1.0).map(|r| test_hit(r.center().x as i32, y as i32));
+            let top = test_hit(c.bar.center().x as i32, 1);
+            let canvas = test_hit(800, 500);
+            check(
+                r,
+                drag == Some(HTCAPTION) && menu == HTCLIENT && max == HTMAXBUTTON && close == Some(HTCLIENT) && top == HTTOP && canvas == HTCLIENT,
+                &format!("title bar: free space drags ({drag:?}), menus {menu}, maximize {max} (snap layouts), close {close:?}, top edge {top}, canvas {canvas}"),
+            );
+            let normal = test_normal_client();
+            check(
+                r,
+                normal.is_some_and(|(w, c)| c[1] == w[1] && c[0] > w[0] && c[2] < w[2] && c[3] < w[3]),
+                &format!("no Windows caption, resize edges stay with the system frame ({normal:?})"),
+            );
+            let maxed = test_maximized_client();
+            check(r, maxed.is_some_and(|(got, want)| got == want), &format!("maximized fills exactly the work area, nothing over the edge, taskbar free ({maxed:?})"));
+            // Hover look of the buttons, dark and light.
+            let close_c = c.controls.iter().find(|r| r.max.x >= c.bar.max.x - 1.0).map(|r| r.center()).unwrap_or_default();
+            self.test_events.push(egui::Event::PointerMoved(close_c));
+            settle(self);
+            let _ = self.shot(&dir.join("titlebar.png"));
+            crate::theme::set_light(&self.ctx, true);
+            settle(self);
+            let _ = self.shot(&dir.join("titlebar-light.png"));
+            crate::theme::set_light(&self.ctx, false);
+            self.test_events.push(egui::Event::PointerGone);
+            self.test_frame();
+        }
+
         // ---- Tooltips name the command and its keys, like Visual Studio.
         self.test_events.push(egui::Event::PointerMoved(egui::pos2(22.0, 86.0)));
         for _ in 0..45 {

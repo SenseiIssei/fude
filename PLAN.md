@@ -177,3 +177,31 @@ Messung (Release-Build, Fenster 1600 x 950, eigene Einstellungsordner):
 | CPU in 20 bis 30 s Ruhe | 31 bis 94 ms | 0 bis 78 ms |
 | Programmgröße | 10,89 MB | 10,94 MB |
 | Selbsttest | 123 von 123 | 132 von 132 |
+
+### Eigener Fensterrahmen
+
+Der Windows-Rand ist weg: Logo, Menü und Befehlssuche sitzen in der Titelleiste, rechts
+Minimieren, Maximieren/Wiederherstellen und Schließen in den Farben des Themes,
+Schließen beim Darüberfahren rot.
+
+Technik (src/frame.rs, nur windows-sys, kein neues Crate): Der Systemrahmen bleibt, nur
+die Titelzeile wird per WM_NCCALCSIZE zur Client-Fläche. So bleiben Größe ziehen an
+Kanten und Ecken, Aero Snap, Win+Pfeile, Schatten, runde Ecken und Systemmenü
+Sache von Windows. WM_NCHITTEST meldet freie Stellen der Leiste als Titel (Ziehen,
+Doppelklick, Rechtsklick), den Maximieren-Knopf als HTMAXBUTTON (Snap-Layouts von
+Windows 11) und alles Bedienbare als Client. Die Rechtecke kommen aus dem letzten
+egui-Frame, offene Menüs und Fenster über der Leiste zählen als bedienbar.
+Maximiert füllt das Fenster genau den Arbeitsbereich des Bildschirms, bei
+automatisch ausgeblendeter Taskleiste bleibt dort ein Pixel frei. Im Vollbild des
+Fokus-Modus greift der Rahmen nicht. Der Windows-Rand folgt dem Theme (dunkler Modus
+und Randfarbe über DWM).
+
+Stift: Auf der Leiste und dem Maximieren-Knopf geht der Stift den normalen Weg von
+Windows (Pen wird dort zur Maus), so funktionieren Tippen und Ziehen auch mit dem im
+Treiber gedrehten Tablet. Kommt ein Tippen auf Maximieren über beide Wege an, zählt
+es nur einmal.
+
+Selbsttest über die echten Fensternachrichten: Ziehen-Bereich, Menü, Maximieren,
+Schließen, obere Kante, Leinwand, Rand links/rechts/unten bleibt, maximiert genau der
+Arbeitsbereich. Speicher und Ruhe-CPU unverändert (mit Bild 226,7 bis 227,6 MB,
+leer 164 MB, Ruhe 0 bis 63 ms in 20 s).

@@ -86,6 +86,7 @@ pub fn is_light() -> bool {
 pub fn set_light(ctx: &egui::Context, light: bool) {
     IS_LIGHT.store(light, Ordering::Relaxed);
     apply(ctx);
+    crate::frame::set_theme(light, th().line);
 }
 
 // Grid and type sizes.
