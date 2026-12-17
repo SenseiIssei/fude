@@ -178,6 +178,8 @@ impl App {
         self.dialog = crate::app::Dialog::None;
         // Never touch the user's settings, recent list or preview cache from here.
         self.persist = false;
+        // Same pictures whatever Windows uses: start dark, as the checks expect.
+        crate::theme::set_light(&self.ctx, false);
         self.recent_files.clear();
         // The built-in presets and keys, whatever the user changed.
         self.brushes = crate::brush::presets();
@@ -1313,6 +1315,27 @@ impl App {
         crate::theme::set_light(&self.ctx, false);
         settle(self);
         check(r, light_bg.r() > 200 && dark_bg.r() < 60 && !crate::theme::is_light(), "the light theme switches every panel and back");
+        // Nothing picked: Windows switching to light or dark switches fude along; a pick stays.
+        {
+            use winit::event::WindowEvent;
+            use winit::window::Theme;
+            let saved = self.settings.has("theme").then(|| self.settings.usize("theme", 0));
+            self.settings.remove("theme");
+            self.on_window_event(&WindowEvent::ThemeChanged(Theme::Light));
+            let follows_light = crate::theme::is_light();
+            self.on_window_event(&WindowEvent::ThemeChanged(Theme::Dark));
+            let follows_dark = !crate::theme::is_light();
+            self.settings.set("theme", 0u8);
+            self.on_window_event(&WindowEvent::ThemeChanged(Theme::Light));
+            let pick_stays = !crate::theme::is_light();
+            match saved {
+                Some(v) => self.settings.set("theme", v),
+                None => self.settings.remove("theme"),
+            }
+            crate::theme::set_light(&self.ctx, false);
+            self.test_frame();
+            check(r, follows_light && follows_dark && pick_stays, &format!("the theme follows Windows until one is picked (light {follows_light}, dark {follows_dark}, pick stays {pick_stays})"));
+        }
 
         // ---- Dock: a tab moves to another group and folds with it.
         let mut d = crate::ui::Dock::default();

@@ -154,6 +154,8 @@ impl App {
         self.dialog = crate::app::Dialog::None;
         self.persist = false;
         self.recent_files.clear();
+        // The README picture is the dark theme, whatever Windows uses.
+        crate::theme::set_light(&self.ctx, false);
         self.brushes = crate::brush::presets();
         self.keymap = crate::keys::Keymap::new(&crate::settings::Settings::default());
         self.test_frame();

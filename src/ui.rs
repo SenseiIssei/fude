@@ -717,7 +717,7 @@ impl App {
                 let resp = theme::icon_button(ui, if light { Icon::Moon } else { Icon::Sun }, 24.0, false, tip);
                 controls.push(resp.rect);
                 if resp.clicked() {
-                    self.actions.push(Action::Theme(!light));
+                    self.actions.push(Action::Theme(Some(!light)));
                 }
                 if !self.home {
                     let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -1041,8 +1041,10 @@ impl App {
             self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
             ui.separator();
             let light = theme::is_light();
-            self.item(ui, &tick(!light, "Dark theme"), "", Action::Theme(false));
-            self.item(ui, &tick(light, "Light theme"), "", Action::Theme(true));
+            let auto = !self.settings.has("theme");
+            self.item(ui, &tick(auto, "Theme like Windows"), "", Action::Theme(None));
+            self.item(ui, &tick(!auto && !light, "Dark theme"), "", Action::Theme(Some(false)));
+            self.item(ui, &tick(!auto && light, "Light theme"), "", Action::Theme(Some(true)));
         });
         self.menu_key(ui, "View", &r.response);
         let r = ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -2445,7 +2447,7 @@ ui.add_space(4.0);
             .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
             .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
             .collect();
-        let extra: [(&'static str, &'static str, Action); 48] = [
+        let extra: [(&'static str, &'static str, Action); 49] = [
             ("File", "Place image as layer", A::PlaceImage),
             ("View", "Reference image", A::OpenReference),
             ("File", "Export JPEG", A::ExportJpeg),
@@ -2487,8 +2489,9 @@ ui.add_space(4.0);
             ("View", "Perspective guide, one point", A::Perspective(1)),
             ("View", "Perspective guide, two point", A::Perspective(2)),
             ("View", "Perspective guide, three point", A::Perspective(3)),
-            ("View", "Dark theme", A::Theme(false)),
-            ("View", "Light theme", A::Theme(true)),
+            ("View", "Dark theme", A::Theme(Some(false))),
+            ("View", "Light theme", A::Theme(Some(true))),
+            ("View", "Theme like Windows", A::Theme(None)),
             ("View", "Workspace: Painting", A::Workspace("Painting".into())),
             ("View", "Workspace: Editing", A::Workspace("Editing".into())),
             ("View", "Save workspace as", A::SaveWorkspaceDialog),
@@ -3669,11 +3672,15 @@ ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     let light = theme::is_light();
-                                    if ui.selectable_label(!light, "Dark").clicked() && light {
-                                        self.actions.push(Action::Theme(false));
+                                    let auto = !self.settings.has("theme");
+                                    if ui.selectable_label(auto, "Windows").tip("Follow the light or dark setting of Windows").clicked() && !auto {
+                                        self.actions.push(Action::Theme(None));
                                     }
-                                    if ui.selectable_label(light, "Light").clicked() && !light {
-                                        self.actions.push(Action::Theme(true));
+                                    if ui.selectable_label(!auto && !light, "Dark").clicked() {
+                                        self.actions.push(Action::Theme(Some(false)));
+                                    }
+                                    if ui.selectable_label(!auto && light, "Light").clicked() {
+                                        self.actions.push(Action::Theme(Some(true)));
                                     }
                                 });
                                 ui.end_row();

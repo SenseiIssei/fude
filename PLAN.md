@@ -226,3 +226,10 @@ Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Le
 - docs/design/HANDTEST.md: kurze Liste zum Abhaken für alles, was nur von Hand geht (Rahmen, Stift, Tastatur).
 - README zeigt docs/screenshot.png aus dem Demo-Modus, dunkel, 1200 x 750 mit 256 Farben (135 KB statt 720 KB).
 
+### Runde 5: Bildschirmfoto, exe-Größe, Theme wie Windows
+
+- docs/screenshot.png ohne Farbstufen: volle Farben, auf 6 Bit je Kanal gerundet, 1200 x 750, 205 KB. Bei 256 Farben hatten Farbrad und Bergflanke sichtbare Stufen.
+- exe-Größe: kein Zuwachs von 0,56 MB. 8c5a87b hat 11.564.032 Byte (11,03 MiB), 7030b0b 11.590.656 Byte (11,59 MB dezimal, 11,05 MiB). Die Tastaturbedienung kostet 26 KB, Runde 5 noch 4 KB.
+- Theme folgt Windows (AppsUseLightTheme), solange in den Einstellungen kein "theme" steht. Wechsel kommen über winits ThemeChanged, das aus WM_SETTINGCHANGE entsteht, ohne Abfragen. Wahl in Ansicht > Theme like Windows, in den Einstellungen "Windows / Dark / Light" und in der Befehlspalette. Sonne/Mond in der Titelleiste legt eine feste Wahl fest.
+- Selbsttest und Demo starten immer dunkel, damit Bilder und Prüfungen gleich bleiben.
+

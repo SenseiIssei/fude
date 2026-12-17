@@ -366,7 +366,8 @@ pub enum Action {
     /// Search box over every command (Ctrl+Shift+P).
     CommandPalette,
     /// Light (true) or dark (false) interface.
-    Theme(bool),
+    /// Dark (false), light (true) or None: the same as Windows.
+    Theme(Option<bool>),
     /// Shows or hides the dock on the right.
     ToggleDock,
     Shortcuts,
@@ -664,7 +665,9 @@ impl App {
             .collect();
         let (brushes, erasers) = brush::load_presets().unwrap_or_else(|| (brush::presets(), brush::eraser_presets()));
         let keymap = crate::keys::Keymap::new(&settings);
-        crate::theme::set_light(&ctx, settings.usize("theme", 0) == 1);
+        // Until a theme is picked, fude follows the light or dark setting of Windows.
+        let light = if settings.has("theme") { settings.usize("theme", 0) == 1 } else { window.theme() == Some(winit::window::Theme::Light) };
+        crate::theme::set_light(&ctx, light);
         let palettes = load_palettes();
         // Interface size as a share of 96 dpi (1.0 = 100 %), 0 = follow Windows. Older
         // settings kept a factor on top of Windows' scale; turn that into the same size.
@@ -2124,6 +2127,13 @@ impl App {
                     self.shortcut(&event.logical_key, event.repeat);
                 }
             }
+            // Windows switched between light and dark (WM_SETTINGCHANGE, no polling).
+            WindowEvent::ThemeChanged(t) => {
+                if !self.settings.has("theme") {
+                    crate::theme::set_light(&self.ctx, *t == winit::window::Theme::Light);
+                    self.window.request_redraw();
+                }
+            }
             WindowEvent::Focused(false) => {
                 self.space = false;
                 self.alt_tap = false;
@@ -2672,9 +2682,13 @@ impl App {
             Action::CommandPalette => {
                 self.ui.cmd = if self.ui.cmd.is_some() { None } else { Some(Default::default()) };
             }
-            Action::Theme(light) => {
+            Action::Theme(pick) => {
+                match pick {
+                    Some(light) => self.settings.set("theme", light as u8),
+                    None => self.settings.remove("theme"),
+                }
+                let light = pick.unwrap_or_else(|| self.window.theme() == Some(winit::window::Theme::Light));
                 crate::theme::set_light(&self.ctx, light);
-                self.settings.set("theme", light as u8);
                 if self.persist {
                     self.settings.save();
                 }
