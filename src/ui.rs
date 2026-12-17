@@ -343,6 +343,15 @@ pub struct OptionsFit {
     pub over: f32,
 }
 
+/// A menu taller than the window scrolls instead of being cut off at the bottom.
+fn tall_menu<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let h = (ui.ctx().content_rect().height() - TITLE_H - 24.0).max(120.0);
+    egui::ScrollArea::vertical().max_height(h).min_scrolled_height(h).show(ui, f).inner
+}
+
+/// Marks a menu label as ticked; `item` draws the check mark.
+const TICK: &str = "\u{1}";
+
 /// A key press for egui, as if typed.
 pub fn key_event(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
@@ -421,11 +430,12 @@ pub fn setup_style(ctx: &egui::Context) {
 /// Private bytes of this process (what Task Manager calls the commit size).
 #[cfg(windows)]
 fn private_bytes() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    // The kernel32 entry point: the psapi.dll one would load a whole extra DLL.
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
     c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) };
     if ok != 0 { c.PrivateUsage as u64 } else { 0 }
 }
 
@@ -461,7 +471,8 @@ fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor
     egui::Window::new(title)
         .id(egui::Id::unique(id))
         .title_bar(false)
-        .resizable(false)
+        // Shrinks back to its content: a dialog never keeps a height it once needed.
+        .auto_sized()
         .collapsible(false)
         .frame(theme::dialog_frame())
         .anchor(anchor, offset)
@@ -591,21 +602,25 @@ impl App {
             };
             let p = ui.painter();
             p.rect_filled(r, CornerRadius::ZERO, bg);
-            let c = r.center();
-            let st = Stroke::new(1.0, fg);
-            let g = 5.0;
+            // Thin glyphs as in Windows, on whole pixels at every interface size.
+            let ppp = ui.ctx().pixels_per_point();
+            let px = |v: f32| (v * ppp).round().max(1.0) / ppp;
+            let st = Stroke::new(px(1.0), fg);
+            let c = theme::crisp_pos(ppp, r.center(), st.width);
+            let g = px(5.0);
+            let two = px(2.0);
             match k {
                 0 => {
                     p.line_segment([c + vec2(-g, -g), c + vec2(g, g)], st);
                     p.line_segment([c + vec2(-g, g), c + vec2(g, -g)], st);
                 }
                 1 if maxed => {
-                    let back = Rect::from_min_max(c + vec2(-g + 2.0, -g), c + vec2(g, g - 2.0));
-                    let front = Rect::from_min_max(c + vec2(-g, -g + 2.0), c + vec2(g - 2.0, g));
-                    p.line_segment([back.left_top() + vec2(0.0, 2.0), back.left_top()], st);
+                    let back = Rect::from_min_max(c + vec2(-g + two, -g), c + vec2(g, g - two));
+                    let front = Rect::from_min_max(c + vec2(-g, -g + two), c + vec2(g - two, g));
+                    p.line_segment([back.left_top() + vec2(0.0, two), back.left_top()], st);
                     p.line_segment([back.left_top(), back.right_top()], st);
                     p.line_segment([back.right_top(), back.right_bottom()], st);
-                    p.line_segment([back.right_bottom(), back.right_bottom() - vec2(2.0, 0.0)], st);
+                    p.line_segment([back.right_bottom(), back.right_bottom() - vec2(two, 0.0)], st);
                     p.rect_stroke(front, CornerRadius::same(1), st, StrokeKind::Middle);
                 }
                 1 => {
@@ -853,14 +868,27 @@ impl App {
     /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
     fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
         let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
-        if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
+        // Segoe UI has no check mark glyph: a ticked entry gets one drawn in its margin.
+        let (ticked, text) = match label.strip_prefix(TICK) {
+            Some(t) => (true, format!("    {t}")),
+            None => (false, label.to_string()),
+        };
+        let resp = ui.add(egui::Button::new(text).shortcut_text(keys));
+        if ticked {
+            let ppp = ui.ctx().pixels_per_point();
+            let w = theme::crisp_width(ppp);
+            let c = theme::crisp_pos(ppp, resp.rect.left_center() + vec2(ui.spacing().button_padding.x + 5.0, 0.0), w);
+            let pts = vec![c + vec2(-4.0, 0.0), c + vec2(-1.5, 2.5), c + vec2(4.0, -3.0)];
+            ui.painter().add(egui::Shape::line(pts, Stroke::new(w, th().text)));
+        }
+        if resp.clicked() {
             self.actions.push(a);
             ui.close();
         }
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        let r = ui.menu_button("File", |ui| {
+        let r = ui.menu_button("File", |ui| tall_menu(ui, |ui| {
             self.item(ui, "New...", "Ctrl+N", Action::New);
             self.item(ui, "Open...", "Ctrl+O", Action::Open);
             if self.home {
@@ -883,14 +911,14 @@ impl App {
             ui.separator();
             self.item(ui, "Close", "Ctrl+W", Action::Close);
             self.item(ui, "Quit", "Alt+F4", Action::Quit);
-        });
+        }));
         self.menu_key(ui, "File", &r.response);
         if self.home {
             // Nothing to edit yet: only File and Help on the start screen.
             ui.menu_button("Help", |ui| self.help_menu(ui));
             return;
         }
-        let r = ui.menu_button("Edit", |ui| {
+        let r = ui.menu_button("Edit", |ui| tall_menu(ui, |ui| {
             let u = self.canvas.undo.last().map(|e| format!("Undo {}", e.label)).unwrap_or_else(|| "Undo".into());
             let r = self.canvas.redo.last().map(|e| format!("Redo {}", e.label)).unwrap_or_else(|| "Redo".into());
             self.item(ui, &u, "Ctrl+Z", Action::Undo);
@@ -906,9 +934,9 @@ impl App {
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
-        });
+        }));
         self.menu_key(ui, "Edit", &r.response);
-        let r = ui.menu_button("Image", |ui| {
+        let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
@@ -939,9 +967,9 @@ impl App {
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
             self.item(ui, "Flip layer vertically", "", Action::FlipLayerV);
-        });
+        }));
         self.menu_key(ui, "Image", &r.response);
-        let r = ui.menu_button("Layer", |ui| {
+        let r = ui.menu_button("Layer", |ui| tall_menu(ui, |ui| {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
             ui.menu_button("New adjustment layer", |ui| {
                 for (k, name) in crate::adjust::KINDS.iter().enumerate() {
@@ -976,9 +1004,9 @@ impl App {
             } else {
                 self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
             }
-        });
+        }));
         self.menu_key(ui, "Layer", &r.response);
-        let r = ui.menu_button("Select", |ui| {
+        let r = ui.menu_button("Select", |ui| tall_menu(ui, |ui| {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
@@ -987,9 +1015,9 @@ impl App {
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
             self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
-        });
+        }));
         self.menu_key(ui, "Select", &r.response);
-        let r = ui.menu_button("View", |ui| {
+        let r = ui.menu_button("View", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Fit to window", "Ctrl+0", Action::Fit);
             self.item(ui, "Actual pixels", "Ctrl+1", Action::ActualSize);
             self.item(ui, "Zoom in", "Ctrl++", Action::ZoomIn);
@@ -1003,7 +1031,7 @@ impl App {
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
             ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
             ui.separator();
-            let tick = |on: bool, s: &str| format!("{} {s}", if on { "✔" } else { "   " });
+            let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -1057,7 +1085,7 @@ impl App {
             self.item(ui, &tick(auto, "Theme like Windows"), "", Action::Theme(None));
             self.item(ui, &tick(!auto && !light, "Dark theme"), "", Action::Theme(Some(false)));
             self.item(ui, &tick(!auto && light, "Light theme"), "", Action::Theme(Some(true)));
-        });
+        }));
         self.menu_key(ui, "View", &r.response);
         let r = ui.menu_button("Help", |ui| self.help_menu(ui));
         self.menu_key(ui, "Help", &r.response);
@@ -2240,7 +2268,7 @@ ui.add_space(4.0);
                         self.canvas.layers[i].open = !open;
                     }
                     arrow_resp = Some(r);
-                    theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::STROKE, th().text_dim));
+                    theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::crisp_width(ui.ctx().pixels_per_point()), th().text_dim));
                     x0 + 54.0
                 } else {
                     // Thumbnail, indented with a hook arrow when clipped to the layer below
@@ -3094,7 +3122,7 @@ ui.add_space(4.0);
                 // Page shape to scale
                 let k = 20.0 / w.max(h) as f32;
                 let page = Rect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(w as f32 * k, h as f32 * k));
-                p.rect_stroke(page, CornerRadius::same(1), Stroke::new(theme::STROKE, th().text_dim), StrokeKind::Inside);
+                p.rect_stroke(page, CornerRadius::same(1), Stroke::new(theme::crisp_width(p.ctx().pixels_per_point()), th().text_dim), StrokeKind::Inside);
                 p.text(pos2(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::BODY), th().text);
                 p.text(pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{w} x {h}"), FontId::proportional(11.5), th().text_dim);
                 if resp.clicked() {

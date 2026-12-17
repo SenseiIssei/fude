@@ -11,6 +11,7 @@ mod io;
 mod keys;
 mod text;
 mod frame;
+mod lat;
 mod theme;
 mod tips;
 mod pen;
@@ -67,6 +68,7 @@ fn parse_args() -> Args {
                     ui::set_scale_override((v / 100.0).clamp(1.0, 2.0));
                 }
             }
+            Some("--latency") => lat::enable(),
             Some("--size") => a.size = pair(it.next(), 'x').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
             _ => a.open = Some(arg.into()),
         }
@@ -203,15 +205,19 @@ Updating the graphics driver usually helps.                          Fude needs 
                 window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                lat::frame();
                 app.tick();
                 let pen_events = app.process_pen();
                 egui_state.egui_input_mut().events.extend(pen_events);
                 let raw = egui_state.take_egui_input(window);
+                lat::mark(0);
                 let ctx = app.ctx.clone();
                 let full = ctx.run_ui(raw, |ui| app.ui(ui));
                 let platform = full.platform_output.clone();
                 egui_state.handle_platform_output(window, platform);
+                lat::mark(1);
                 app.run_actions();
+                lat::mark(2);
                 let repaint = full.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
                 app.paint(full);
                 if app.exit {

@@ -26,7 +26,8 @@ What the self test cannot do, because it needs the real window in front, a mouse
 
 ## Look and layout
 
-- [ ] Switch dark and light (sun/moon in the title bar): the window border follows.
+- [ ] Switch dark and light (sun/moon in the title bar): the window border follows; sun and moon look sharp.
+- [ ] View menu on a small window or at 150 %: it scrolls instead of being cut off; ticked entries show a check mark.
 - [ ] View > Theme like Windows, then switch Windows between light and dark (Settings > Personalization > Colors): fude follows at once.
 - [ ] Workspaces Painting and Editing; save one of your own, switch, delete it.
 - [ ] Focus mode F11: only the picture; Esc or F11 brings everything back.
