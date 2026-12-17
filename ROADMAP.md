@@ -71,7 +71,8 @@ Painting and files:
 - [ ] Dual brush, dodge and burn tools, colour range selection
 - [ ] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
-- [ ] Shortcut profile like Krita, scripting
+- [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
+- [ ] Scripting
 - [ ] Installer or winget, file association, code signing
 - [ ] Translations
 

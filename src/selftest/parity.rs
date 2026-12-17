@@ -11,6 +11,77 @@ impl App {
         self.reference_image(dir, r, check);
         self.pulled_string(dir, r, check);
         self.lasso_fill_tool(dir, r, check);
+        self.shortcuts(r, check);
+    }
+
+    /// Every command is in the palette, no key does two things in either profile, and
+    /// keys reach the brush, the layers and the view through the keyboard path.
+    fn shortcuts(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::keys::{Keymap, Profile, Target};
+        let entries = self.palette_entries();
+        let missing: Vec<&str> = self
+            .keymap
+            .cmds
+            .iter()
+            .filter(|c| !matches!(c.target, Target::Act(Action::CommandPalette)))
+            .filter(|c| !entries.iter().any(|e| e.1 == c.label))
+            .map(|c| c.label)
+            .collect();
+        check(r, missing.is_empty() && self.keymap.cmds.len() > 120, &format!("every one of the {} commands is in the command palette (missing {missing:?})", self.keymap.cmds.len()));
+        let mut clashes = Vec::new();
+        for p in [Profile::Photoshop, Profile::Krita] {
+            let mut s = crate::settings::Settings::default();
+            s.set("key_profile", p.key());
+            let km = Keymap::new(&s);
+            let mut seen = std::collections::HashMap::new();
+            for (i, c) in km.cmds.iter().enumerate() {
+                for k in km.keys(i).split(", ").filter(|k| !k.is_empty()) {
+                    if let Some(other) = seen.insert(k.to_string(), c.id) {
+                        clashes.push(format!("{p:?} {k}: {other} and {}", c.id));
+                    }
+                    if crate::keys::RESERVED.contains(&k) {
+                        clashes.push(format!("{p:?} {k} reserved"));
+                    }
+                }
+            }
+        }
+        let bound = self.keymap.cmds.iter().enumerate().filter(|(i, _)| !self.keymap.keys(*i).is_empty()).count();
+        check(r, clashes.is_empty(), &format!("no key does two things in the Photoshop or Krita set ({bound} commands have keys) {clashes:?}"));
+
+        // Through the keyboard path: brush keys, AltGr on a German keyboard, layer steps.
+        self.tool = Tool::Brush;
+        let size0 = self.current_brush().size;
+        self.key_test("]", false, false, false, false);
+        let bigger = self.current_brush().size > size0;
+        self.key_test("[", false, false, false, true);
+        let altgr = (self.current_brush().size - size0).abs() < 0.01;
+        let hard0 = self.current_brush().hardness;
+        self.key_test("[", false, true, false, false);
+        let softer = self.current_brush().hardness < hard0 || hard0 == 0.0;
+        self.key_test("]", false, true, false, false);
+        self.key_test("5", false, false, false, false);
+        let half = (self.current_brush().opacity - 0.5).abs() < 0.01;
+        self.key_test("0", false, false, false, false);
+        let full = (self.current_brush().opacity - 1.0).abs() < 0.01;
+        self.canvas.active = 0;
+        self.key_test("]", false, false, true, false);
+        let above = self.canvas.active;
+        self.key_test("[", false, false, true, false);
+        let steps = above > 0 && self.canvas.active == 0;
+        check(
+            r,
+            bigger && altgr && softer && half && full && steps,
+            &format!("] grows the brush, AltGr+8 ([) shrinks it, Shift+[ softens, 5 and 0 set opacity, Alt+] and Alt+[ step through layers ({bigger} {altgr} {softer} {half} {full} {steps})"),
+        );
+        let mirrored = self.view.flip;
+        let mut fake = crate::settings::Settings::default();
+        self.keymap.set_profile(Profile::Krita, &mut fake);
+        self.key_test("m", false, false, false, false);
+        let krita_m = self.view.flip != mirrored;
+        self.key_test("m", false, false, false, false);
+        self.keymap.set_profile(Profile::Photoshop, &mut fake);
+        let ps_f = self.keymap.find("F").map(|c| c.id) == Some("mirror") && self.keymap.find("M").map(|c| c.id) == Some("t_rect");
+        check(r, krita_m && ps_f && self.view.flip == mirrored, "the Krita set mirrors with M, the Photoshop set keeps M for the rectangle and F for mirroring");
     }
 
     /// Lasso fill: drag a loop with the pen, the inside fills; a selection limits it.

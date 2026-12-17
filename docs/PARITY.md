@@ -119,9 +119,9 @@ Next in line: liquify, adjustment layers, ABR brush import.
 | ORA, KRA, TIFF, WebP | some | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, every command can be rebound | Done |
-| Shortcut profile like Photoshop | native | yes (profile) | the defaults already follow Photoshop (Ctrl+J, Ctrl+E, Ctrl+T, Ctrl+L, Ctrl+M, Ctrl+U) | Done |
-| Shortcut profile like Krita | yes (profile) | native | no | P3 |
+| Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
+| Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |
 | Plugins / scripting | yes | yes (Python) | no | P3 |
 | Linux and macOS | macOS | yes | Windows only | P2 |

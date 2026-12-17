@@ -358,7 +358,7 @@ impl App {
         self.actions.push(Action::RotateBy(15.0));
         self.test_frame();
         self.run_view_anim();
-        check(&mut r, (self.view.rot.to_degrees() - 15.0).abs() < 0.01, &format!("Ctrl+] rotates the view by 15° ({:.2}°)", self.view.rot.to_degrees()));
+        check(&mut r, (self.view.rot.to_degrees() - 15.0).abs() < 0.01, &format!("rotate view right turns it by 15° ({:.2}°)", self.view.rot.to_degrees()));
         self.actions.push(Action::Fit);
         self.test_frame();
         let (steps, _) = self.run_view_anim();

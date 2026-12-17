@@ -17,80 +17,189 @@ pub struct Cmd {
     pub id: &'static str,
     pub group: &'static str,
     pub label: &'static str,
-    /// Default keys, several separated by `|`.
+    /// Default keys in the Photoshop profile, several separated by `|`.
     pub default: &'static str,
+    /// Default keys in the Krita profile; "=" means the same as `default`.
+    pub krita: &'static str,
     pub target: Target,
 }
 
+/// The two sets of default keys. Photoshop is the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Profile {
+    Photoshop,
+    Krita,
+}
+
+impl Profile {
+    pub fn load(s: &crate::settings::Settings) -> Self {
+        if s.text("key_profile") == "krita" { Profile::Krita } else { Profile::Photoshop }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Profile::Photoshop => "photoshop",
+            Profile::Krita => "krita",
+        }
+    }
+}
+
+impl Cmd {
+    pub fn default_for(&self, p: Profile) -> &'static str {
+        match p {
+            Profile::Krita if self.krita != "=" => self.krita,
+            _ => self.default,
+        }
+    }
+}
+
+/// Keys fude keeps for itself: Space pans, R turns the view while held, Esc cancels,
+/// Enter confirms, F6 and F10 move between areas, Alt+letter opens a menu.
+pub const RESERVED: [&str; 6] = ["Space", "R", "Escape", "Enter", "F6", "F10"];
+
+/// Every command fude has. Each one can be bound to keys and is in the command palette.
+/// Photoshop's key where it has one, else Krita's; fude's own where neither has one.
 pub fn commands() -> Vec<Cmd> {
     use Action as A;
     use Target::{Act, Tool as T};
-    let c = |id, group, label, default, target| Cmd { id, group, label, default, target };
+    let c = |id, group, label, default, krita, target| Cmd { id, group, label, default, krita, target };
     vec![
-        c("new", "File", "New", "Ctrl+N", Act(A::New)),
-        c("open", "File", "Open", "Ctrl+O", Act(A::Open)),
-        c("save", "File", "Save", "Ctrl+S", Act(A::Save)),
-        c("save_as", "File", "Save as", "Ctrl+Shift+S", Act(A::SaveAs)),
-        c("export_png", "File", "Export PNG", "Ctrl+Shift+E", Act(A::ExportPng)),
-        c("close", "File", "Close", "Ctrl+W", Act(A::Close)),
-        c("prefs", "File", "Preferences", "Ctrl+K", Act(A::Preferences)),
-        c("undo", "Edit", "Undo", "Ctrl+Z", Act(A::Undo)),
-        c("redo", "Edit", "Redo", "Ctrl+Shift+Z|Ctrl+Y", Act(A::Redo)),
-        c("cut", "Edit", "Cut", "Ctrl+X", Act(A::Cut)),
-        c("copy", "Edit", "Copy", "Ctrl+C", Act(A::Copy)),
-        c("copy_merged", "Edit", "Copy merged", "Ctrl+Shift+C", Act(A::CopyMerged)),
-        c("paste", "Edit", "Paste", "Ctrl+V", Act(A::Paste)),
-        c("transform", "Edit", "Free transform", "Ctrl+T", Act(A::Transform)),
-        c("clear", "Edit", "Clear", "Delete|Backspace", Act(A::ClearLayer)),
-        c("fill", "Edit", "Fill with colour", "Alt+Delete|Alt+Backspace", Act(A::FillFg)),
-        c("new_layer", "Layer", "New layer", "Ctrl+Shift+N", Act(A::NewLayer)),
-        c("duplicate", "Layer", "Duplicate layer", "Ctrl+J", Act(A::DuplicateLayer)),
-        c("merge_down", "Layer", "Merge down", "Ctrl+E", Act(A::MergeDown)),
-        c("group", "Layer", "Group", "Ctrl+G", Act(A::GroupLayer)),
-        c("ungroup", "Layer", "Ungroup", "Ctrl+Shift+G", Act(A::Ungroup)),
-        c("clip", "Layer", "Clipping mask", "Ctrl+Alt+G", Act(A::ToggleClip)),
-        c("add_mask", "Layer", "Add layer mask", "", Act(A::AddMask)),
-        c("image_size", "Image", "Image size", "Ctrl+Alt+I", Act(A::ImageSizeDialog)),
-        c("canvas_size", "Image", "Canvas size", "Ctrl+Alt+C", Act(A::CanvasSizeDialog)),
-        c("levels", "Image", "Levels", "Ctrl+L", Act(A::LevelsDialog)),
-        c("curves", "Image", "Curves", "Ctrl+M", Act(A::CurvesDialog)),
-        c("huesat", "Image", "Hue / saturation", "Ctrl+U", Act(A::Filter(FilterKind::HueSat))),
-        c("invert", "Image", "Invert", "Ctrl+I", Act(A::Invert)),
-        c("select_all", "Select", "Select all", "Ctrl+A", Act(A::SelectAll)),
-        c("deselect", "Select", "Deselect", "Ctrl+D", Act(A::Deselect)),
-        c("invert_sel", "Select", "Invert selection", "Ctrl+Shift+I", Act(A::InvertSel)),
-        c("fit", "View", "Fit to window", "Ctrl+0", Act(A::Fit)),
-        c("actual", "View", "Actual pixels", "Ctrl+1", Act(A::ActualSize)),
-        c("zoom_in", "View", "Zoom in", "Ctrl+Plus|Ctrl+=", Act(A::ZoomIn)),
-        c("zoom_out", "View", "Zoom out", "Ctrl+-", Act(A::ZoomOut)),
-        c("rot_left", "View", "Rotate view left", "Ctrl+[", Act(A::RotateBy(-15.0))),
-        c("rot_right", "View", "Rotate view right", "Ctrl+]", Act(A::RotateBy(15.0))),
-        c("mirror", "View", "Mirror view", "F", Act(A::FlipView)),
-        c("toggle_ui", "View", "Hide all panels", "Tab", Act(A::ToggleUi)),
-        c("palette", "View", "Command palette", "Ctrl+Shift+P", Act(A::CommandPalette)),
-        c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", Act(A::ToggleDock)),
-        c("focus", "View", "Focus mode", "F11", Act(A::FocusMode)),
-        c("grid", "View", "Show grid", "Ctrl+'", Act(A::ToggleGrid)),
-        c("guides", "View", "Show guides", "Ctrl+;", Act(A::ToggleGuides)),
-        c("rulers", "View", "Show rulers", "Ctrl+R", Act(A::ToggleRulers)),
-        c("navigator", "View", "Navigator", "", Act(A::ToggleNavigator)),
-        c("t_brush", "Tools", "Brush", "B", T(Tool::Brush)),
-        c("t_eraser", "Tools", "Eraser", "E", T(Tool::Eraser)),
-        c("t_fill", "Tools", "Fill", "G", T(Tool::Fill)),
-        c("t_gradient", "Tools", "Gradient", "Shift+G", T(Tool::Gradient)),
-        c("t_picker", "Tools", "Eyedropper", "I", T(Tool::Picker)),
-        c("t_move", "Tools", "Move", "V", T(Tool::Move)),
-        c("t_rect", "Tools", "Rectangle select", "M", T(Tool::RectSel)),
-        c("t_ellipse", "Tools", "Ellipse select", "Shift+M", T(Tool::EllipseSel)),
-        c("t_lasso", "Tools", "Lasso", "L", T(Tool::Lasso)),
-        c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", T(Tool::LassoFill)),
-        c("t_wand", "Tools", "Magic wand", "W", T(Tool::Wand)),
-        c("t_shape", "Tools", "Line and shapes", "U", T(Tool::Shape)),
-        c("t_text", "Tools", "Text", "T", T(Tool::Text)),
-        c("t_hand", "Tools", "Hand", "H", T(Tool::Hand)),
-        c("t_zoom", "Tools", "Zoom", "Z", T(Tool::Zoom)),
-        c("swap", "Colour", "Swap colours", "X", Target::SwapColors),
-        c("reset", "Colour", "Black and white", "D", Target::ResetColors),
+        c("new", "File", "New", "Ctrl+N", "=", Act(A::New)),
+        c("open", "File", "Open", "Ctrl+O", "=", Act(A::Open)),
+        c("save", "File", "Save", "Ctrl+S", "=", Act(A::Save)),
+        c("save_as", "File", "Save as", "Ctrl+Shift+S", "=", Act(A::SaveAs)),
+        c("place", "File", "Place image as layer", "", "=", Act(A::PlaceImage)),
+        c("export_png", "File", "Export PNG", "Ctrl+Alt+Shift+W", "=", Act(A::ExportPng)),
+        c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
+        c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
+        c("close", "File", "Close", "Ctrl+W", "=", Act(A::Close)),
+        c("prefs", "File", "Preferences", "Ctrl+K", "=", Act(A::Preferences)),
+        c("quit", "File", "Quit", "Ctrl+Q", "=", Act(A::Quit)),
+        c("undo", "Edit", "Undo", "Ctrl+Z", "=", Act(A::Undo)),
+        c("redo", "Edit", "Redo", "Ctrl+Shift+Z|Ctrl+Y", "=", Act(A::Redo)),
+        c("cut", "Edit", "Cut", "Ctrl+X", "=", Act(A::Cut)),
+        c("copy", "Edit", "Copy", "Ctrl+C", "=", Act(A::Copy)),
+        c("copy_merged", "Edit", "Copy merged", "Ctrl+Shift+C", "=", Act(A::CopyMerged)),
+        c("paste", "Edit", "Paste", "Ctrl+V", "=", Act(A::Paste)),
+        c("transform", "Edit", "Free transform", "Ctrl+T", "=", Act(A::Transform)),
+        c("clear", "Edit", "Clear", "Delete|Backspace", "Delete", Act(A::ClearLayer)),
+        c("fill", "Edit", "Fill with foreground colour", "Alt+Delete|Alt+Backspace", "Shift+Backspace", Act(A::FillFg)),
+        c("fill_bg", "Edit", "Fill with background colour", "Ctrl+Delete|Ctrl+Backspace", "Backspace", Act(A::FillBg)),
+        c("new_layer", "Layer", "New layer", "Ctrl+Shift+N", "Insert", Act(A::NewLayer)),
+        c("duplicate", "Layer", "Duplicate layer", "Ctrl+J", "=", Act(A::DuplicateLayer)),
+        c("delete_layer", "Layer", "Delete layer", "Shift+Delete", "=", Act(A::DeleteLayer)),
+        c("merge_down", "Layer", "Merge down", "Ctrl+E", "=", Act(A::MergeDown)),
+        c("merge_visible", "Layer", "Merge visible", "Ctrl+Shift+E", "", Act(A::MergeVisible)),
+        c("flatten", "Layer", "Flatten image", "", "Ctrl+Shift+E", Act(A::FlattenImage)),
+        c("group", "Layer", "Group", "Ctrl+G", "=", Act(A::GroupLayer)),
+        c("ungroup", "Layer", "Ungroup", "Ctrl+Shift+G", "Ctrl+Alt+G", Act(A::Ungroup)),
+        c("clip", "Layer", "Clipping mask", "Ctrl+Alt+G", "Ctrl+Shift+G", Act(A::ToggleClip)),
+        c("layer_up", "Layer", "Move layer up", "Ctrl+]", "Ctrl+PageUp", Act(A::MoveLayerUp)),
+        c("layer_down", "Layer", "Move layer down", "Ctrl+[", "Ctrl+PageDown", Act(A::MoveLayerDown)),
+        c("layer_above", "Layer", "Select layer above", "Alt+]", "PageUp", Act(A::StepLayer(true))),
+        c("layer_below", "Layer", "Select layer below", "Alt+[", "PageDown", Act(A::StepLayer(false))),
+        c("flip_layer_h", "Layer", "Flip layer horizontally", "", "=", Act(A::FlipLayerH)),
+        c("flip_layer_v", "Layer", "Flip layer vertically", "", "=", Act(A::FlipLayerV)),
+        c("add_mask", "Layer", "Add layer mask", "", "=", Act(A::AddMask)),
+        c("delete_mask", "Layer", "Delete layer mask", "", "=", Act(A::DeleteMask)),
+        c("apply_mask", "Layer", "Apply layer mask", "", "=", Act(A::ApplyMask)),
+        c("invert_mask", "Layer", "Invert layer mask", "", "=", Act(A::InvertMask)),
+        c("image_size", "Image", "Image size", "Ctrl+Alt+I", "=", Act(A::ImageSizeDialog)),
+        c("canvas_size", "Image", "Canvas size", "Ctrl+Alt+C", "=", Act(A::CanvasSizeDialog)),
+        c("crop", "Image", "Crop to selection", "", "=", Act(A::CropToSelection)),
+        c("rot_cw", "Image", "Rotate image 90\u{b0} clockwise", "", "=", Act(A::Reorient(1))),
+        c("rot_ccw", "Image", "Rotate image 90\u{b0} counter-clockwise", "", "=", Act(A::Reorient(3))),
+        c("rot_180", "Image", "Rotate image 180\u{b0}", "", "=", Act(A::Reorient(2))),
+        c("flip_h", "Image", "Flip image horizontally", "", "=", Act(A::Reorient(4))),
+        c("flip_v", "Image", "Flip image vertically", "", "=", Act(A::Reorient(5))),
+        c("levels", "Image", "Levels", "Ctrl+L", "=", Act(A::LevelsDialog)),
+        c("curves", "Image", "Curves", "Ctrl+M", "=", Act(A::CurvesDialog)),
+        c("huesat", "Image", "Hue / saturation", "Ctrl+U", "=", Act(A::Filter(FilterKind::HueSat))),
+        c("brightness", "Image", "Brightness / contrast", "", "=", Act(A::Filter(FilterKind::BrightContrast))),
+        c("posterize", "Image", "Posterize", "", "=", Act(A::Filter(FilterKind::Posterize))),
+        c("invert", "Image", "Invert", "Ctrl+I", "=", Act(A::Invert)),
+        c("desaturate", "Image", "Desaturate", "Ctrl+Shift+U", "=", Act(A::Desaturate)),
+        c("gradient_map", "Image", "Gradient map", "", "=", Act(A::Filter(FilterKind::GradientMap))),
+        c("blur", "Filter", "Gaussian blur", "", "=", Act(A::Filter(FilterKind::Blur))),
+        c("sharpen", "Filter", "Sharpen", "", "=", Act(A::Filter(FilterKind::Sharpen))),
+        c("unsharp", "Filter", "Unsharp mask", "", "=", Act(A::Filter(FilterKind::Unsharp))),
+        c("motion_blur", "Filter", "Motion blur", "", "=", Act(A::Filter(FilterKind::MotionBlur))),
+        c("noise", "Filter", "Add noise", "", "=", Act(A::Filter(FilterKind::Noise))),
+        c("pixelate", "Filter", "Pixelate", "", "=", Act(A::Filter(FilterKind::Pixelate))),
+        c("select_all", "Select", "Select all", "Ctrl+A", "=", Act(A::SelectAll)),
+        c("deselect", "Select", "Deselect", "Ctrl+D", "Ctrl+Shift+A", Act(A::Deselect)),
+        c("invert_sel", "Select", "Invert selection", "Ctrl+Shift+I", "=", Act(A::InvertSel)),
+        c("layer_pixels", "Select", "Layer pixels", "", "=", Act(A::SelectLayerPixels)),
+        c("grow", "Select", "Grow selection", "", "=", Act(A::SelModifyDialog(0))),
+        c("shrink", "Select", "Shrink selection", "", "=", Act(A::SelModifyDialog(1))),
+        c("feather", "Select", "Feather selection", "Shift+F6", "=", Act(A::SelModifyDialog(2))),
+        c("fit", "View", "Fit to window", "Ctrl+0", "2", Act(A::Fit)),
+        c("actual", "View", "Actual pixels", "Ctrl+1", "1|Ctrl+0", Act(A::ActualSize)),
+        c("zoom_in", "View", "Zoom in", "Ctrl+Plus|Ctrl+=", "=", Act(A::ZoomIn)),
+        c("zoom_out", "View", "Zoom out", "Ctrl+-", "=", Act(A::ZoomOut)),
+        c("rot_left", "View", "Rotate view left", "Alt+Left", "4|Ctrl+[", Act(A::RotateBy(-15.0))),
+        c("rot_right", "View", "Rotate view right", "Alt+Right", "6|Ctrl+]", Act(A::RotateBy(15.0))),
+        c("rot_reset", "View", "Reset rotation", "Shift+R", "5", Act(A::ResetRotation)),
+        c("mirror", "View", "Mirror view", "F", "M", Act(A::FlipView)),
+        c("toggle_ui", "View", "Hide all panels", "Tab", "=", Act(A::ToggleUi)),
+        c("focus", "View", "Focus mode", "F11", "Ctrl+Shift+F|F11", Act(A::FocusMode)),
+        c("palette", "View", "Command palette", "Ctrl+Shift+P|Ctrl+F", "Ctrl+Enter|Ctrl+Shift+P", Act(A::CommandPalette)),
+        c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", "=", Act(A::ToggleDock)),
+        c("grid", "View", "Show grid", "Ctrl+'", "Ctrl+Shift+'", Act(A::ToggleGrid)),
+        c("guides", "View", "Show guides", "Ctrl+;", "=", Act(A::ToggleGuides)),
+        c("rulers", "View", "Show rulers", "Ctrl+R", "", Act(A::ToggleRulers)),
+        c("clear_guides", "View", "Clear guides", "", "=", Act(A::ClearGuides)),
+        c("navigator", "View", "Navigator", "", "=", Act(A::ToggleNavigator)),
+        c("reference", "View", "Reference image", "", "=", Act(A::OpenReference)),
+        c("persp_off", "View", "Perspective guide off", "", "=", Act(A::Perspective(0))),
+        c("persp_1", "View", "Perspective guide, one point", "", "=", Act(A::Perspective(1))),
+        c("persp_2", "View", "Perspective guide, two point", "", "=", Act(A::Perspective(2))),
+        c("persp_3", "View", "Perspective guide, three point", "", "=", Act(A::Perspective(3))),
+        c("theme_dark", "View", "Dark theme", "", "=", Act(A::Theme(Some(false)))),
+        c("theme_light", "View", "Light theme", "", "=", Act(A::Theme(Some(true)))),
+        c("theme_system", "View", "Theme like Windows", "", "=", Act(A::Theme(None))),
+        c("ws_painting", "View", "Workspace: Painting", "", "=", Act(A::Workspace("Painting".into()))),
+        c("ws_editing", "View", "Workspace: Editing", "", "=", Act(A::Workspace("Editing".into()))),
+        c("ws_save", "View", "Save workspace as", "", "=", Act(A::SaveWorkspaceDialog)),
+        c("t_brush", "Tools", "Brush", "B", "=", T(Tool::Brush)),
+        c("t_eraser", "Tools", "Eraser", "E", "=", T(Tool::Eraser)),
+        c("t_fill", "Tools", "Fill", "G", "F", T(Tool::Fill)),
+        c("t_gradient", "Tools", "Gradient", "Shift+G", "G", T(Tool::Gradient)),
+        c("t_picker", "Tools", "Eyedropper", "I", "P", T(Tool::Picker)),
+        c("t_move", "Tools", "Move", "V", "T", T(Tool::Move)),
+        c("t_rect", "Tools", "Rectangle select", "M", "Ctrl+R", T(Tool::RectSel)),
+        c("t_ellipse", "Tools", "Ellipse select", "Shift+M", "J", T(Tool::EllipseSel)),
+        c("t_lasso", "Tools", "Lasso", "L", "=", T(Tool::Lasso)),
+        c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", "=", T(Tool::LassoFill)),
+        c("t_wand", "Tools", "Magic wand", "W", "=", T(Tool::Wand)),
+        c("t_shape", "Tools", "Line and shapes", "U", "=", T(Tool::Shape)),
+        c("t_text", "Tools", "Text", "T", "", T(Tool::Text)),
+        c("t_hand", "Tools", "Hand", "H", "=", T(Tool::Hand)),
+        c("t_zoom", "Tools", "Zoom", "Z", "=", T(Tool::Zoom)),
+        c("swap", "Colour", "Swap colours", "X", "=", Target::SwapColors),
+        c("reset", "Colour", "Black and white", "D", "=", Target::ResetColors),
+        c("tip", "Brush", "Define brush tip from selection", "", "=", Act(A::DefineTip)),
+        c("texture", "Brush", "Define paper texture from selection", "", "=", Act(A::DefineTexture)),
+        c("save_palette", "Colour", "Save palette", "", "=", Act(A::SavePalette)),
+        c("import_palette", "Colour", "Import palette", "", "=", Act(A::ImportPalette)),
+        c("smaller", "Brush", "Brush smaller", "[", "=", Act(A::BrushSize(false))),
+        c("bigger", "Brush", "Brush bigger", "]", "=", Act(A::BrushSize(true))),
+        c("softer", "Brush", "Brush softer", "Shift+[", "=", Act(A::BrushHardness(false))),
+        c("harder", "Brush", "Brush harder", "Shift+]", "=", Act(A::BrushHardness(true))),
+        c("opacity_down", "Brush", "Less opacity", "", "I", Act(A::OpacityStep(false))),
+        c("opacity_up", "Brush", "More opacity", "", "O", Act(A::OpacityStep(true))),
+        c("opacity_10", "Brush", "Opacity 10%", "1", "", Act(A::Opacity(1))),
+        c("opacity_20", "Brush", "Opacity 20%", "2", "", Act(A::Opacity(2))),
+        c("opacity_30", "Brush", "Opacity 30%", "3", "", Act(A::Opacity(3))),
+        c("opacity_40", "Brush", "Opacity 40%", "4", "", Act(A::Opacity(4))),
+        c("opacity_50", "Brush", "Opacity 50%", "5", "", Act(A::Opacity(5))),
+        c("opacity_60", "Brush", "Opacity 60%", "6", "", Act(A::Opacity(6))),
+        c("opacity_70", "Brush", "Opacity 70%", "7", "", Act(A::Opacity(7))),
+        c("opacity_80", "Brush", "Opacity 80%", "8", "", Act(A::Opacity(8))),
+        c("opacity_90", "Brush", "Opacity 90%", "9", "", Act(A::Opacity(9))),
+        c("opacity_100", "Brush", "Opacity 100%", "0", "", Act(A::Opacity(10))),
+        c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
+        c("about", "Help", "About Fude", "", "=", Act(A::About)),
     ]
 }
 
@@ -117,6 +226,7 @@ pub fn combo(ctrl: bool, shift: bool, alt: bool, key: &str) -> String {
 
 pub struct Keymap {
     pub cmds: Vec<Cmd>,
+    pub profile: Profile,
     /// Keys per command (index into `cmds`), several allowed.
     keys: Vec<Vec<String>>,
     lookup: HashMap<String, usize>,
@@ -125,16 +235,17 @@ pub struct Keymap {
 impl Keymap {
     pub fn new(settings: &crate::settings::Settings) -> Self {
         let cmds = commands();
+        let profile = Profile::load(settings);
         let keys = cmds
             .iter()
             .map(|c| {
                 let k = format!("key.{}", c.id);
                 let stored = settings.text(&k);
-                let src = if settings.has(&k) { stored } else { c.default };
+                let src = if settings.has(&k) { stored } else { c.default_for(profile) };
                 split(src)
             })
             .collect();
-        let mut m = Self { cmds, keys, lookup: HashMap::new() };
+        let mut m = Self { cmds, profile, keys, lookup: HashMap::new() };
         m.rebuild();
         m
     }
@@ -190,9 +301,16 @@ impl Keymap {
         self.rebuild();
     }
 
+    /// Switches between the Photoshop and Krita keys; own changes are dropped.
+    pub fn set_profile(&mut self, p: Profile, settings: &mut crate::settings::Settings) {
+        self.profile = p;
+        settings.set("key_profile", p.key());
+        self.reset_all(settings);
+    }
+
     pub fn reset_all(&mut self, settings: &mut crate::settings::Settings) {
         for (i, c) in self.cmds.iter().enumerate() {
-            self.keys[i] = split(c.default);
+            self.keys[i] = split(c.default_for(self.profile));
             settings.remove(&format!("key.{}", c.id));
         }
         self.rebuild();
@@ -207,14 +325,44 @@ fn split(s: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// In both profiles: no key does two things, no key is one fude keeps for itself,
+    /// and no Alt+letter hides a menu.
     #[test]
     fn defaults_have_no_clashes() {
-        let mut seen = HashMap::new();
-        for c in commands() {
-            for k in split(c.default) {
-                assert!(seen.insert(k.clone(), c.id).is_none(), "{k} used twice");
+        for p in [Profile::Photoshop, Profile::Krita] {
+            let mut seen = HashMap::new();
+            for c in commands() {
+                for k in split(c.default_for(p)) {
+                    assert!(seen.insert(k.clone(), c.id).is_none(), "{p:?}: {k} used twice");
+                    assert!(!RESERVED.contains(&k.as_str()), "{p:?}: {k} is reserved");
+                    let menu_letter = k.strip_prefix("Alt+").is_some_and(|r| r.len() == 1 && r.as_bytes()[0].is_ascii_alphabetic());
+                    assert!(!menu_letter, "{p:?}: {k} would hide a menu");
+                }
             }
         }
+    }
+
+    #[test]
+    fn ids_are_unique_and_actions_appear_once() {
+        let cmds = commands();
+        let mut ids = HashMap::new();
+        for c in &cmds {
+            assert!(ids.insert(c.id, ()).is_none(), "id {} twice", c.id);
+        }
+        for (i, a) in cmds.iter().enumerate() {
+            if let Target::Act(x) = &a.target {
+                assert!(!cmds[i + 1..].iter().any(|b| matches!(&b.target, Target::Act(y) if y == x)), "{} twice", a.id);
+            }
+        }
+    }
+
+    #[test]
+    fn krita_profile_follows_krita() {
+        let k = |id: &str| commands().into_iter().find(|c| c.id == id).unwrap().default_for(Profile::Krita);
+        assert_eq!(k("mirror"), "M");
+        assert_eq!(k("t_picker"), "P");
+        assert_eq!(k("deselect"), "Ctrl+Shift+A");
+        assert_eq!(k("undo"), "Ctrl+Z");
     }
 
     #[test]

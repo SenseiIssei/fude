@@ -328,6 +328,15 @@ pub enum Action {
     TransformCancel,
     ClearLayer,
     FillFg,
+    FillBg,
+    /// Makes the layer above (true) or below the active one active, skipping folded groups.
+    StepLayer(bool),
+    /// Brush size and hardness one step up (true) or down.
+    BrushSize(bool),
+    BrushHardness(bool),
+    /// Brush opacity in tenths (1 = 10 %, 10 = 100 %), or one tenth up or down.
+    Opacity(u8),
+    OpacityStep(bool),
     SelectAll,
     Deselect,
     InvertSel,
@@ -2060,6 +2069,20 @@ impl App {
         self.mods = m;
     }
 
+    /// A character key with modifiers for the self test, through the keyboard path.
+    /// `altgr` marks it as typed with AltGr (which Windows reports as Ctrl+Alt).
+    pub(crate) fn key_test(&mut self, ch: &str, ctrl: bool, shift: bool, alt: bool, altgr: bool) {
+        let old = self.mods;
+        let mut m = winit::keyboard::ModifiersState::empty();
+        m.set(winit::keyboard::ModifiersState::CONTROL, ctrl || altgr);
+        m.set(winit::keyboard::ModifiersState::SHIFT, shift);
+        m.set(winit::keyboard::ModifiersState::ALT, alt || altgr);
+        self.mods = m;
+        self.shortcut_with(&Key::Character(ch.into()), false, altgr);
+        self.mods = old;
+        self.run_actions();
+    }
+
     /// A key press for the self test, through the same path as the keyboard.
     pub(crate) fn shortcut_test(&mut self, k: NamedKey) {
         self.shortcut(&Key::Named(k), false);
@@ -2166,18 +2189,16 @@ impl App {
                 }
                 match &event.logical_key {
                     Key::Named(NamedKey::Space) => self.space = down,
-                    Key::Character(c) if c.eq_ignore_ascii_case("r") && !self.mods.control_key() => {
+                    Key::Character(c) if c.eq_ignore_ascii_case("r") && !self.mods.control_key() && !self.mods.shift_key() => {
                         if !self.ctx.egui_wants_keyboard_input() {
-                            if down && self.mods.shift_key() {
-                                self.actions.push(Action::ResetRotation);
-                            }
                             self.rkey = down;
                         }
                     }
                     _ => {}
                 }
                 if down && !self.ctx.egui_wants_keyboard_input() {
-                    self.shortcut(&event.logical_key, event.repeat);
+                    let key = Self::shortcut_key(event, self.mods);
+                    self.shortcut_with(&key.0, event.repeat, key.1);
                 }
             }
             // Windows switched between light and dark (WM_SETTINGCHANGE, no polling).
@@ -2229,10 +2250,38 @@ impl App {
                 NamedKey::F10 => "F10".into(),
                 NamedKey::F11 => "F11".into(),
                 NamedKey::F12 => "F12".into(),
+                NamedKey::ArrowLeft => "Left".into(),
+                NamedKey::ArrowRight => "Right".into(),
+                NamedKey::ArrowUp => "Up".into(),
+                NamedKey::ArrowDown => "Down".into(),
+                NamedKey::Enter => "Enter".into(),
                 _ => return None,
             },
             _ => return None,
         })
+    }
+
+    fn set_opacity(&mut self, v: f32) {
+        self.current_brush_mut().opacity = v;
+        self.say(format!("Opacity {}%", (v * 100.0).round() as i32));
+    }
+
+    /// The next layer up or down the layer list, as shown: rows inside folded groups are skipped.
+    fn step_layer(&mut self, up: bool) {
+        let n = self.canvas.layers.len();
+        let mut folded = vec![false; n];
+        for i in (0..n).rev() {
+            let p = self.canvas.layers[i].parent;
+            if let Some(j) = self.canvas.index_of(p).filter(|&j| p != 0 && j > i) {
+                folded[i] = folded[j] || !self.canvas.layers[j].open;
+            }
+        }
+        let a = self.canvas.active;
+        let next = if up { (a + 1..n).find(|&i| !folded[i]) } else { (0..a).rev().find(|&i| !folded[i]) };
+        if let Some(i) = next {
+            self.canvas.active = i;
+            self.canvas.edit_mask = false;
+        }
     }
 
     /// Runs a keymap command.
@@ -2253,17 +2302,37 @@ impl App {
         }
     }
 
+    /// The key a shortcut is named after, and whether it came through AltGr. Keys are
+    /// named without Shift (Shift+[ is "Shift+[", not "{"), except for characters typed
+    /// with AltGr (Ctrl+Alt on Windows), which count as the character alone: on a German
+    /// keyboard AltGr+8 is "[" and resizes the brush.
+    fn shortcut_key(event: &winit::event::KeyEvent, mods: winit::keyboard::ModifiersState) -> (Key, bool) {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        let bare = event.key_without_modifiers();
+        match (&event.logical_key, &bare) {
+            (Key::Character(typed), Key::Character(plain)) if mods.control_key() && mods.alt_key() && typed.to_lowercase() != plain.to_lowercase() => (event.logical_key.clone(), true),
+            (Key::Character(_), Key::Character(_)) => (bare, false),
+            _ => (event.logical_key.clone(), false),
+        }
+    }
+
     fn shortcut(&mut self, key: &Key, repeat: bool) {
-        let ctrl = self.mods.control_key();
+        self.shortcut_with(key, repeat, false);
+    }
+
+    fn shortcut_with(&mut self, key: &Key, repeat: bool, altgr: bool) {
+        let ctrl = self.mods.control_key() && !altgr;
         let shift = self.mods.shift_key();
-        let alt = self.mods.alt_key();
+        let alt = self.mods.alt_key() && !altgr;
         // Waiting for a key in the preferences: this press becomes the binding.
         if let Some(i) = self.key_capture {
             if let Key::Named(NamedKey::Escape) = key {
                 self.key_capture = None;
             } else if let Some(k) = Self::key_name(key) {
                 let combo = crate::keys::combo(ctrl, shift, alt, &k);
-                if let Some(lost) = self.keymap.assign(i, combo.clone(), &mut self.settings) {
+                if crate::keys::RESERVED.contains(&combo.as_str()) {
+                    self.say(format!("{combo} is kept for panning, turning the view and moving between areas"));
+                } else if let Some(lost) = self.keymap.assign(i, combo.clone(), &mut self.settings) {
                     self.say(format!("{combo} was taken from \"{lost}\""));
                 }
                 self.key_capture = None;
@@ -2323,41 +2392,6 @@ impl App {
                     self.canvas.clear_selection();
                 }
                 None
-            }
-            Key::Character(c) => {
-                let c = c.to_ascii_lowercase();
-                match (ctrl, c.as_str()) {
-                    (true, _) => None,
-                    (false, k) => {
-                        let _ = alt;
-                        match k {
-                            "[" if shift => {
-                                let b = self.current_brush_mut();
-                                b.hardness = (b.hardness - 0.1).max(0.0);
-                            }
-                            "]" if shift => {
-                                let b = self.current_brush_mut();
-                                b.hardness = (b.hardness + 0.1).min(1.0);
-                            }
-                            "[" => {
-                                let b = self.current_brush_mut();
-                                b.size = (b.size / 1.15).max(1.0);
-                            }
-                            "]" => {
-                                let b = self.current_brush_mut();
-                                b.size = (b.size * 1.15).min(2000.0);
-                            }
-                            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && !repeat => {
-                                let n = (d.as_bytes()[0] - b'0') as f32;
-                                let v = if n == 0.0 { 1.0 } else { n / 10.0 };
-                                self.current_brush_mut().opacity = v;
-                                self.say(format!("Opacity {}%", (v * 100.0) as i32));
-                            }
-                            _ => {}
-                        }
-                        None
-                    }
-                }
             }
             _ => None,
         };
@@ -2666,6 +2700,24 @@ impl App {
             Action::FillFg => {
                 let style = StrokeStyle::plain(self.color, 1.0, false);
                 self.canvas.apply_full(&mut self.gpu, style, "Fill");
+            }
+            Action::FillBg => {
+                let style = StrokeStyle::plain(self.bg, 1.0, false);
+                self.canvas.apply_full(&mut self.gpu, style, "Fill with background");
+            }
+            Action::StepLayer(up) => self.step_layer(up),
+            Action::BrushSize(up) => {
+                let b = self.current_brush_mut();
+                b.size = if up { (b.size * 1.15).min(2000.0) } else { (b.size / 1.15).max(1.0) };
+            }
+            Action::BrushHardness(up) => {
+                let b = self.current_brush_mut();
+                b.hardness = (b.hardness + if up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
+            }
+            Action::Opacity(n) => self.set_opacity(n as f32 / 10.0),
+            Action::OpacityStep(up) => {
+                let v = self.current_brush_mut().opacity;
+                self.set_opacity(((v * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(1.0, 10.0) / 10.0);
             }
             Action::SelectAll => {
                 let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
