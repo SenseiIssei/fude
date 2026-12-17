@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Painting and editing
+
+- Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
+  file, old and new versions, become brush presets with their names and spacing.
+
 ## 0.2.0 (not released yet)
 
 A new, calmer interface, adjustment layers, a full set of shortcuts and a few tools that
