@@ -92,8 +92,9 @@ impl Canvas {
             style.color = [1.0; 3];
         }
         self.stroke_prep(gpu, &style);
-        let ceil = crate::dynamics::Ceiling::for_stroke(gpu, self.w, self.h, style.ceiling);
-        self.stroke = Some(ActiveStroke { style, layer: QM_LAYER, on_mask: true, bounds: IRect::EMPTY, mask_full: false, smudge: None, ceil });
+        let wants = crate::dynamics::Wants { colors: None, ..style.extra };
+        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
+        self.stroke = Some(ActiveStroke { style, layer: QM_LAYER, on_mask: true, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra });
         true
     }
 

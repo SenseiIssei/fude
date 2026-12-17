@@ -129,8 +129,8 @@ pub struct Gpu {
 
     pub stamp_pipeline: wgpu::RenderPipeline,
     pub stamp_layout: wgpu::BindGroupLayout,
-    /// Pipelines for opacity from pressure, made the first time a brush uses it.
-    pub ceil: std::cell::OnceCell<crate::dynamics::CeilGpu>,
+    /// Pipelines for brush dynamics, made the first time a brush uses them.
+    pub dynamics: std::cell::OnceCell<crate::dynamics::DynGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -284,6 +284,8 @@ pub mod cflag {
     pub const STROKE_MASK: u32 = 1024;
     /// An adjustment layer: `layer_tex` is its table, applied to what is below.
     pub const ADJUST: u32 = 2048;
+    /// The live stroke's colour comes per pixel from binding 6 (colour dynamics).
+    pub const STROKE_COLORS: u32 = 4096;
 }
 
 #[repr(C)]
@@ -561,7 +563,7 @@ impl Gpu {
         });
         let comp_tlayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite textures"),
-            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false)],
+            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false), tex_entry(6, false)],
         });
         let comp_pipeline = fullscreen_pipeline(
             &device,
@@ -684,7 +686,7 @@ impl Gpu {
             linear,
             stamp_pipeline,
             stamp_layout,
-            ceil: std::cell::OnceCell::new(),
+            dynamics: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

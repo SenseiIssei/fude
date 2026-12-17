@@ -13,6 +13,8 @@
 - Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
   touch paints lighter and does not build up when you go over the same spot, and it never
   lightens what a firmer touch painted in the same stroke.
+- Colour dynamics (Brush settings, "Colour: ..."): every dab gets its own colour, with hue,
+  saturation and brightness jitter and a mix towards the background colour.
 
 ## 0.2.0 (not released yet)
 

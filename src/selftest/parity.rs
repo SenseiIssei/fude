@@ -31,7 +31,7 @@ impl App {
 
     /// Opacity from pressure: a light stroke stays light however many dabs overlap, and
     /// crossing a darker part of the stroke does not lighten it.
-    fn brush_dynamics(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+    fn brush_dynamics(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         let old = (self.brush.clone(), self.tool, self.color);
         self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
         self.test_frame();
@@ -56,7 +56,7 @@ impl App {
         self.pointer_up(self.pen([200.0, 160.0], 0.3));
         self.test_frame();
         let (crossed, light2) = (self.comp_px(200, 200), self.comp_px(200, 170));
-        let pipes = self.gpu.ceil.get().is_some();
+        let pipes = self.gpu.dynamics.get().is_some();
         // Flow from pressure for comparison: the same light line builds up much darker.
         self.brush.opacity_pressure = 0.0;
         self.brush.flow_pressure = 1.0;
@@ -85,6 +85,45 @@ impl App {
         self.pressure_line([400.0, 1200.0], [2600.0, 1200.0], 0.3);
         let big_plain = t0.elapsed().as_secs_f32() * 1000.0;
         check(r, self.comp_px(1500, 1000)[0] < 200, &format!("opacity from pressure, cost per line with 4 frames: {again:.1} ms at 400 x 300; {big:.1} ms at 3000 x 2000 ({big_plain:.1} ms without)"));
+
+        // Colour dynamics: dabs between the foreground and background colour, at the
+        // brush opacity, one undo step, nothing left over after the stroke.
+        let old_bg = self.bg;
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        (self.color, self.bg) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        self.brush = Brush { size: 24.0, hardness: 1.0, flow: 1.0, opacity: 1.0, size_pressure: 0.0, spacing: 0.6, smoothing: 0.0, bg_jitter: 1.0, ..Brush::base("Test") };
+        let steps = self.canvas.undo.len();
+        let t0 = Instant::now();
+        self.pressure_line([30.0, 80.0], [370.0, 80.0], 1.0);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let px: Vec<[u8; 4]> = (0..12).map(|k| self.layer_px(40 + k * 28, 80)).collect();
+        let reds: Vec<u8> = px.iter().map(|p| p[0]).collect();
+        let spread = reds.iter().max().unwrap() - reds.iter().min().unwrap();
+        let pure = px.iter().all(|p| p[1] < 20 && p[3] > 240 && (p[0] as u32 + p[2] as u32) > 200);
+        let one_step = self.canvas.undo.len() == steps + 1 && self.canvas.stroke.is_none();
+        // Hue jitter at half opacity: other hues, and the layer only half covered.
+        self.brush = Brush { opacity: 0.5, hue_jitter: 1.0, bg_jitter: 0.0, ..self.brush.clone() };
+        self.pressure_line([30.0, 200.0], [370.0, 200.0], 1.0);
+        let hues: Vec<[u8; 4]> = (0..12).map(|k| self.layer_px(40 + k * 28, 200)).collect();
+        let half = hues.iter().all(|p| (110..=145).contains(&p[3]));
+        self.brush = Brush { opacity: 1.0, spacing: 0.1, hue_jitter: 0.3, val_jitter: 0.4, bg_jitter: 0.5, ..self.brush.clone() };
+        let t0 = Instant::now();
+        self.pressure_line([30.0, 140.0], [370.0, 140.0], 1.0);
+        let again = t0.elapsed().as_secs_f32() * 1000.0;
+        self.brush.size = 60.0;
+        self.test_stroke(260.0, 40.0, 360.0, 25.0);
+        self.test_frame();
+        let _ = self.shot(&dir.join("colour-dynamics.png"));
+        let other = hues.iter().filter(|p| p[1] > 40 || p[2] > 40).count();
+        check(
+            r,
+            spread > 80 && pure && one_step && half && other >= 4,
+            &format!("colour dynamics: dabs between red and blue (red {reds:?}), with hue jitter {other} of 12 dabs another hue at half opacity (alpha {}), one undo step; {ms:.1} ms for the first line (pipeline made), {again:.1} ms for the next", hues[0][3]),
+        );
+        self.bg = old_bg;
         (self.brush, self.tool, self.color) = old;
     }
 
@@ -690,7 +729,7 @@ impl App {
         self.adjustment_layers(dir, r, check);
         self.liquify_check(dir, r, check);
         self.abr_import(dir, r, check);
-        self.brush_dynamics(r, check);
+        self.brush_dynamics(dir, r, check);
     }
 }
 

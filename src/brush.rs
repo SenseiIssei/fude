@@ -30,6 +30,13 @@ pub struct Brush {
     /// 0: pressure leaves the opacity alone, 1: light pressure paints nearly clear. Unlike
     /// flow, a light dab never builds up past its own opacity.
     pub opacity_pressure: f32,
+    /// Colour dynamics, each dab its own colour: hue (1 = the whole wheel), saturation and
+    /// brightness, each up to half of it either way, and how far towards the background
+    /// colour a dab may go.
+    pub hue_jitter: f32,
+    pub sat_jitter: f32,
+    pub val_jitter: f32,
+    pub bg_jitter: f32,
     pub grain: f32,
     pub grain_scale: f32,
     pub scatter: f32,
@@ -62,6 +69,11 @@ pub fn tips_dir() -> std::path::PathBuf {
 }
 
 impl Brush {
+    /// True when the dabs vary in colour.
+    pub fn colour_dynamics(&self) -> bool {
+        self.hue_jitter + self.sat_jitter + self.val_jitter + self.bg_jitter > 0.0 && !self.smudge
+    }
+
     pub fn base(name: &str) -> Self {
         Self {
             name: name.into(),
@@ -76,6 +88,10 @@ impl Brush {
             size_pressure: 0.85,
             flow_pressure: 0.0,
             opacity_pressure: 0.0,
+            hue_jitter: 0.0,
+            sat_jitter: 0.0,
+            val_jitter: 0.0,
+            bg_jitter: 0.0,
             grain: 0.0,
             grain_scale: 2.0,
             scatter: 0.0,
@@ -96,7 +112,8 @@ impl Brush {
         let f = [
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
-            self.angle_jitter, self.smoothing, self.opacity_pressure,
+            self.angle_jitter, self.smoothing, self.opacity_pressure, self.hue_jitter, self.sat_jitter, self.val_jitter,
+            self.bg_jitter,
         ];
         let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
         let mode = match self.angle_mode {
@@ -137,6 +154,10 @@ impl Brush {
             angle_jitter: f[13].clamp(0.0, 1.0),
             smoothing: f[14].clamp(0.0, 1.0),
             opacity_pressure: f.get(15).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            hue_jitter: f.get(16).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            sat_jitter: f.get(17).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            val_jitter: f.get(18).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            bg_jitter: f.get(19).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             angle_mode: match num(2) {
                 1 => AngleMode::Direction,
                 2 => AngleMode::Tilt,

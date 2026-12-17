@@ -1931,6 +1931,20 @@ Right click removes it" } else { "" };
             ui.label("Pressure: opacity").tip("Light pressure paints lighter, and going over the same spot does not build it up");
             pct_slider(ui, &mut b.opacity_pressure, "");
             ui.end_row();
+            if !b.smudge {
+                ui.label("Colour: hue").tip("Each dab gets its own colour: how far its hue may wander around the wheel");
+                pct_slider(ui, &mut b.hue_jitter, "");
+                ui.end_row();
+                ui.label("Colour: saturation").tip("How much each dab's saturation may vary");
+                pct_slider(ui, &mut b.sat_jitter, "");
+                ui.end_row();
+                ui.label("Colour: brightness").tip("How much each dab's brightness may vary");
+                pct_slider(ui, &mut b.val_jitter, "");
+                ui.end_row();
+                ui.label("Colour: background").tip("How far each dab may go towards the background colour");
+                pct_slider(ui, &mut b.bg_jitter, "");
+                ui.end_row();
+            }
             ui.label("Tip");
             let tip_name = |b: &crate::brush::Brush| match b.tip {
                 crate::brush::TIP_IMAGE => "Picture".to_string(),

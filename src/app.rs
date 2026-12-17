@@ -1386,7 +1386,14 @@ impl App {
             grain_scale: b.grain_scale,
             tip: self.tip_on,
             paper: self.paper_on,
-            ceiling: b.opacity_pressure > 0.0,
+            extra: crate::dynamics::Wants {
+                ceiling: b.opacity_pressure > 0.0,
+                colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
+                    fg: self.color,
+                    bg: self.bg,
+                    jitter: [b.hue_jitter, b.sat_jitter, b.val_jitter, b.bg_jitter],
+                }),
+            },
         }
     }
 

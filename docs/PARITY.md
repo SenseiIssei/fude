@@ -26,7 +26,7 @@ line are the P2 items.
 | Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
 | Scatter, size and angle jitter | yes | yes | yes | Done |
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
-| Colour dynamics (hue / value jitter per dab) | yes | yes | no | P2 |
+| Colour dynamics (hue / value jitter per dab) | yes | yes | yes: hue, saturation, brightness and towards the background colour, per dab, with the stroke's opacity, selection and lock alpha | Done |
 | Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
 | Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | no | P2 |
 | Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |

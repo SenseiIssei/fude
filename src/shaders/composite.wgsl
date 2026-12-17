@@ -29,6 +29,8 @@ const CLIP: u32 = 256u;
 const LMASK: u32 = 512u;
 const STROKE_MASK: u32 = 1024u;
 const ADJUST: u32 = 2048u;
+// The stroke's colour comes per pixel from scol_tex (colour dynamics).
+const STROKE_COLORS: u32 = 4096u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -37,6 +39,7 @@ const ADJUST: u32 = 2048u;
 @group(1) @binding(3) var sel_tex: texture_2d<f32>;
 @group(1) @binding(4) var clip_tex: texture_2d<f32>;
 @group(1) @binding(5) var lmask_tex: texture_2d<f32>;
+@group(1) @binding(6) var scol_tex: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -198,12 +201,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             m = m * textureLoad(sel_tex, p, 0).r;
         }
         let a = clamp(m, 0.0, 1.0) * u.stroke_opacity;
+        var sc = u.color.rgb;
+        if ((u.flags & STROKE_COLORS) != 0u) {
+            let c = textureLoad(scol_tex, p, 0);
+            if (c.a > 0.0) {
+                sc = clamp(c.rgb / c.a, vec3(0.0), vec3(1.0));
+            }
+        }
         if ((u.flags & ERASE) != 0u) {
             l = l * (1.0 - a);
         } else if ((u.flags & LOCK_ALPHA) != 0u) {
-            l = vec4(mix(l.rgb, u.color.rgb * l.a, a), l.a);
+            l = vec4(mix(l.rgb, sc * l.a, a), l.a);
         } else {
-            l = vec4(u.color.rgb * a, a) + l * (1.0 - a);
+            l = vec4(sc * a, a) + l * (1.0 - a);
         }
     }
     if ((u.flags & OUT_LAYER) != 0u) {
