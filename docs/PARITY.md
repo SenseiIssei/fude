@@ -11,8 +11,9 @@ what painters working with a pen tablet miss first when they switch.
 - **Not planned**: left out on purpose. fude has no AI features, not even with local models.
 
 Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
-fill. They touch line art and painting in every session and cost no memory until used.
-Next in line: ABR brush import.
+fill, then adjustment layers, liquify and ABR brush import. They touch line art and
+painting in every session and cost no memory until used. Every P1 item is done; next in
+line are the P2 items.
 
 ## Painting
 
@@ -25,12 +26,12 @@ Next in line: ABR brush import.
 | Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
 | Scatter, size and angle jitter | yes | yes | yes | Done |
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
-| Colour dynamics (hue / value jitter per dab) | yes | yes | no | P2 |
-| Opacity from pressure (separate from flow) | yes | yes | flow pressure only | P2 |
-| Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | no | P2 |
+| Colour dynamics (hue / value jitter per dab) | yes | yes | yes: hue, saturation, brightness and towards the background colour, per dab, with the stroke's opacity, selection and lock alpha | Done |
+| Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
+| Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | yes: smudge brushes with a paint load; the brush colour mixes with the paint it drags along and runs out along the stroke ("Wet Mix" preset) | Done |
 | Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
-| ABR brush import | yes (native) | yes (sampled tips) | no | P1 |
+| ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); dynamics are left to fude's own settings | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
 | Wrap around mode for seamless textures | pattern preview | yes | no | P3 |

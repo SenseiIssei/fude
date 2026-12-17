@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn radial_turns_each_dab_around_the_centre() {
-        let st = StampInstance { pos: [10.0, 0.0], radius: 1.0, angle: 0.0, roundness: 1.0, hardness: 1.0, flow: 1.0, pad: 0.0 };
+        let st = StampInstance { pos: [10.0, 0.0], radius: 1.0, angle: 0.0, roundness: 1.0, hardness: 1.0, flow: 1.0, opacity: 1.0, seed: 0.0 };
         let mut v = vec![st];
         radial(&mut v, 0, 4, [0.0, 0.0]);
         assert_eq!(v.len(), 4);

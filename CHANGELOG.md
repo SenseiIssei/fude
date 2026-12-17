@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### Painting and editing
+
 - Polygonal lasso: press L again to switch between freehand and polygon. Alt in the freehand
   lasso draws straight lines, as in Photoshop.
 - Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
@@ -11,8 +13,23 @@
 - Selection changes are undo steps: new, added, inverted and dropped selections, and
   strokes painted in quick mask, also after leaving it.
 - A window in the background no longer wakes up for every mouse move on the screen.
+- Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
+  file, old and new versions, become brush presets with their names and spacing.
+- Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
+  touch paints lighter and does not build up when you go over the same spot, and it never
+  lightens what a firmer touch painted in the same stroke.
+- Colour dynamics (Brush settings, "Colour: ..."): every dab gets its own colour, with hue,
+  saturation and brightness jitter and a mix towards the background colour.
+- Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
+  it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
+  (saved presets keep theirs; Factory presets brings it in).
 
-## 0.2.0 (not released yet)
+### Fixed
+
+- A smudge that started over the right or bottom edge of the picture could leave thin
+  see-through stripes there.
+
+## 0.2.0 (17 December 2026)
 
 A new, calmer interface, adjustment layers, a full set of shortcuts and a few tools that
 painters miss first when they come from Krita or Photoshop.

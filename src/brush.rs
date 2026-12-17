@@ -27,6 +27,19 @@ pub struct Brush {
     /// 0: pressure leaves the size alone, 1: zero pressure means zero size.
     pub size_pressure: f32,
     pub flow_pressure: f32,
+    /// 0: pressure leaves the opacity alone, 1: light pressure paints nearly clear. Unlike
+    /// flow, a light dab never builds up past its own opacity.
+    pub opacity_pressure: f32,
+    /// Colour dynamics, each dab its own colour: hue (1 = the whole wheel), saturation and
+    /// brightness, each up to half of it either way, and how far towards the background
+    /// colour a dab may go.
+    pub hue_jitter: f32,
+    pub sat_jitter: f32,
+    pub val_jitter: f32,
+    pub bg_jitter: f32,
+    /// Smudge brushes: how much of the brush colour each dab mixes into the paint it
+    /// drags along (wet mixing). 0 only smears.
+    pub paint_load: f32,
     pub grain: f32,
     pub grain_scale: f32,
     pub scatter: f32,
@@ -59,7 +72,12 @@ pub fn tips_dir() -> std::path::PathBuf {
 }
 
 impl Brush {
-    fn base(name: &str) -> Self {
+    /// True when the dabs vary in colour.
+    pub fn colour_dynamics(&self) -> bool {
+        self.hue_jitter + self.sat_jitter + self.val_jitter + self.bg_jitter > 0.0 && !self.smudge
+    }
+
+    pub fn base(name: &str) -> Self {
         Self {
             name: name.into(),
             size: 12.0,
@@ -72,6 +90,12 @@ impl Brush {
             angle_mode: AngleMode::Fixed,
             size_pressure: 0.85,
             flow_pressure: 0.0,
+            opacity_pressure: 0.0,
+            hue_jitter: 0.0,
+            sat_jitter: 0.0,
+            val_jitter: 0.0,
+            bg_jitter: 0.0,
+            paint_load: 0.0,
             grain: 0.0,
             grain_scale: 2.0,
             scatter: 0.0,
@@ -92,7 +116,8 @@ impl Brush {
         let f = [
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
-            self.angle_jitter, self.smoothing,
+            self.angle_jitter, self.smoothing, self.opacity_pressure, self.hue_jitter, self.sat_jitter, self.val_jitter,
+            self.bg_jitter, self.paint_load,
         ];
         let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
         let mode = match self.angle_mode {
@@ -132,6 +157,12 @@ impl Brush {
             size_jitter: f[12].clamp(0.0, 1.0),
             angle_jitter: f[13].clamp(0.0, 1.0),
             smoothing: f[14].clamp(0.0, 1.0),
+            opacity_pressure: f.get(15).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            hue_jitter: f.get(16).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            sat_jitter: f.get(17).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            val_jitter: f.get(18).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            bg_jitter: f.get(19).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            paint_load: f.get(20).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             angle_mode: match num(2) {
                 1 => AngleMode::Direction,
                 2 => AngleMode::Tilt,
@@ -199,6 +230,7 @@ pub fn presets() -> Vec<Brush> {
         Brush { size: 5.0, hardness: 0.7, flow: 0.7, flow_pressure: 0.8, size_pressure: 0.2, scatter: 6.0, size_jitter: 0.7, spacing: 0.05, smoothing: 0.0, ..Brush::base("Spray") },
         Brush { size: 40.0, hardness: 0.3, opacity: 0.85, flow_pressure: 0.8, size_pressure: 0.3, spacing: 0.06, smoothing: 0.2, smudge: true, ..Brush::base("Smudge") },
         Brush { size: 60.0, hardness: 0.0, opacity: 0.45, flow_pressure: 0.9, size_pressure: 0.2, spacing: 0.05, smoothing: 0.2, smudge: true, ..Brush::base("Blender") },
+        Brush { size: 36.0, hardness: 0.6, opacity: 0.9, flow_pressure: 0.6, size_pressure: 0.4, spacing: 0.04, smoothing: 0.2, smudge: true, paint_load: 0.5, ..Brush::base("Wet Mix") },
     ]
 }
 
@@ -464,7 +496,8 @@ impl StrokeEngine {
             roundness: b.roundness.clamp(0.05, 1.0),
             hardness: b.hardness.clamp(0.0, 1.0),
             flow: flow.clamp(0.0, 1.0),
-            pad: 0.0,
+            opacity: (1.0 - b.opacity_pressure * (1.0 - s.pressure)).clamp(0.0, 1.0),
+            seed: self.rand(),
         };
         out.push(base);
         if let Some(ax) = self.mirror_x {

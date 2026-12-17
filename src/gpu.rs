@@ -128,6 +128,9 @@ pub struct Gpu {
     pub linear: wgpu::Sampler,
 
     pub stamp_pipeline: wgpu::RenderPipeline,
+    pub stamp_layout: wgpu::BindGroupLayout,
+    /// Pipelines for brush dynamics, made the first time a brush uses them.
+    pub dynamics: std::cell::OnceCell<crate::dynamics::DynGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -226,7 +229,10 @@ pub struct StampInstance {
     pub roundness: f32,
     pub hardness: f32,
     pub flow: f32,
-    pub pad: f32,
+    /// Highest coverage the dab may leave (opacity from pressure), 1 for none.
+    pub opacity: f32,
+    /// A random number in 0..1 for per dab colour.
+    pub seed: f32,
 }
 
 #[repr(C)]
@@ -278,6 +284,8 @@ pub mod cflag {
     pub const STROKE_MASK: u32 = 1024;
     /// An adjustment layer: `layer_tex` is its table, applied to what is below.
     pub const ADJUST: u32 = 2048;
+    /// The live stroke's colour comes per pixel from binding 6 (colour dynamics).
+    pub const STROKE_COLORS: u32 = 4096;
 }
 
 #[repr(C)]
@@ -337,6 +345,11 @@ pub struct SmudgeUniform {
     pub strength: f32,
     pub flags: u32,
     pub origin: [i32; 2],
+    /// Wet mixing: the brush colour and how much of it each dab adds (0 only smears).
+    pub paint: [f32; 4],
+    /// Size of the part of tmp that holds the copy; reads stay inside it.
+    pub size: [i32; 2],
+    pub pad: [i32; 2],
 }
 
 #[repr(C)]
@@ -503,8 +516,8 @@ impl Gpu {
             bind_group_layouts: &[Some(&stamp_layout)],
             immediate_size: 0,
         });
-        const STAMP_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-            0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32
+        const STAMP_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+            0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32, 7 => Float32
         ];
         let stamp_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("stamp"),
@@ -555,7 +568,7 @@ impl Gpu {
         });
         let comp_tlayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite textures"),
-            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false)],
+            entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false), tex_entry(6, false)],
         });
         let comp_pipeline = fullscreen_pipeline(
             &device,
@@ -677,6 +690,8 @@ impl Gpu {
             arena,
             linear,
             stamp_pipeline,
+            stamp_layout,
+            dynamics: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

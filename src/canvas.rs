@@ -165,12 +165,14 @@ pub struct StrokeStyle {
     pub tip: bool,
     /// Use the paper texture instead of the built-in noise.
     pub paper: bool,
+    /// Opacity from pressure and colour dynamics (dynamics.rs).
+    pub extra: crate::dynamics::Wants,
 }
 
 impl StrokeStyle {
     /// A plain round stroke without grain.
     pub fn plain(color: [f32; 3], opacity: f32, erase: bool) -> Self {
-        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false }
+        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, extra: crate::dynamics::Wants { ceiling: false, colors: None } }
     }
 }
 
@@ -182,6 +184,8 @@ pub(crate) struct ActiveStroke {
     pub(crate) bounds: IRect,
     pub(crate) mask_full: bool,
     pub(crate) smudge: Option<Smudge>,
+    /// Opacity from pressure and colour dynamics: extra targets, only for such strokes.
+    pub(crate) extra: Option<Box<crate::dynamics::StrokeExtra>>,
 }
 
 /// A smudge stroke works on the layer directly, dab by dab.
@@ -193,6 +197,10 @@ pub(crate) struct Smudge {
     tmp_size: u32,
     last: Option<[f32; 2]>,
     strength: f32,
+    /// Brush colour and paint load for wet mixing.
+    paint: [f32; 4],
+    /// How far the stroke has gone, for the paint running out.
+    travel: f32,
 }
 
 /// A gradient being dragged out on the active layer.
@@ -1884,7 +1892,10 @@ impl Canvas {
         let id = layer.id;
         self.stroke_prep(gpu, &style);
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None });
+        // Painting a mask has no colours to vary.
+        let wants = crate::dynamics::Wants { colors: style.extra.colors.filter(|_| !on_mask), ..style.extra };
+        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra });
         true
     }
 
@@ -1908,8 +1919,9 @@ impl Canvas {
         );
     }
 
-    /// Starts a smudge stroke on the active layer. `strength` is the brush opacity.
-    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32) -> bool {
+    /// Starts a smudge stroke on the active layer. `strength` is the brush opacity, `paint`
+    /// the brush colour and how much of it each dab mixes in (wet mixing, 0 only smears).
+    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32, paint: [f32; 4]) -> bool {
         self.ensure_active_full(gpu);
         let Some(i) = self.paint_index().filter(|_| !self.qm_on) else { return false };
         let layer = &self.layers[i];
@@ -1925,8 +1937,8 @@ impl Canvas {
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
-        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength };
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge) });
+        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0 };
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None });
         true
     }
 
@@ -1993,9 +2005,12 @@ impl Canvas {
                     roundness: s.roundness,
                     angle: s.angle,
                     hardness: s.hardness,
-                    strength: (s.flow * sm.strength).clamp(0.0, 1.0),
+                    strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
                     flags: (has_sel as u32) | ((lock as u32) << 1),
                     origin: [src.x0, src.y0],
+                    paint: crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius),
+                    size: [cw as i32, ch as i32],
+                    pad: [0; 2],
                 };
                 let off = gpu.arena.push(&u);
                 let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
@@ -2046,7 +2061,9 @@ impl Canvas {
         for s in &self.pending {
             r.add_circle(s.pos[0], s.pos[1], s.radius);
         }
-        {
+        if let Some(c) = self.stroke.as_ref().and_then(|s| s.extra.as_ref()) {
+            c.draw(gpu, enc, &self.mask.view, &self.stamp_buf, self.pending.len() as u32, r.intersect(&self.full()));
+        } else {
             let mut pass = gpu::load_pass(enc, &self.mask.view, "stamps");
             pass.set_pipeline(&gpu.stamp_pipeline);
             pass.set_bind_group(0, &gpu.stamp_bind, &[]);
@@ -2107,7 +2124,7 @@ impl Canvas {
         }
         let off = gpu.arena.push(&u);
         let lmask = if on_mask { layer.mask.as_ref().map(|m| &m.view) } else { None };
-        let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None, lmask);
+        let bind = self.comp_bind_for(gpu, &self.comp[0].view, &layer.tex.view, None, lmask, Some(&st));
         // The baked result only needs a target as large as the stroke.
         let (format, pipeline) = if on_mask { (gpu::SEL_FORMAT, &gpu.comp_pipeline_r8) } else { (gpu::LAYER_FORMAT, &gpu.comp_pipeline) };
         let tmp = Tex::editable(&gpu.device, "commit", r.w(), r.h(), format);
@@ -2133,7 +2150,7 @@ impl Canvas {
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None });
+        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None, extra: None });
         self.end_stroke(gpu, label);
     }
 
@@ -2149,7 +2166,7 @@ impl Canvas {
         gpu.write_rgba(&self.mask.texture, r.x0 as u32, r.y0 as u32, r.w(), r.h(), bytemuck::cast_slice(&halfs), 2);
         self.pending.clear();
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None });
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None, extra: None });
         self.end_stroke(gpu, label);
     }
 
@@ -2166,6 +2183,9 @@ impl Canvas {
         }
         if st.mask_full {
             flags |= cflag::MASK_FULL;
+        }
+        if st.extra.as_ref().is_some_and(|e| e.colors().is_some()) {
+            flags |= cflag::STROKE_COLORS;
         }
         let mut c = st.style.color;
         if st.on_mask && layer.mask.is_some() {
@@ -2198,7 +2218,13 @@ impl Canvas {
     /// `clip` is the clipping base's pixels; without one the layer itself fills the slot
     /// (the shader only reads it when CLIP is set).
     pub(crate) fn comp_bind(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>, lmask: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        self.comp_bind_for(gpu, below, layer, clip, lmask, self.stroke.as_ref())
+    }
+
+    /// `comp_bind` with the stroke given (when it was already taken out to be committed).
+    fn comp_bind_for(&self, gpu: &Gpu, below: &wgpu::TextureView, layer: &wgpu::TextureView, clip: Option<&wgpu::TextureView>, lmask: Option<&wgpu::TextureView>, st: Option<&ActiveStroke>) -> wgpu::BindGroup {
         let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
+        let scol = st.and_then(|s| s.extra.as_ref()).and_then(|e| e.colors()).unwrap_or(&gpu.white.view);
         let clip = clip.unwrap_or(layer);
         let lmask = lmask.unwrap_or(&gpu.white.view);
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2211,6 +2237,7 @@ impl Canvas {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(sel) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(clip) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(lmask) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(scol) },
             ],
         })
     }

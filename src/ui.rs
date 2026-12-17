@@ -917,6 +917,7 @@ impl App {
             self.item(ui, "Save as...", "Ctrl+Shift+S", Action::SaveAs);
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
+            self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             self.item(ui, "Export PNG...", "", Action::ExportPng);
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
@@ -1930,6 +1931,27 @@ Right click removes it" } else { "" };
             ui.label("Pressure: flow");
             pct_slider(ui, &mut b.flow_pressure, "");
             ui.end_row();
+            ui.label("Pressure: opacity").tip("Light pressure paints lighter, and going over the same spot does not build it up");
+            pct_slider(ui, &mut b.opacity_pressure, "");
+            ui.end_row();
+            if !b.smudge {
+                ui.label("Colour: hue").tip("Each dab gets its own colour: how far its hue may wander around the wheel");
+                pct_slider(ui, &mut b.hue_jitter, "");
+                ui.end_row();
+                ui.label("Colour: saturation").tip("How much each dab's saturation may vary");
+                pct_slider(ui, &mut b.sat_jitter, "");
+                ui.end_row();
+                ui.label("Colour: brightness").tip("How much each dab's brightness may vary");
+                pct_slider(ui, &mut b.val_jitter, "");
+                ui.end_row();
+                ui.label("Colour: background").tip("How far each dab may go towards the background colour");
+                pct_slider(ui, &mut b.bg_jitter, "");
+                ui.end_row();
+            } else {
+                ui.label("Paint load").tip("Wet mixing: how much paint of the brush colour the brush carries. It mixes with the paint it drags along and runs out along the stroke; 0 only smears");
+                pct_slider(ui, &mut b.paint_load, "");
+                ui.end_row();
+            }
             ui.label("Tip");
             let tip_name = |b: &crate::brush::Brush| match b.tip {
                 crate::brush::TIP_IMAGE => "Picture".to_string(),
@@ -2031,6 +2053,9 @@ Right click removes it" } else { "" };
                     self.brush = self.brushes[self.brush_idx].clone();
                 }
                 self.store_presets();
+            }
+            if !eraser && ui.button("Import ABR...").tip("Add the picture brushes from a Photoshop .abr file as new presets").clicked() {
+                self.actions.push(Action::ImportBrushes);
             }
             if ui.button("Factory presets").tip("Bring back the built-in presets").clicked() {
                 self.brushes = crate::brush::presets();
@@ -4119,7 +4144,8 @@ fn brush_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
         let x = r.min.x + t * r.width();
         let y = r.center().y + (t * std::f32::consts::TAU).sin() * r.height() * 0.22;
         let rad = (max_r * (1.0 - b.size_pressure * (1.0 - pr)) * b.roundness.max(0.3)).max(0.6);
-        let a = (b.opacity * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
+        let op = b.opacity * (1.0 - b.opacity_pressure * (1.0 - pr));
+        let a = (op * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
         let ink = th().text;
         let c = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (a * 200.0) as u8);
         p.circle_filled(pos2(x, y), rad, c);

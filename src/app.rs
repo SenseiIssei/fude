@@ -395,6 +395,8 @@ pub enum Action {
     DefineTexture,
     SavePalette,
     ImportPalette,
+    /// Reads a Photoshop .abr file into new brush presets.
+    ImportBrushes,
     /// Search box over every command (Ctrl+Shift+P).
     CommandPalette,
     /// Light (true) or dark (false) interface.
@@ -1303,6 +1305,51 @@ impl App {
         }).unwrap_or(dir)
     }
 
+    /// Adds every picture tip in an .abr file as a brush preset and picks the first.
+    /// Returns how many came in.
+    pub(crate) fn import_abr(&mut self, path: &std::path::Path) -> usize {
+        let bytes = match std::fs::metadata(path) {
+            Ok(m) if m.len() > 512 << 20 => Err("the file is larger than 512 MB".to_string()),
+            Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let first = self.brushes.len();
+        let mut failed = None;
+        let mut k = 0;
+        let read = bytes.and_then(|b| {
+            crate::abr::parse(&b, &mut |t| {
+                k += 1;
+                match crate::tips::save_tip_gray(&t.px, t.w, t.h, k) {
+                    Ok(file) => self.brushes.push(Brush {
+                        size: t.w.max(t.h).clamp(1, 1000) as f32,
+                        hardness: 1.0,
+                        spacing: t.spacing.unwrap_or(0.25),
+                        size_pressure: 0.5,
+                        flow_pressure: 0.6,
+                        smoothing: 0.2,
+                        tip: brush::TIP_IMAGE,
+                        tip_file: file,
+                        ..Brush::base(&t.name)
+                    }),
+                    Err(e) => failed = Some(e),
+                }
+            })
+        });
+        let n = self.brushes.len() - first;
+        if n > 0 {
+            self.brush_idx = first;
+            self.brush = self.brushes[first].clone();
+            self.tool = Tool::Brush;
+            self.store_presets();
+        }
+        match (read, failed) {
+            (Err(e), _) => self.say(format!("Could not read the brushes: {e}")),
+            (_, Some(e)) if n == 0 => self.say(format!("Could not save the brush tips: {e}")),
+            _ => self.say(format!("Imported {n} brush{} from {}", if n == 1 { "" } else { "es" }, io::file_stem(path))),
+        }
+        n
+    }
+
     /// Writes the brush and eraser presets to disk (not in the self test).
     pub(crate) fn store_presets(&mut self) {
         if !self.persist {
@@ -1346,6 +1393,14 @@ impl App {
             grain_scale: b.grain_scale,
             tip: self.tip_on,
             paper: self.paper_on,
+            extra: crate::dynamics::Wants {
+                ceiling: b.opacity_pressure > 0.0,
+                colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
+                    fg: self.color,
+                    bg: self.bg,
+                    jitter: [b.hue_jitter, b.sat_jitter, b.val_jitter, b.bg_jitter],
+                }),
+            },
         }
     }
 
@@ -1613,7 +1668,7 @@ impl App {
                     return;
                 }
                 let ok = if smudge {
-                    self.canvas.begin_smudge(&self.gpu, b.opacity)
+                    self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], b.paint_load])
                 } else {
                     let style = self.brush_style(&b, erase);
                     self.canvas.begin_stroke(&self.gpu, style)
@@ -3220,6 +3275,11 @@ impl App {
                         self.save_settings();
                     }
                     self.say(format!("Saved as {name}"));
+                }
+            }
+            Action::ImportBrushes => {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Photoshop brushes", &["abr"]).pick_file() {
+                    self.import_abr(&f);
                 }
             }
             Action::ImportPalette => {

@@ -46,10 +46,10 @@ Painting and files:
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
 - [ ] Adjustment layers in PSD files
 - [x] Liquify
-- [ ] ABR brush import
-- [ ] Opacity from pressure, separate from flow
-- [ ] Colour dynamics (hue and value jitter per dab)
-- [ ] Wet colour mixing (paint picks up colour)
+- [x] ABR brush import
+- [x] Opacity from pressure, separate from flow
+- [x] Colour dynamics (hue and value jitter per dab)
+- [x] Wet colour mixing (paint picks up colour)
 - [x] Radial symmetry with 2 to 16 axes, centre can be moved
 - [ ] Clone stamp and healing brush
 - [x] Polygonal lasso, quick mask
