@@ -1835,6 +1835,18 @@ impl App {
         self.tool = Tool::Fill;
         click(self, c);
         check(r, self.canvas.qm_on && self.layer_px(c[0] as i32, c[1] as i32)[3] == 0, "quick mask: the fill tool is refused");
+        let steps = self.canvas.steps_total;
+        let layer0 = self.layer_px(c[0] as i32, y as i32);
+        self.actions.push(Action::Liquify);
+        self.actions.push(Action::Invert);
+        self.actions.push(Action::Filter(crate::app::FilterKind::Blur));
+        self.test_frame();
+        let refused = self.liquify.is_none() && matches!(self.dialog, crate::app::Dialog::None) && self.canvas.preview.is_none();
+        check(
+            r,
+            self.canvas.qm_on && refused && self.canvas.steps_total == steps && self.layer_px(c[0] as i32, y as i32) == layer0,
+            "quick mask: liquify, invert and the blur filter are refused with a note",
+        );
         self.tool = Tool::Brush;
         self.actions.push(Action::QuickMask);
         self.test_frame();
