@@ -59,7 +59,7 @@ pub fn tips_dir() -> std::path::PathBuf {
 }
 
 impl Brush {
-    fn base(name: &str) -> Self {
+    pub fn base(name: &str) -> Self {
         Self {
             name: name.into(),
             size: 12.0,

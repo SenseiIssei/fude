@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+### Painting and editing
+
 - Polygonal lasso: press L again to switch between freehand and polygon. Alt in the freehand
   lasso draws straight lines, as in Photoshop.
 - Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
+- Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
+  file, old and new versions, become brush presets with their names and spacing.
 
 ## 0.2.0 (not released yet)
 
