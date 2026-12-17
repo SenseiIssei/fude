@@ -1,0 +1,244 @@
+//! Adjustment layers: a colour change applied to everything below, kept as settings
+//! instead of pixels, so it can be changed or switched off later. The layer holds a
+//! 256 entry table (1 KB on the GPU) and, when painted on, a mask.
+
+use crate::raster;
+
+/// One adjustment and its settings, in the units its dialog shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Adjust {
+    /// Input black, input white, midtones (gamma), output black, output white.
+    Levels([f32; 5]),
+    /// Control points of the master, red, green and blue curves (0..1 both ways).
+    Curves(Box<[Vec<[f32; 2]>; 4]>),
+    /// Hue in degrees, saturation and lightness in percent.
+    HueSat([f32; 3]),
+    /// Brightness and contrast in percent.
+    BrightContrast([f32; 2]),
+    Invert,
+    Posterize(f32),
+    /// Preset from the gradient map list, reversed, and the colours it stood for when
+    /// set (the first preset follows the foreground and background colours of that time).
+    GradientMap { preset: u8, reverse: bool, stops: Vec<(f32, [f32; 3])> },
+    BlackWhite,
+}
+
+/// How the shader uses the table (`CompUniform::pad[0]`).
+pub const SHADE_CHANNELS: i32 = 0;
+pub const SHADE_LUMA: i32 = 1;
+pub const SHADE_HSL: i32 = 2;
+
+/// The kinds offered, in menu order.
+pub const KINDS: [&str; 8] = ["Levels", "Curves", "Hue / Saturation", "Brightness / Contrast", "Invert", "Posterize", "Gradient map", "Black and white"];
+
+fn identity() -> [f32; 256] {
+    std::array::from_fn(|i| i as f32 / 255.0)
+}
+
+fn channel_lut(f: impl Fn(f32) -> f32) -> Vec<u8> {
+    let mut out = vec![255u8; 256 * 4];
+    for i in 0..256 {
+        let v = (f(i as f32 / 255.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+        out[i * 4..i * 4 + 3].fill(v);
+    }
+    out
+}
+
+impl Adjust {
+    /// The neutral settings of menu entry `k` (see `KINDS`).
+    pub fn new(k: usize, fg: [f32; 3], bg: [f32; 3]) -> Self {
+        let line = vec![[0.0, 0.0], [1.0, 1.0]];
+        match k {
+            0 => Adjust::Levels([0.0, 255.0, 1.0, 0.0, 255.0]),
+            1 => Adjust::Curves(Box::new([line.clone(), line.clone(), line.clone(), line])),
+            2 => Adjust::HueSat([0.0; 3]),
+            3 => Adjust::BrightContrast([0.0; 2]),
+            4 => Adjust::Invert,
+            5 => Adjust::Posterize(6.0),
+            6 => Adjust::GradientMap { preset: 0, reverse: false, stops: vec![(0.0, fg), (1.0, bg)] },
+            _ => Adjust::BlackWhite,
+        }
+    }
+
+    pub fn kind(&self) -> usize {
+        match self {
+            Adjust::Levels(_) => 0,
+            Adjust::Curves(_) => 1,
+            Adjust::HueSat(_) => 2,
+            Adjust::BrightContrast(_) => 3,
+            Adjust::Invert => 4,
+            Adjust::Posterize(_) => 5,
+            Adjust::GradientMap { .. } => 6,
+            Adjust::BlackWhite => 7,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        KINDS[self.kind()]
+    }
+
+    /// Has settings to change in a dialog.
+    pub fn editable(&self) -> bool {
+        !matches!(self, Adjust::Invert | Adjust::BlackWhite)
+    }
+
+    pub fn shade(&self) -> i32 {
+        match self {
+            Adjust::HueSat(_) => SHADE_HSL,
+            Adjust::GradientMap { .. } | Adjust::BlackWhite => SHADE_LUMA,
+            _ => SHADE_CHANNELS,
+        }
+    }
+
+    /// Hue (turns), saturation and lightness (-1..1) for the HSL shader path.
+    pub fn hsl(&self) -> [f32; 3] {
+        match self {
+            Adjust::HueSat([h, s, l]) => [h / 360.0, s / 100.0, l / 100.0],
+            _ => [0.0; 3],
+        }
+    }
+
+    /// 256 RGBA texels: per channel output (channel path) or colour by brightness (luma
+    /// path). The same formulas as the destructive filters in filter.wgsl.
+    pub fn table(&self) -> Vec<u8> {
+        match self {
+            Adjust::Levels(v) => raster::pack_lut(&raster::levels_table(*v), [&identity(); 3]),
+            Adjust::Curves(pts) => {
+                let [m, r, g, b] = [0, 1, 2, 3].map(|k| raster::curve_table(&pts[k]));
+                raster::pack_lut(&m, [&r, &g, &b])
+            }
+            Adjust::BrightContrast([b, c]) => channel_lut(|v| (v - 0.5) * (1.0 + c / 100.0) + 0.5 + b / 100.0),
+            Adjust::Invert => channel_lut(|v| 1.0 - v),
+            Adjust::Posterize(n) => {
+                let n = n.round().max(2.0) - 1.0;
+                channel_lut(|v| (v * n + 0.5).floor() / n)
+            }
+            Adjust::GradientMap { reverse, stops, .. } => raster::gradient_table(stops, *reverse),
+            Adjust::BlackWhite => channel_lut(|v| v),
+            Adjust::HueSat(_) => channel_lut(|v| v),
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![self.kind() as u8];
+        let f = |out: &mut Vec<u8>, v: f32| out.extend_from_slice(&v.to_le_bytes());
+        match self {
+            Adjust::Levels(v) => v.iter().for_each(|&x| f(&mut out, x)),
+            Adjust::Curves(c) => {
+                for pts in c.iter() {
+                    out.push(pts.len().min(64) as u8);
+                    for p in pts.iter().take(64) {
+                        f(&mut out, p[0]);
+                        f(&mut out, p[1]);
+                    }
+                }
+            }
+            Adjust::HueSat(v) => v.iter().for_each(|&x| f(&mut out, x)),
+            Adjust::BrightContrast(v) => v.iter().for_each(|&x| f(&mut out, x)),
+            Adjust::Posterize(n) => f(&mut out, *n),
+            Adjust::GradientMap { preset, reverse, stops } => {
+                out.extend_from_slice(&[*preset, *reverse as u8, stops.len().min(64) as u8]);
+                for (t, c) in stops.iter().take(64) {
+                    f(&mut out, *t);
+                    c.iter().for_each(|&x| f(&mut out, x));
+                }
+            }
+            Adjust::Invert | Adjust::BlackWhite => {}
+        }
+        out
+    }
+
+    /// Reads what `encode` wrote; None for damaged or unknown data.
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader { b, pos: 1 };
+        let a = match *b.first()? {
+            0 => Adjust::Levels([r.f()?, r.f()?, r.f()?, r.f()?, r.f()?]),
+            1 => {
+                let mut c: [Vec<[f32; 2]>; 4] = Default::default();
+                for pts in c.iter_mut() {
+                    let n = r.u8()? as usize;
+                    for _ in 0..n {
+                        pts.push([r.f()?.clamp(0.0, 1.0), r.f()?.clamp(0.0, 1.0)]);
+                    }
+                }
+                Adjust::Curves(Box::new(c))
+            }
+            2 => Adjust::HueSat([r.f()?.clamp(-180.0, 180.0), r.f()?.clamp(-100.0, 100.0), r.f()?.clamp(-100.0, 100.0)]),
+            3 => Adjust::BrightContrast([r.f()?.clamp(-100.0, 100.0), r.f()?.clamp(-100.0, 100.0)]),
+            4 => Adjust::Invert,
+            5 => Adjust::Posterize(r.f()?.clamp(2.0, 255.0)),
+            6 => {
+                let (preset, reverse, n) = (r.u8()?, r.u8()? != 0, r.u8()? as usize);
+                let mut stops = Vec::with_capacity(n);
+                for _ in 0..n {
+                    stops.push((r.f()?.clamp(0.0, 1.0), [r.f()?.clamp(0.0, 1.0), r.f()?.clamp(0.0, 1.0), r.f()?.clamp(0.0, 1.0)]));
+                }
+                Adjust::GradientMap { preset, reverse, stops }
+            }
+            7 => Adjust::BlackWhite,
+            _ => return None,
+        };
+        if let Adjust::Levels(v) = &a {
+            if v.iter().any(|x| !x.is_finite()) {
+                return None;
+            }
+        }
+        Some(a)
+    }
+}
+
+struct Reader<'a> {
+    b: &'a [u8],
+    pos: usize,
+}
+
+impl Reader<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let v = *self.b.get(self.pos)?;
+        self.pos += 1;
+        Some(v)
+    }
+
+    fn f(&mut self) -> Option<f32> {
+        let s = self.b.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        let v = f32::from_le_bytes(s.try_into().ok()?);
+        v.is_finite().then_some(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_survives_saving() {
+        for k in 0..KINDS.len() {
+            let mut a = Adjust::new(k, [0.1, 0.2, 0.3], [0.9, 0.8, 0.7]);
+            match &mut a {
+                Adjust::Levels(v) => v[2] = 1.7,
+                Adjust::Curves(c) => c[2].insert(1, [0.25, 0.6]),
+                Adjust::HueSat(v) => *v = [-40.0, 25.0, 10.0],
+                Adjust::Posterize(n) => *n = 4.0,
+                _ => {}
+            }
+            assert_eq!(Adjust::decode(&a.encode()).as_ref(), Some(&a), "{}", a.name());
+            assert_eq!(a.kind(), k);
+            assert_eq!(a.table().len(), 1024);
+        }
+        assert_eq!(Adjust::decode(&[9]), None);
+        assert_eq!(Adjust::decode(&[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn neutral_settings_change_nothing() {
+        for k in [0, 1, 3] {
+            let t = Adjust::new(k, [0.0; 3], [1.0; 3]).table();
+            for i in 0..256 {
+                assert_eq!(&t[i * 4..i * 4 + 3], &[i as u8; 3], "{} at {i}", KINDS[k]);
+            }
+        }
+        let inv = Adjust::Invert.table();
+        assert_eq!((inv[0], inv[255 * 4]), (255, 0));
+    }
+}

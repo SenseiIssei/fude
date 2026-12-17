@@ -43,7 +43,8 @@ Painting and files:
 
 ## 0.3: non-destructive editing and better brushes
 
-- [ ] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [ ] Adjustment layers in PSD files
 - [ ] Liquify
 - [ ] ABR brush import
 - [ ] Opacity from pressure, separate from flow

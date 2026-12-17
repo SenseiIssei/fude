@@ -12,6 +12,8 @@ struct U {
     origin: vec2<i32>,
     // Document position of the clipping base's texture.
     clip_off: vec2<i32>,
+    // x: how an adjustment layer (ADJUST) uses its table: 0 per channel, 1 by
+    // brightness, 2 hue / saturation / lightness from color.yzw.
     pad: vec2<i32>,
 };
 
@@ -26,6 +28,7 @@ const HIDDEN: u32 = 128u;
 const CLIP: u32 = 256u;
 const LMASK: u32 = 512u;
 const STROKE_MASK: u32 = 1024u;
+const ADJUST: u32 = 2048u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -80,6 +83,66 @@ fn blend_ch(mode: u32, b: f32, s: f32) -> f32 {
     }
 }
 
+fn rgb2hsl(c: vec3<f32>) -> vec3<f32> {
+    let mx = max(c.r, max(c.g, c.b));
+    let mn = min(c.r, min(c.g, c.b));
+    let l = (mx + mn) * 0.5;
+    if (mx == mn) { return vec3(0.0, 0.0, l); }
+    let d = mx - mn;
+    var s: f32;
+    if (l > 0.5) { s = d / (2.0 - mx - mn); } else { s = d / (mx + mn); }
+    var h: f32;
+    if (mx == c.r) {
+        h = (c.g - c.b) / d + select(0.0, 6.0, c.g < c.b);
+    } else if (mx == c.g) {
+        h = (c.b - c.r) / d + 2.0;
+    } else {
+        h = (c.r - c.g) / d + 4.0;
+    }
+    return vec3(h / 6.0, s, l);
+}
+
+fn hue2rgb(p: f32, q: f32, t0: f32) -> f32 {
+    let t = fract(t0);
+    if (t < 1.0 / 6.0) { return p + (q - p) * 6.0 * t; }
+    if (t < 0.5) { return q; }
+    if (t < 2.0 / 3.0) { return p + (q - p) * (2.0 / 3.0 - t) * 6.0; }
+    return p;
+}
+
+fn hsl2rgb(h: vec3<f32>) -> vec3<f32> {
+    if (h.y <= 0.0) { return vec3(h.z); }
+    var q: f32;
+    if (h.z < 0.5) { q = h.z * (1.0 + h.y); } else { q = h.z + h.y - h.z * h.y; }
+    let p = 2.0 * h.z - q;
+    return vec3(hue2rgb(p, q, h.x + 1.0 / 3.0), hue2rgb(p, q, h.x), hue2rgb(p, q, h.x - 1.0 / 3.0));
+}
+
+fn lut(v: f32) -> vec4<f32> {
+    return textureLoad(layer_tex, vec2(i32(clamp(v, 0.0, 1.0) * 255.0 + 0.5), 0), 0);
+}
+
+// The adjustment applied to an unpremultiplied colour; the same formulas as filter.wgsl.
+fn adjusted(c: vec3<f32>) -> vec3<f32> {
+    switch u.pad.x {
+        case 1: {
+            return lut(dot(c, vec3(0.299, 0.587, 0.114))).rgb;
+        }
+        case 2: {
+            var h = rgb2hsl(c);
+            h.x = fract(h.x + u.color.y);
+            h.y = clamp(h.y * (1.0 + u.color.z), 0.0, 1.0);
+            var rgb = hsl2rgb(h);
+            let l = u.color.w;
+            if (l > 0.0) { rgb = mix(rgb, vec3(1.0), l); } else { rgb = rgb * (1.0 + l); }
+            return clamp(rgb, vec3(0.0), vec3(1.0));
+        }
+        default: {
+            return vec3(lut(c.r).r, lut(c.g).g, lut(c.b).b);
+        }
+    }
+}
+
 fn unpremul(c: vec4<f32>) -> vec3<f32> {
     if (c.a <= 0.0) { return vec3(0.0); }
     return clamp(c.rgb / c.a, vec3(0.0), vec3(1.0));
@@ -95,17 +158,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if ((u.flags & HIDDEN) != 0u) {
         return below;
     }
-    let dims = vec2<i32>(textureDimensions(layer_tex));
+    // An adjustment layer's texture is its table, not pixels.
+    let adjust = (u.flags & ADJUST) != 0u;
     let lp = p - u.offset;
     var l = vec4(0.0);
-    let inside = all(lp >= vec2(0)) && all(lp < dims);
-    if (inside) {
+    if (!adjust && all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(layer_tex)))) {
         l = textureLoad(layer_tex, lp, 0);
     }
+    // The mask has its own size: a masked layer is document sized, an adjustment
+    // layer's table is not.
     var mv = 1.0;
     if ((u.flags & LMASK) != 0u) {
         mv = 0.0;
-        if (inside) {
+        if (all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(lmask_tex)))) {
             mv = textureLoad(lmask_tex, lp, 0).r;
         }
     }
@@ -147,15 +212,28 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         return l;
     }
-    l = l * mv;
+    var ca = 1.0;
     if ((u.flags & CLIP) != 0u) {
         let cp = p - u.clip_off;
-        var ca = 0.0;
+        ca = 0.0;
         if (all(cp >= vec2(0)) && all(cp < vec2<i32>(textureDimensions(clip_tex)))) {
             ca = textureLoad(clip_tex, cp, 0).a;
         }
-        l = l * ca;
     }
+    if (adjust) {
+        // Changes the colour below and keeps its coverage.
+        let k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        if (below.a <= 0.0 || k <= 0.0) {
+            return below;
+        }
+        let cb = unpremul(below);
+        var cs = adjusted(cb);
+        if (u.mode != 0u) {
+            cs = vec3(blend_ch(u.mode, cb.r, cs.r), blend_ch(u.mode, cb.g, cs.g), blend_ch(u.mode, cb.b, cs.b));
+        }
+        return vec4(mix(cb, cs, k) * below.a, below.a);
+    }
+    l = l * mv * ca;
     let as_ = l.a * u.layer_opacity;
     if (as_ <= 0.0) {
         return below;

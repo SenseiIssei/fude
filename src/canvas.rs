@@ -1,5 +1,6 @@
 //! The document on the GPU: layers, the stroke mask, compositing, selection and history.
 
+use crate::adjust::Adjust;
 use crate::raster;
 use crate::gpu::{self, cflag, CompUniform, FilterUniform, Gpu, StampGlobals, StampInstance, Tex};
 
@@ -90,6 +91,8 @@ pub struct Layer {
     pub origin: [i32; 2],
     /// `rev` when the layer was last looked at for shrinking.
     seen_rev: u64,
+    /// An adjustment layer: no pixels, `tex` is its 256 x 1 table.
+    pub adjust: Option<Box<Adjust>>,
 }
 
 /// Name, opacity, blend, visible, lock alpha, clip, parent, mask on: what a "Layer
@@ -99,6 +102,11 @@ pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool);
 impl Layer {
     pub fn props(&self) -> LayerProps {
         (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on)
+    }
+
+    /// Holds pixels of its own (not a group, not an adjustment layer).
+    pub fn pixels(&self) -> bool {
+        !self.group && self.adjust.is_none()
     }
 
     /// The mask as the compositor uses it: present and switched on.
@@ -466,6 +474,8 @@ pub enum Op {
     Order { ids: Vec<u64> },
     /// The whole document changed size: every layer's pixels and masks at that size.
     Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
+    /// An adjustment layer's settings.
+    Adjust { id: u64, adj: Box<Adjust> },
 }
 
 impl Op {
@@ -663,14 +673,76 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0 }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None }
     }
 
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
         let tex = Tex::layer(&gpu.device, "group", 1, 1);
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0 }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None }
+    }
+
+    /// An adjustment layer: no pixels, only its 256 entry table.
+    pub fn create_adjust(&mut self, gpu: &Gpu, name: &str, adj: Adjust) -> Layer {
+        let mut l = self.create_group(gpu, name);
+        l.group = false;
+        l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1);
+        gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &adj.table(), 4);
+        l.adjust = Some(Box::new(adj));
+        l
+    }
+
+    /// Writes layer `i`'s adjustment table to the GPU after its settings changed.
+    fn write_adjust(&mut self, gpu: &Gpu, i: usize) {
+        let l = &mut self.layers[i];
+        if let Some(a) = &l.adjust {
+            gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &a.table(), 4);
+            l.rev += 1;
+            self.full_dirty = true;
+        }
+    }
+
+    /// Adds an adjustment layer in the new layer slot; the selection, if any, becomes
+    /// its mask (like Photoshop), otherwise it has none until painted on.
+    pub fn add_adjust(&mut self, gpu: &Gpu, adj: Adjust) {
+        let name = self.unique_name(adj.name());
+        let (at, parent) = self.new_slot();
+        let mut layer = self.create_adjust(gpu, &name, adj);
+        layer.parent = parent;
+        if let Some(s) = &self.sel {
+            let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
+            gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &s.mask, 1);
+            layer.mask = Some(tex);
+        }
+        let id = layer.id;
+        let at = at.min(self.layers.len());
+        self.layers.insert(at, layer);
+        self.active = at;
+        self.full_dirty = true;
+        self.push_history("New adjustment layer", vec![Op::Remove { id }]);
+    }
+
+    /// Changes an adjustment layer's settings while its dialog is open, with no history
+    /// step (`commit_adjust` makes one when the dialog is applied).
+    pub fn set_adjust(&mut self, gpu: &Gpu, id: u64, adj: Adjust) {
+        let Some(i) = self.index_of(id) else { return };
+        if self.layers[i].adjust.as_deref().is_some_and(|a| *a != adj) {
+            self.layers[i].adjust = Some(Box::new(adj));
+            self.write_adjust(gpu, i);
+        }
+    }
+
+    /// One history step from `old` to the layer's current settings.
+    pub fn commit_adjust(&mut self, id: u64, old: Adjust) {
+        let Some(i) = self.index_of(id) else { return };
+        if self.layers[i].adjust.as_deref().is_some_and(|a| *a != old) {
+            self.push_history("Adjustment settings", vec![Op::Adjust { id, adj: Box::new(old) }]);
+        }
+    }
+
+    pub fn active_adjust(&self) -> Option<&Adjust> {
+        self.layers.get(self.active).and_then(|l| l.adjust.as_deref())
     }
 
     // ---------- layer tree ----------
@@ -722,14 +794,24 @@ impl Canvas {
         true
     }
 
-    /// The active layer when it holds pixels (not a group).
+    /// The active layer when it holds pixels (not a group or adjustment layer).
     pub fn paint_index(&self) -> Option<usize> {
+        self.layers.get(self.active).filter(|l| l.pixels()).map(|_| self.active)
+    }
+
+    /// The active layer when it can have a mask (anything but a group).
+    pub fn mask_index(&self) -> Option<usize> {
         self.layers.get(self.active).filter(|l| !l.group).map(|_| self.active)
     }
 
     /// The active layer is hidden, itself or by a hidden group around it.
     pub fn active_hidden(&self) -> bool {
         self.active < self.layers.len() && !self.shows(self.active)
+    }
+
+    /// The active layer has no pixels of its own (a group or an adjustment layer).
+    pub fn active_no_pixels(&self) -> bool {
+        self.layers.get(self.active).is_some_and(|l| !l.pixels())
     }
 
     pub fn active_is_group(&self) -> bool {
@@ -845,6 +927,12 @@ impl Canvas {
                 self.full_dirty = true;
                 Some(Op::Insert { index: i, layer: Box::new(layer) })
             }
+            Op::Adjust { id, adj } => {
+                let i = self.index_of(id)?;
+                let old = self.layers[i].adjust.replace(adj)?;
+                self.write_adjust(gpu, i);
+                Some(Op::Adjust { id, adj: old })
+            }
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
@@ -936,7 +1024,7 @@ impl Canvas {
         let (ow, oh) = (self.w, self.h);
         let mut old = Vec::with_capacity(self.layers.len());
         for i in 0..self.layers.len() {
-            if self.layers[i].group {
+            if !self.layers[i].pixels() {
                 continue;
             }
             let tex = Tex::layer(&gpu.device, "layer", w, h);
@@ -1016,7 +1104,7 @@ impl Canvas {
         // One layer at a time on the CPU: exact, and only one layer's pixels held at once.
         let mut out = vec![0u8; nw * nh * 4];
         for i in 0..self.layers.len() {
-            if self.layers[i].group {
+            if !self.layers[i].pixels() {
                 continue;
             }
             let px = self.read_layer(gpu, i);
@@ -1189,13 +1277,18 @@ impl Canvas {
 
     /// Adds a mask to the active layer: white, or from the selection when there is one.
     pub fn add_mask(&mut self, gpu: &Gpu) -> bool {
+        self.add_mask_from(gpu, true)
+    }
+
+    /// A mask from the selection (`from_sel` and one exists) or a white one.
+    pub fn add_mask_from(&mut self, gpu: &Gpu, from_sel: bool) -> bool {
         self.ensure_active_full(gpu);
-        let Some(i) = self.paint_index() else { return false };
+        let Some(i) = self.mask_index() else { return false };
         if self.layers[i].mask.is_some() {
             return false;
         }
         let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
-        match &self.sel {
+        match self.sel.as_ref().filter(|_| from_sel) {
             Some(s) => gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &s.mask, 1),
             None => {
                 let mut enc = gpu.encoder("mask");
@@ -1214,7 +1307,7 @@ impl Canvas {
     }
 
     pub fn delete_mask(&mut self) -> bool {
-        let Some(i) = self.paint_index() else { return false };
+        let Some(i) = self.mask_index() else { return false };
         let Some(old) = self.layers[i].mask.take() else { return false };
         let id = self.layers[i].id;
         self.edit_mask = false;
@@ -1243,7 +1336,7 @@ impl Canvas {
     }
 
     pub fn invert_mask(&mut self, gpu: &Gpu) -> bool {
-        let Some(i) = self.paint_index() else { return false };
+        let Some(i) = self.mask_index() else { return false };
         let Some(mut px) = self.read_mask(gpu, i) else { return false };
         px.iter_mut().for_each(|v| *v = 255 - *v);
         let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
@@ -1282,7 +1375,7 @@ impl Canvas {
 
     /// Switches the active layer's mask off or on (Shift+click on it, like Photoshop).
     pub fn toggle_mask_on(&mut self) {
-        let Some(i) = self.paint_index() else { return };
+        let Some(i) = self.mask_index() else { return };
         if self.layers[i].mask.is_none() {
             return;
         }
@@ -1295,7 +1388,8 @@ impl Canvas {
 
     /// Painting goes to the mask: the active layer has one and it is the edit target.
     pub fn painting_mask(&self) -> bool {
-        self.edit_mask && self.paint_index().is_some_and(|i| self.layers[i].mask.is_some())
+        // An adjustment layer has nothing else to paint on.
+        self.mask_index().is_some_and(|i| self.layers[i].mask.is_some() && (self.edit_mask || self.layers[i].adjust.is_some()))
     }
 
     // ---------- layer commands ----------
@@ -1395,9 +1489,16 @@ impl Canvas {
             let name = if j == top { format!("{} copy", s.name) } else { s.name.clone() };
             let (old_id, group, opacity, blend, visible, lock, clip, parent, open) =
                 (s.id, s.group, s.opacity, s.blend, s.visible, s.lock_alpha, s.clip, s.parent, s.open);
-            let mut layer = if group { self.create_group(gpu, &name) } else { self.create_layer(gpu, &name, None) };
+            let adjust = self.layers[j].adjust.as_deref().cloned();
+            let mut layer = match adjust {
+                _ if group => self.create_group(gpu, &name),
+                Some(a) => self.create_adjust(gpu, &name, a),
+                None => self.create_layer(gpu, &name, None),
+            };
             if !group {
-                gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+                if self.layers[j].adjust.is_none() {
+                    gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+                }
                 if let Some(m) = &self.layers[j].mask {
                     let copy = Tex::mask(&gpu.device, "layer mask", m.w, m.h);
                     gpu::copy_region(&mut enc, &m.texture, (0, 0), &copy.texture, (0, 0), m.w, m.h);
@@ -1629,11 +1730,11 @@ impl Canvas {
         }
         let pid = l.parent;
         let b = (0..i).rev().find(|&j| self.layers[j].parent == pid && !self.layers[j].clip)?;
-        (!self.layers[b].group).then_some(b)
+        self.layers[b].pixels().then_some(b)
     }
 
     pub fn toggle_clip(&mut self) {
-        let Some(i) = self.paint_index() else { return };
+        let Some(i) = self.mask_index() else { return };
         let l = &self.layers[i];
         let before = l.props();
         let id = l.id;
@@ -1654,6 +1755,9 @@ impl Canvas {
         if i == 0 || self.layers[i - 1].group || self.layers[i - 1].parent != self.layers[i].parent {
             return Err("Nothing below this layer in its group to merge into");
         }
+        if self.layers[i - 1].adjust.is_some() {
+            return Err("The layer below is an adjustment layer; it has no pixels to merge into");
+        }
         self.ensure_full(gpu, i);
         self.ensure_full(gpu, i - 1);
         let full = self.full();
@@ -1664,16 +1768,21 @@ impl Canvas {
         let lo = &self.layers[i - 1];
         // A clipped layer merging onto its own base keeps only what the base covers.
         let clip = up.clip && !lo.clip;
+        // An adjustment layer merged down changes the layer's own colours for good.
+        let (adj, shade, hsl) = match &up.adjust {
+            Some(a) => (cflag::ADJUST, a.shade(), a.hsl()),
+            None => (0, 0, [0.0; 3]),
+        };
         let off = gpu.arena.push(&CompUniform {
-            color: [0.0; 4],
+            color: [0.0, hsl[0], hsl[1], hsl[2]],
             layer_opacity: if up.visible { up.opacity } else { 0.0 },
             stroke_opacity: 0.0,
             mode: up.blend,
-            flags: cflag::HAS_BELOW | if clip { cflag::CLIP } else { 0 } | if up.live_mask().is_some() { cflag::LMASK } else { 0 },
+            flags: cflag::HAS_BELOW | adj | if clip { cflag::CLIP } else { 0 } | if up.live_mask().is_some() { cflag::LMASK } else { 0 },
             offset: [0, 0],
             origin: [0, 0],
             clip_off: [0, 0],
-            pad: [0, 0],
+            pad: [shade, 0],
         });
         let bind = self.comp_bind(gpu, &lo.tex.view, &up.tex.view, Some(&lo.tex.view), up.live_mask().map(|m| &m.view));
         let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h);
@@ -1741,7 +1850,8 @@ impl Canvas {
 
     pub fn begin_stroke(&mut self, gpu: &Gpu, style: StrokeStyle) -> bool {
         self.ensure_active_full(gpu);
-        let Some(i) = self.paint_index() else { return false };
+        let i = if self.painting_mask() { self.mask_index() } else { self.paint_index() };
+        let Some(i) = i else { return false };
         let layer = &self.layers[i];
         if !self.shows(i) {
             return false;
@@ -2127,7 +2237,7 @@ impl Canvas {
                     let kids = self.build_nodes(i, j, l.id);
                     if !kids.is_empty() {
                         let normal = |n: &Node| match n {
-                            Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0,
+                            Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0 && self.layers[*k].adjust.is_none(),
                         };
                         if l.opacity >= 1.0 && l.blend == 0 && kids.iter().all(normal) {
                             out.extend(kids);
@@ -2197,6 +2307,13 @@ impl Canvas {
                     if lmask.is_some() {
                         u.flags |= cflag::LMASK;
                     }
+                    if let Some(a) = &layer.adjust {
+                        // The mask grey of a live mask stroke stays in color.r.
+                        u.flags |= cflag::ADJUST;
+                        u.pad = [a.shade(), 0];
+                        let [h, s, l] = a.hsl();
+                        u.color[1..4].copy_from_slice(&[h, s, l]);
+                    }
                     (self.shown(layer), base, u, lmask.map(|m| &m.view))
                 }
                 Node::Group(gi, kids) => {
@@ -2250,7 +2367,7 @@ impl Canvas {
         let Some(top) = self.index_of(id) else { return };
         let label = if self.layers[top].group { "Move group" } else { "Move layer" };
         // A group moves every layer in it.
-        let targets: Vec<usize> = (self.block_start(top)..=top).filter(|&j| !self.layers[j].group).collect();
+        let targets: Vec<usize> = (self.block_start(top)..=top).filter(|&j| self.layers[j].pixels()).collect();
         if targets.is_empty() {
             return;
         }
@@ -2775,9 +2892,9 @@ impl Canvas {
 
     // ---------- readback ----------
 
-    /// A layer's pixels; a group reads as empty (it has none of its own).
+    /// A layer's pixels; a group or adjustment layer reads as empty (none of its own).
     pub fn read_layer(&self, gpu: &Gpu, i: usize) -> Vec<u8> {
-        if self.layers[i].group {
+        if !self.layers[i].pixels() {
             return vec![0; (self.w * self.h * 4) as usize];
         }
         let l = &self.layers[i];
@@ -2799,7 +2916,7 @@ impl Canvas {
     /// The layer's texture covers the whole document (groups count as whole).
     pub fn is_full(&self, i: usize) -> bool {
         let l = &self.layers[i];
-        l.group || (l.origin == [0, 0] && l.tex.w == self.w && l.tex.h == self.h)
+        !l.pixels() || (l.origin == [0, 0] && l.tex.w == self.w && l.tex.h == self.h)
     }
 
     /// Gives a shrunk layer its document-sized texture back, before anything edits it.
@@ -2836,7 +2953,7 @@ impl Canvas {
     /// changed since it was last looked at.
     fn may_shrink(&self, i: usize) -> bool {
         let l = &self.layers[i];
-        !l.group && l.mask.is_none() && l.seen_rev != l.rev && Some(i) != self.paint_index() && self.preview != Some(l.id)
+        l.pixels() && l.mask.is_none() && l.seen_rev != l.rev && Some(i) != self.paint_index() && self.preview != Some(l.id)
     }
 
     /// Whether `compact_idle` has work to do.

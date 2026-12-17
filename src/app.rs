@@ -213,6 +213,7 @@ pub const NAV_THUMB: u64 = u64::MAX;
 pub const NAV_SIZE: [u32; 2] = [240, 170];
 const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hides, white shows)";
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
+const ADJUST_NO_PIXELS: &str = "An adjustment layer has no pixels: paint on its mask with a brush or the eraser, or double-click it to change its settings";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
@@ -309,6 +310,10 @@ pub enum Action {
     MergeVisible,
     FlattenImage,
     LevelsDialog,
+    /// New adjustment layer of kind `adjust::KINDS[k]`.
+    NewAdjust(u8),
+    /// Opens the settings of the active adjustment layer.
+    EditAdjust,
     CurvesDialog,
     ToggleClip,
     Copy,
@@ -450,6 +455,9 @@ pub struct App {
     /// Alt went down with nothing else yet: releasing it opens the menu bar.
     pub alt_tap: bool,
     pub dialog: Dialog,
+    /// While an adjustment layer's settings dialog is open: its id and the settings
+    /// before, for cancel and for the history step.
+    pub adj_old: Option<(u64, crate::adjust::Adjust)>,
     pub actions: Vec<Action>,
     pub thumbs: HashMap<u64, Thumb>,
     pub path: Option<PathBuf>,
@@ -764,6 +772,7 @@ impl App {
             focus_mode: false,
             alt_tap: false,
             dialog,
+            adj_old: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
             path: None,
@@ -1323,7 +1332,7 @@ impl App {
     /// Selects by colour around a document point, combined with the current selection.
     pub(crate) fn magic_wand(&mut self, d: [f32; 2]) {
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
-        let px = if self.wand_merged || self.canvas.active_is_group() {
+        let px = if self.wand_merged || self.canvas.active_no_pixels() {
             self.canvas.read_composite(&mut self.gpu)
         } else {
             self.canvas.read_layer(&self.gpu, self.canvas.active)
@@ -1469,6 +1478,24 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        // An adjustment layer is painted on through its mask, made white on first use.
+        if self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+            let paints = match tool {
+                Tool::Brush => !self.brush.smudge,
+                Tool::Eraser => true,
+                Tool::Shape => !self.shape_fill,
+                _ => false,
+            };
+            if !paints {
+                self.say(ADJUST_NO_PIXELS);
+                self.drag_src = None;
+                self.window.request_redraw();
+                return;
+            }
+            if !self.canvas.painting_mask() {
+                self.canvas.add_mask_from(&self.gpu, false);
+            }
+        }
         if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::LassoFill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
             self.say(MASK_NO_TOOL);
             self.drag_src = None;
@@ -1520,8 +1547,8 @@ impl App {
             }
             Tool::Text => {
                 self.drag_src = None;
-                if self.canvas.active_is_group() || self.canvas.layers.is_empty() {
-                    self.say(GROUP_NO_PIXELS);
+                if self.canvas.active_no_pixels() || self.canvas.layers.is_empty() {
+                    self.say(self.no_pixels_msg());
                     return;
                 }
                 if !matches!(self.dialog, Dialog::Text { .. }) {
@@ -1896,7 +1923,7 @@ impl App {
     }
 
     fn pick(&mut self, d: [f32; 2]) {
-        let merged = self.pick_merged || self.canvas.active_is_group();
+        let merged = self.pick_merged || self.canvas.active_no_pixels();
         if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, merged) {
             if c[3] > 0.0 {
                 self.set_color([c[0], c[1], c[2]]);
@@ -2466,6 +2493,13 @@ impl App {
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
         }
+        // Another dialog or layer action takes over: keep the adjustment edited so far.
+        if self.adj_old.is_some()
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView)
+        {
+            self.filter_done(Some("Adjustment settings"));
+            self.dialog = Dialog::None;
+        }
         // A group has no pixels of its own to change.
         if self.canvas.active_is_group()
             && matches!(
@@ -2475,6 +2509,7 @@ impl App {
                     | Action::Cut
                     | Action::ClearLayer
                     | Action::FillFg
+                    | Action::FillBg
                     | Action::Filter(_)
                     | Action::Invert
                     | Action::Desaturate
@@ -2491,9 +2526,31 @@ impl App {
             self.say(GROUP_NO_PIXELS);
             return;
         }
+        if self.canvas.active_adjust().is_some()
+            && matches!(
+                a,
+                Action::Transform
+                    | Action::Copy
+                    | Action::Cut
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Filter(_)
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::FlipLayerH
+                    | Action::FlipLayerV
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::ApplyMask
+            )
+        {
+            self.say(ADJUST_NO_PIXELS);
+            return;
+        }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg)
+            && matches!(a, Action::Filter(_) | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
@@ -2662,8 +2719,8 @@ impl App {
             }
             Action::SelectLayerPixels => {
                 let i = self.canvas.active;
-                if self.canvas.active_is_group() {
-                    self.say(GROUP_NO_PIXELS);
+                if self.canvas.active_no_pixels() {
+                    self.say(self.no_pixels_msg());
                 } else {
                     let mask = self.canvas.alpha_mask(&self.gpu, i);
                     let mode = self.sel_mode_now();
@@ -2685,6 +2742,12 @@ impl App {
                     self.say("Flattened into one layer");
                 }
             }
+            Action::NewAdjust(k) => {
+                let adj = crate::adjust::Adjust::new(k as usize, self.color, self.bg);
+                self.canvas.add_adjust(&self.gpu, adj);
+                self.edit_adjust();
+            }
+            Action::EditAdjust => self.edit_adjust(),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
                 self.dialog = Dialog::Levels { v: [0.0, 255.0, 1.0, 0.0, 255.0], hist };
@@ -2902,7 +2965,7 @@ impl App {
                 }
             }
             Action::EditMask(on) => {
-                let has = self.canvas.paint_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
+                let has = self.canvas.mask_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
                 self.canvas.edit_mask = on && has;
             }
             Action::ToggleGrid => self.show_grid = !self.show_grid,
@@ -3002,7 +3065,82 @@ impl App {
         self.window.request_redraw();
     }
 
+    /// The adjustment the open Levels, Curves or filter dialog stands for.
+    fn adjust_from_dialog(&self) -> Option<crate::adjust::Adjust> {
+        use crate::adjust::Adjust;
+        Some(match &self.dialog {
+            Dialog::Levels { v, .. } => Adjust::Levels(*v),
+            Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
+            Dialog::Filter { kind, a, b, c } => match kind {
+                FilterKind::HueSat => Adjust::HueSat([*a, *b, *c]),
+                FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
+                FilterKind::Posterize => Adjust::Posterize(a.round()),
+                FilterKind::GradientMap => {
+                    let k = (a.round().max(0.0) as usize).min(GRADIENT_MAPS.len() - 1);
+                    let stops = match GRADIENT_MAPS[k].1 {
+                        [] => vec![(0.0, self.color), (1.0, self.bg)],
+                        s => s.to_vec(),
+                    };
+                    Adjust::GradientMap { preset: k as u8, reverse: *b > 0.5, stops }
+                }
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// Opens the dialog of the active adjustment layer's settings.
+    fn edit_adjust(&mut self) {
+        use crate::adjust::Adjust;
+        let Some(a) = self.canvas.active_adjust().cloned() else {
+            self.say("Pick an adjustment layer first");
+            return;
+        };
+        if !a.editable() {
+            self.say(format!("{} has no settings to change", a.name()));
+            return;
+        }
+        let id = self.canvas.layers[self.canvas.active].id;
+        // The histogram of the picture under the adjustment.
+        let mut hist = || {
+            let i = self.canvas.active;
+            let v = std::mem::replace(&mut self.canvas.layers[i].visible, false);
+            self.canvas.mark_all_dirty();
+            let h = raster::histogram(&self.canvas.read_composite(&mut self.gpu));
+            self.canvas.layers[i].visible = v;
+            self.canvas.mark_all_dirty();
+            h
+        };
+        self.dialog = match &a {
+            Adjust::Levels(v) => Dialog::Levels { v: *v, hist: hist() },
+            Adjust::Curves(c) => Dialog::Curves { pts: (**c).clone(), ch: 0, drag: None, hist: hist() },
+            Adjust::HueSat([h, s, l]) => Dialog::Filter { kind: FilterKind::HueSat, a: *h, b: *s, c: *l },
+            Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
+            Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
+            Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
+            Adjust::Invert | Adjust::BlackWhite => return,
+        };
+        self.adj_old = Some((id, a));
+    }
+
+    /// Closes a Levels, Curves or filter dialog: `apply` keeps the change (with this
+    /// history label), None puts back what was there.
+    pub fn filter_done(&mut self, apply: Option<&'static str>) {
+        match (self.adj_old.take(), apply) {
+            (Some((id, old)), Some(_)) => self.canvas.commit_adjust(id, old),
+            (Some((id, old)), None) => self.canvas.set_adjust(&self.gpu, id, old),
+            (None, Some(label)) => self.canvas.apply_preview(&mut self.gpu, label),
+            (None, None) => self.canvas.cancel_preview(),
+        }
+    }
+
     pub fn update_filter_preview(&mut self) {
+        if let Some((id, _)) = self.adj_old {
+            if let Some(a) = self.adjust_from_dialog() {
+                self.canvas.set_adjust(&self.gpu, id, a);
+            }
+            return;
+        }
         let lut = match &self.dialog {
             Dialog::Levels { v, .. } => {
                 let t = raster::levels_table(*v);
@@ -3158,6 +3296,14 @@ impl App {
                 let g = c.create_group(&self.gpu, &l.name);
                 c.layers.push(g);
                 c.layers.len() - 1
+            } else if let Some(a) = &l.adjust {
+                let g = c.create_adjust(&self.gpu, &l.name, a.clone());
+                c.layers.push(g);
+                let i = c.layers.len() - 1;
+                if let Some(m) = &l.mask {
+                    c.put_mask_raw(&self.gpu, i, m, l.mask_on);
+                }
+                i
             } else {
                 let i = c.push_layer_raw(&self.gpu, &l.name);
                 c.upload_layer(&self.gpu, i, &l.rgba);
@@ -3299,6 +3445,10 @@ impl App {
         }
     }
 
+    fn no_pixels_msg(&self) -> &'static str {
+        if self.canvas.active_adjust().is_some() { ADJUST_NO_PIXELS } else { GROUP_NO_PIXELS }
+    }
+
     pub fn collect_doc(&mut self) -> io::DocData {
         let layers = (0..self.canvas.layers.len())
             .map(|i| {
@@ -3313,9 +3463,10 @@ impl App {
                     group: l.group,
                     open: l.open,
                     parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
-                    rgba: if l.group { Vec::new() } else { self.canvas.read_layer(&self.gpu, i) },
+                    rgba: if l.pixels() { self.canvas.read_layer(&self.gpu, i) } else { Vec::new() },
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
+                    adjust: l.adjust.as_deref().cloned(),
                 }
             })
             .collect();
@@ -3564,46 +3715,50 @@ impl App {
         let mut budget = 6;
         for i in 0..self.canvas.layers.len() {
             let l = &self.canvas.layers[i];
-            if Some(l.id) == stroke_layer || budget == 0 || l.group {
+            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!l.pixels() && l.mask.is_none()) {
                 continue;
             }
-            if self.thumbs.get(&l.id).map(|t| t.rev == l.rev).unwrap_or(false) {
+            let key = if l.pixels() { l.id } else { l.id ^ MASK_THUMB };
+            if self.thumbs.get(&key).map(|t| t.rev == l.rev).unwrap_or(false) {
                 continue;
             }
             budget -= 1;
-            if !self.thumbs.contains_key(&l.id) {
-                let tex = Tex::new(
-                    &self.gpu.device,
-                    "thumb",
-                    tw,
-                    th,
-                    gpu::THUMB_FORMAT,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                );
-                let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
-                self.thumbs.insert(l.id, Thumb { tex, id, rev: 0 });
+            // An adjustment layer shows an icon; only its mask gets a picture.
+            if l.pixels() {
+                if !self.thumbs.contains_key(&l.id) {
+                    let tex = Tex::new(
+                        &self.gpu.device,
+                        "thumb",
+                        tw,
+                        th,
+                        gpu::THUMB_FORMAT,
+                        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    );
+                    let id = self.renderer.register_native_texture(&self.gpu.device, &tex.view, wgpu::FilterMode::Linear);
+                    self.thumbs.insert(l.id, Thumb { tex, id, rev: 0 });
+                }
+                // A layer kept small is drawn from its own corner, transparent around it.
+                let full = self.canvas.is_full(i);
+                let (o, size) = if full { ([0.0, 0.0], [w, h]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
+                let u = ViewUniform {
+                    m: [k, 0.0, 0.0, k],
+                    t: [w * 0.5 - k * tw as f32 * 0.5 - o[0], h * 0.5 - k * th as f32 * 0.5 - o[1]],
+                    doc_size: size,
+                    paste: [0.16, 0.165, 0.18, if full { 1.0 } else { 0.0 }],
+                    target_size: [tw as f32, th as f32],
+                    scale: k,
+                    checker: 4.0,
+                };
+                let off = self.gpu.arena.push(&u);
+                let bind = self.gpu.view_bind(&l.tex.view);
+                let t = self.thumbs.get_mut(&l.id).unwrap();
+                t.rev = l.rev;
+                let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
+                pass.set_pipeline(&self.gpu.thumb_pipeline);
+                pass.set_bind_group(0, &bind, &[off]);
+                pass.draw(0..3, 0..1);
+                drop(pass);
             }
-            // A layer kept small is drawn from its own corner, transparent around it.
-            let full = self.canvas.is_full(i);
-            let (o, size) = if full { ([0.0, 0.0], [w, h]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
-            let u = ViewUniform {
-                m: [k, 0.0, 0.0, k],
-                t: [w * 0.5 - k * tw as f32 * 0.5 - o[0], h * 0.5 - k * th as f32 * 0.5 - o[1]],
-                doc_size: size,
-                paste: [0.16, 0.165, 0.18, if full { 1.0 } else { 0.0 }],
-                target_size: [tw as f32, th as f32],
-                scale: k,
-                checker: 4.0,
-            };
-            let off = self.gpu.arena.push(&u);
-            let bind = self.gpu.view_bind(&l.tex.view);
-            let t = self.thumbs.get_mut(&l.id).unwrap();
-            t.rev = l.rev;
-            let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
-            pass.set_pipeline(&self.gpu.thumb_pipeline);
-            pass.set_bind_group(0, &bind, &[off]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
             // The mask next to it, grey, square.
             if let Some(m) = &l.mask {
                 let key = l.id ^ MASK_THUMB;

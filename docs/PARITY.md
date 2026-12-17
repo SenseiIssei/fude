@@ -12,7 +12,7 @@ what painters working with a pen tablet miss first when they switch.
 
 Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
 fill. They touch line art and painting in every session and cost no memory until used.
-Next in line: liquify, adjustment layers, ABR brush import.
+Next in line: liquify, ABR brush import.
 
 ## Painting
 
@@ -66,7 +66,7 @@ Next in line: liquify, adjustment layers, ABR brush import.
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
-| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | no, filters are destructive | P1 |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | no | P2 |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
@@ -114,6 +114,7 @@ Next in line: liquify, adjustment layers, ABR brush import.
 |---|---|---|---|---|
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
+| Adjustment layers in PSD files | yes | partly | not yet: left out of the layers, the merged picture keeps their effect | P2 |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | ORA, KRA, TIFF, WebP | some | yes | no | P2 |

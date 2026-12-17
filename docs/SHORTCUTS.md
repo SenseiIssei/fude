@@ -81,6 +81,15 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
 | New layer | Ctrl+Shift+N | Insert | Ctrl+Shift+N | Insert |
+| New adjustment layer: Levels | - | - | - | - |
+| New adjustment layer: Curves | - | - | - | - |
+| New adjustment layer: Hue / Saturation | - | - | - | - |
+| New adjustment layer: Brightness / Contrast | - | - | - | - |
+| New adjustment layer: Invert | - | - | - | - |
+| New adjustment layer: Posterize | - | - | - | - |
+| New adjustment layer: Gradient map | - | - | - | - |
+| New adjustment layer: Black and white | - | - | - | - |
+| Adjustment layer settings | double-click the layer | double-click the layer | - | - |
 | Duplicate layer | Ctrl+J | Ctrl+J | Ctrl+J | Ctrl+J |
 | Delete layer | - | Shift+Delete | Shift+Delete | Shift+Delete |
 | Merge down | Ctrl+E | Ctrl+E | Ctrl+E | Ctrl+E |

@@ -21,6 +21,8 @@ pub struct LayerData {
     /// Layer mask, one byte per pixel (w * h), white shows the layer.
     pub mask: Option<Vec<u8>>,
     pub mask_on: bool,
+    /// An adjustment layer's settings: no pixels then (`rgba` is empty).
+    pub adjust: Option<crate::adjust::Adjust>,
 }
 
 pub struct DocData {
@@ -35,7 +37,8 @@ const MAGIC: &[u8; 4] = b"FUDE";
 /// 2 added groups: a flag byte and the parent's position per layer.
 /// 3 added layer masks: after each pixel layer a flag byte (mask on) and a grey PNG
 /// (length 0 when the layer has no mask).
-const VERSION: u32 = 3;
+/// 4 added adjustment layers: flag bit 4, then their settings where the PNG would be.
+const VERSION: u32 = 4;
 const NO_PARENT: u32 = u32::MAX;
 
 fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
@@ -99,17 +102,23 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
         out.push(l.visible as u8);
         out.push(l.lock_alpha as u8);
         out.push(l.clip as u8);
-        out.push(l.group as u8 | (l.open as u8) << 1);
+        out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
         if l.group {
             out.extend_from_slice(&0u32.to_le_bytes());
             continue;
         }
-        // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
-        let png = encode_png(&l.rgba, doc.w, doc.h)?;
-        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
-        out.extend_from_slice(&png);
+        if let Some(a) = &l.adjust {
+            let b = a.encode();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(&b);
+        } else {
+            // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
+            let png = encode_png(&l.rgba, doc.w, doc.h)?;
+            out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+            out.extend_from_slice(&png);
+        }
         out.push(l.mask_on as u8);
         match &l.mask {
             Some(m) => {
@@ -163,9 +172,17 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
         } else {
             (false, true, None)
         };
+        let is_adjust = version >= 4 && flags[3] & 4 != 0 && !group;
         let png_len = rd_u32(&mut c)? as usize;
+        let mut adjust = None;
         let rgba = if group {
             c.set_position(c.position() + png_len as u64);
+            Vec::new()
+        } else if is_adjust {
+            let start = c.position() as usize;
+            let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
+            adjust = Some(crate::adjust::Adjust::decode(&bytes[start..end]).ok_or("an adjustment layer is damaged")?);
+            c.set_position(end as u64);
             Vec::new()
         } else {
             let start = c.position() as usize;
@@ -201,6 +218,7 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
         layers.push(LayerData {
             mask,
             mask_on,
+            adjust,
             name: String::from_utf8_lossy(&name).into_owned(),
             opacity: opacity.clamp(0.0, 1.0),
             blend: blend.min(13),
@@ -278,6 +296,10 @@ fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
     let mut recs = Vec::with_capacity(layers.len() + 4);
     let mut open: Vec<usize> = Vec::new();
     for (i, l) in layers.iter().enumerate() {
+        // Not written yet: the merged picture holds their effect.
+        if l.adjust.is_some() {
+            continue;
+        }
         let mut anc = Vec::new();
         let mut p = l.parent;
         while let Some(j) = p.filter(|&j| j > i && j < layers.len() && anc.len() < 64) {
@@ -889,6 +911,7 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
             layers.push(LayerData {
                 mask: None,
                 mask_on: true,
+                adjust: None,
                 name: rec.name.clone(),
                 opacity,
                 blend,
@@ -941,6 +964,7 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
         layers.push(LayerData {
             mask: None,
             mask_on: true,
+            adjust: None,
             name: rec.name.clone(),
             opacity,
             blend: blend_from_key(&rec.blend),
@@ -999,6 +1023,7 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
     Ok(LayerData {
         mask: None,
         mask_on: true,
+        adjust: None,
         name: "Background".into(),
         opacity: 1.0,
         blend: 0,
@@ -1095,11 +1120,11 @@ mod tests {
     use super::*;
 
     fn layer(name: &str, opacity: f32, blend: u32, visible: bool, clip: bool, parent: Option<usize>, rgba: Vec<u8>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true, adjust: None }
     }
 
     fn group(name: &str, opacity: f32, blend: u32, visible: bool, open: bool, parent: Option<usize>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true, adjust: None }
     }
 
     /// Straight colour pattern with alpha 0, partial and full, returned premultiplied.

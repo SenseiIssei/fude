@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use crate::app::{Action, App, Tool};
+use crate::app::{Action, App, Dialog, Tool};
 
 impl App {
     pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
@@ -12,6 +12,131 @@ impl App {
         self.pulled_string(dir, r, check);
         self.lasso_fill_tool(dir, r, check);
         self.shortcuts(r, check);
+    }
+
+    /// Adjustment layers change what is below without touching it, follow their mask,
+    /// keep through undo and saving, merge down for good, and cost 1 KB until painted on.
+    fn adjustment_layers(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::adjust::Adjust;
+        let near = |a: [u8; 4], b: [u8; 3]| a[..3].iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2);
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([0.0, 0.0], [200.0, 300.0], [0.9, 0.1, 0.1]);
+        let (n0, red_i) = (self.canvas.layers.len(), self.canvas.active);
+        let t0 = Instant::now();
+        self.actions.push(Action::NewAdjust(4));
+        self.test_frame();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let inv = (self.comp_px(100, 150), self.comp_px(300, 150));
+        let l = &self.canvas.layers[self.canvas.active];
+        let bytes = l.tex.bytes() + l.mask.as_ref().map_or(0, |m| m.bytes());
+        let ok = self.canvas.layers.len() == n0 + 1 && matches!(l.adjust.as_deref(), Some(Adjust::Invert)) && l.mask.is_none();
+        let below = self.canvas.read_layer(&self.gpu, red_i);
+        let kept = below[(150 * 400 + 100) * 4] > 225;
+        check(
+            r,
+            ok && bytes == 1024 && near(inv.0, [25, 230, 230]) && near(inv.1, [0, 0, 0]) && kept,
+            &format!("an Invert adjustment layer inverts what is below and leaves its pixels alone ({:?} {:?}, {bytes} bytes, {ms:.1} ms)", inv.0, inv.1),
+        );
+
+        // Painting on it paints its mask, made on the first stroke; undo takes both back.
+        let pixels_before = self.canvas.read_layer(&self.gpu, red_i);
+        self.tool = Tool::Brush;
+        self.brush.size = 40.0;
+        self.brush.opacity = 1.0;
+        self.set_color([0.0, 0.0, 0.0]);
+        // Wavy, so its box holds unpainted parts that must stay as they were.
+        self.test_stroke(150.0, 20.0, 380.0, 40.0);
+        self.test_frame();
+        // Its crests are at x 80 and 320 (y 190); y 110 to 120 there is in its box, off it.
+        let painted = (self.comp_px(80, 190), self.comp_px(80, 120), self.canvas.layers[self.canvas.active].mask.is_some());
+        let off_stroke = self.comp_px(320, 110);
+        let untouched = self.canvas.read_layer(&self.gpu, red_i) == pixels_before;
+        self.actions.push(Action::Undo);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = self.canvas.layers[self.canvas.active].mask.is_none() && near(self.comp_px(100, 150), [25, 230, 230]);
+        check(
+            r,
+            painted.2 && painted.0[0] > 120 && near(painted.1, [25, 230, 230]) && near(off_stroke, [0, 0, 0]) && untouched && undone,
+            &format!("painting on an adjustment layer paints its mask (hidden {:?}, shown {:?}, in the stroke's box {off_stroke:?}), undo removes it", painted.0, painted.1),
+        );
+
+        // Settings change live from the dialog, as one history step.
+        self.actions.push(Action::NewAdjust(0));
+        self.test_frame();
+        let opened = matches!(self.dialog, Dialog::Levels { .. });
+        let t0 = Instant::now();
+        if let Dialog::Levels { v, .. } = &mut self.dialog {
+            v[3] = 128.0;
+        }
+        self.update_filter_preview();
+        self.test_frame();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let live = self.comp_px(300, 150);
+        self.filter_done(Some("Levels"));
+        self.dialog = Dialog::None;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = self.comp_px(300, 150);
+        self.actions.push(Action::Redo);
+        self.test_frame();
+        let redone = self.comp_px(300, 150);
+        check(
+            r,
+            opened && near(live, [128, 128, 128]) && near(undone, [0, 0, 0]) && near(redone, [128, 128, 128]),
+            &format!("Levels as an adjustment layer: live {live:?}, undo {undone:?}, redo {redone:?}, {ms:.1} ms per change"),
+        );
+
+        for g in 0..3 {
+            if let Some(k) = self.ui.dock.groups[g].iter().position(|p| *p == crate::ui::Pane::Layers) {
+                self.ui.dock.open[g] = k;
+                self.ui.dock.folded[g] = false;
+            }
+        }
+        self.test_frame();
+        let _ = self.shot(&dir.join("adjust.png"));
+        // Pixel tools refuse it.
+        let n = self.canvas.layers.len();
+        self.actions.push(Action::FillFg);
+        self.actions.push(Action::Filter(crate::app::FilterKind::Blur));
+        self.test_frame();
+        let refused = self.canvas.layers.len() == n && matches!(self.dialog, Dialog::None) && near(self.comp_px(300, 150), [128, 128, 128]);
+        check(r, refused, "fill and filters refuse an adjustment layer instead of changing its table");
+
+        // Saved and opened again: same picture, same settings.
+        let shown = [self.comp_px(100, 150), self.comp_px(300, 150), self.comp_px(100, 30)];
+        let kinds: Vec<Option<usize>> = self.canvas.layers.iter().map(|l| l.adjust.as_ref().map(|a| a.kind())).collect();
+        let path = dir.join("adjust.fude");
+        let saved = crate::io::save_fude(&path, &self.collect_doc());
+        self.open_path(path.clone());
+        self.test_frame();
+        let back = [self.comp_px(100, 150), self.comp_px(300, 150), self.comp_px(100, 30)];
+        let kinds_back: Vec<Option<usize>> = self.canvas.layers.iter().map(|l| l.adjust.as_ref().map(|a| a.kind())).collect();
+        check(
+            r,
+            saved.is_ok() && kinds == kinds_back && shown.iter().zip(&back).all(|(a, b)| near(*a, [b[0], b[1], b[2]])),
+            &format!("adjustment layers survive saving and opening ({kinds_back:?})"),
+        );
+
+        // PSD export leaves them out of the layers but the merged picture keeps them.
+        let merged = self.canvas.read_composite(&mut self.gpu);
+        let psd = dir.join("adjust.psd");
+        let res = crate::io::export_psd(&psd, &self.collect_doc(), merged);
+        let layers = crate::io::load_psd(&psd).map(|d| d.layers.len()).unwrap_or(0);
+        let want = self.canvas.layers.iter().filter(|l| l.pixels()).count();
+        check(r, res.is_ok() && layers == want, &format!("PSD export writes the pixel layers of a document with adjustment layers ({layers} layers)"));
+
+        // Merge down makes the change part of the layer below.
+        self.canvas.active = self.canvas.layers.iter().position(|l| matches!(l.adjust.as_deref(), Some(Adjust::Invert))).unwrap_or(0);
+        self.actions.push(Action::MergeDown);
+        self.test_frame();
+        let px = self.canvas.read_layer(&self.gpu, self.canvas.active);
+        let at = (150 * 400 + 100) * 4;
+        let merged_ok = self.canvas.layers.iter().filter(|l| l.adjust.is_some()).count() == 1 && px[at] < 40 && px[at + 1] > 200;
+        check(r, merged_ok, &format!("merging an Invert layer down inverts the layer's own pixels ({:?})", &px[at..at + 4]));
     }
 
     /// Every command is in the palette, no key does two things in either profile, and
@@ -345,6 +470,7 @@ impl App {
             res.is_ok() && shown.0[2] > 200 && shown.1[0] > 240 && clips == want && clips.last() == Some(&true) && clips.iter().filter(|c| **c).count() == 1,
             &format!("a clipping mask survives a PSD round trip (clip flags {clips:?}, inside {:?}, outside {:?})", shown.0, shown.1),
         );
+        self.adjustment_layers(dir, r, check);
     }
 }
 

@@ -943,6 +943,14 @@ impl App {
         self.menu_key(ui, "Image", &r.response);
         let r = ui.menu_button("Layer", |ui| {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
+            ui.menu_button("New adjustment layer", |ui| {
+                for (k, name) in crate::adjust::KINDS.iter().enumerate() {
+                    self.item(ui, name, "", Action::NewAdjust(k as u8));
+                }
+            });
+            if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
+                self.item(ui, "Adjustment settings…", "", Action::EditAdjust);
+            }
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -958,7 +966,7 @@ impl App {
             let clip = self.canvas.layers.get(self.canvas.active).is_some_and(|l| l.clip);
             self.item(ui, if clip { "Release clipping mask" } else { "Clip to layer below" }, "Ctrl+Alt+G", Action::ToggleClip);
             ui.separator();
-            let has_mask = self.canvas.paint_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
+            let has_mask = self.canvas.mask_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
             if has_mask {
                 let editing = self.canvas.edit_mask;
                 self.item(ui, if editing { "Paint on layer pixels" } else { "Paint on layer mask" }, "", Action::EditMask(!editing));
@@ -2095,8 +2103,9 @@ ui.add_space(4.0);
                 }
             });
             let group = l.group;
+            let pixels = l.pixels();
             ui.horizontal(|ui| {
-                ui.add_enabled(!group, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
+                ui.add_enabled(pixels, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
                 ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
                     .tip("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
             });
@@ -2131,6 +2140,14 @@ ui.add_space(4.0);
             if theme::icon_button(ui, Icon::Folder, 26.0, false, "Put the layer in a new group   Ctrl+G").clicked() {
                 self.actions.push(Action::GroupLayer);
             }
+            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
+            egui::Popup::menu(&r).show(|ui| {
+                for (k, name) in crate::adjust::KINDS.iter().enumerate() {
+                    if ui.button(*name).clicked() {
+                        self.actions.push(Action::NewAdjust(k as u8));
+                    }
+                }
+            });
             if theme::icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate   Ctrl+J").clicked() {
                 self.actions.push(Action::DuplicateLayer);
             }
@@ -2239,7 +2256,9 @@ ui.add_space(4.0);
                     }
                     let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
-                    if let Some(t) = self.thumbs.get(&id) {
+                    if self.canvas.layers[i].adjust.is_some() {
+                        theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
+                    } else if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
                     let (has_mask, mask_on) = {
@@ -2328,7 +2347,14 @@ ui.add_space(4.0);
                     }
                 }
                 if resp.double_clicked() {
-                    self.ui.rename = Some((id, name.clone()));
+                    // Like Photoshop: an adjustment layer opens its settings, its name renames.
+                    let on_name = ui.ctx().pointer_latest_pos().is_some_and(|q| q.x >= text_x);
+                    if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::EditAdjust);
+                    } else {
+                        self.ui.rename = Some((id, name.clone()));
+                    }
                 }
                 if resp.drag_started() {
                     self.ui.layer_drag = Some(i);
@@ -3383,7 +3409,7 @@ ui.add_space(4.0);
                     if v[1] <= v[0] + 2.0 {
                         v[1] = v[0] + 2.0;
                     }
-                    if self.canvas.sel.is_some() {
+                    if self.canvas.sel.is_some() && self.adj_old.is_none() {
                         theme::hint(ui, "Applies inside the selection");
                     }
                     theme::footer(ui, "Apply", Some("Cancel"), &["Auto"])
@@ -3401,10 +3427,10 @@ ui.add_space(4.0);
                     changed = true;
                 }
                 if b == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, "Levels");
+                    self.filter_done(Some("Levels"));
                     keep = false;
                 } else if b == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
@@ -3434,10 +3460,10 @@ ui.add_space(4.0);
                     changed = true;
                 }
                 if b == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, "Curves");
+                    self.filter_done(Some("Curves"));
                     keep = false;
                 } else if b == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
@@ -3517,17 +3543,17 @@ ui.add_space(4.0);
                             theme::hint(ui, "Dark parts take the left colour, light parts the right");
                         }
                     }
-                    if self.canvas.sel.is_some() {
+                    if self.canvas.sel.is_some() && self.adj_old.is_none() {
                         theme::hint(ui, "Applies inside the selection");
                     }
                     theme::footer(ui, "Apply", Some("Cancel"), &[])
                 });
                 let btn = if closed { Btn::Cancel } else { btn.unwrap_or(Btn::None) };
                 if btn == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, title);
+                    self.filter_done(Some(title));
                     keep = false;
                 } else if btn == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
