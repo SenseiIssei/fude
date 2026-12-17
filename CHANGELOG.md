@@ -18,11 +18,16 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
+- Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
+  keep the same offset. The healing brush lets the copy take on the colour and light of the
+  spot it covers, so a blemish disappears without a patch.
 
 ### Fixed
 
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
+- The smudge brush on the quick mask said the layer was hidden; it now says which tools
+  paint a mask.
 
 ## 0.2.0 (not released yet)
 

@@ -42,11 +42,17 @@ pub enum Tool {
     Zoom,
     Rotate,
     Text,
+    /// Alt+click sets the source, painting copies from there.
+    Clone,
+    /// Like the clone stamp, with the copy taking on the colour and light of the spot.
+    Heal,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 16] = [
+pub const TOOLS: [(Tool, &str, &str); 18] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
+    (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
+    (Tool::Heal, "Healing brush", "J  (Alt+click sets the source)"),
     (Tool::Fill, "Fill", "G"),
     (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
@@ -217,6 +223,7 @@ pub const NAV_THUMB: u64 = u64::MAX;
 pub const NAV_SIZE: [u32; 2] = [240, 170];
 const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hides, white shows)";
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
+const CLONE_NO_SOURCE: &str = "Alt+click where to copy from first";
 const ADJUST_NO_PIXELS: &str = "An adjustment layer has no pixels: paint on its mask with a brush or the eraser, or double-click it to change its settings";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -479,6 +486,10 @@ pub struct App {
     pub sym_center: Option<[f32; 2]>,
     /// The next click on the canvas moves the symmetry centre.
     pub sym_pick: bool,
+    /// Clone stamp and healing brush: the source point (Alt+click), and once a stroke has
+    /// started from it, the offset every later stroke keeps (aligned, as in Photoshop).
+    pub clone_src: Option<[f32; 2]>,
+    pub clone_off: Option<[f32; 2]>,
     pub(crate) poly: Option<crate::seltools::Poly>,
     /// Alt was down when the freehand lasso started (so it subtracts, not straight lines).
     poly_alt0: bool,
@@ -809,6 +820,8 @@ impl App {
             sym_axes: 6,
             sym_center: None,
             sym_pick: false,
+            clone_src: None,
+            clone_off: None,
             poly: None,
             poly_alt0: false,
             ui_hidden: false,
@@ -1613,14 +1626,23 @@ impl App {
             }
         }
         // Painting tools need a layer with pixels, not a group.
-        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+        // Alt+click with the clone stamp or healing brush sets where it copies from.
+        if matches!(tool, Tool::Clone | Tool::Heal) && left && self.mods.alt_key() {
+            self.clone_src = Some(d);
+            self.clone_off = None;
+            self.drag_src = None;
+            self.say("Source set. Paint to copy from there");
+            self.window.request_redraw();
+            return;
+        }
+        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
         // An adjustment layer is painted on through its mask, made white on first use.
-        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1644,17 +1666,29 @@ impl App {
             return;
         }
         match tool {
-            t @ (Tool::Brush | Tool::Eraser) => {
+            t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) => {
                 let erase = t == Tool::Eraser;
-                let b = if erase { self.eraser.clone() } else { self.brush.clone() };
-                let smudge = !erase && b.smudge;
-                if smudge && self.canvas.painting_mask() {
+                let clone = matches!(t, Tool::Clone | Tool::Heal);
+                let b = if erase { self.eraser.clone() } else if clone { Brush { smudge: false, ..self.brush.clone() } } else { self.brush.clone() };
+                let smudge = !erase && (b.smudge || clone);
+                if smudge && (self.canvas.painting_mask() || self.canvas.qm_on) {
                     self.say(MASK_NO_TOOL);
                     self.drag_src = None;
                     return;
                 }
+                let source = if clone {
+                    let Some(src) = self.clone_src else {
+                        self.say(CLONE_NO_SOURCE);
+                        self.drag_src = None;
+                        return;
+                    };
+                    let off = *self.clone_off.get_or_insert([d[0] - src[0], d[1] - src[1]]);
+                    Some(crate::clone::Source { offset: off, heal: t == Tool::Heal })
+                } else {
+                    None
+                };
                 let ok = if smudge {
-                    self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], b.paint_load])
+                    self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], if clone { 0.0 } else { b.paint_load }], source)
                 } else {
                     let style = self.brush_style(&b, erase);
                     self.canvas.begin_stroke(&self.gpu, style)
@@ -2001,7 +2035,8 @@ impl App {
                 self.engine.end(b, &mut self.stamps);
                 let smudge = self.canvas.smudging();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
-                self.canvas.end_stroke(&mut self.gpu, if erase { "Erase" } else { "Brush stroke" });
+                let label = if smudge { self.canvas.smudge_label() } else if erase { "Erase" } else { "Brush stroke" };
+                self.canvas.end_stroke(&mut self.gpu, label);
                 if !erase && !smudge {
                     self.remember_color();
                 }
@@ -2584,7 +2619,8 @@ impl App {
                     self.actions.push(Action::TransformCancel);
                 } else if self.canvas.smudging() {
                     // A smudge has already changed the layer: finish it so it can be undone.
-                    self.canvas.end_stroke(&mut self.gpu, "Smudge");
+                    let label = self.canvas.smudge_label();
+                    self.canvas.end_stroke(&mut self.gpu, label);
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
@@ -3475,6 +3511,8 @@ impl App {
         }
         self.canvas = c;
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+        // A clone source belongs to the picture it was set on.
+        (self.clone_src, self.clone_off) = (None, None);
         self.goal = None;
         self.palette = None;
         self.drag = Drag::None;

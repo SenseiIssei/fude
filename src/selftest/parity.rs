@@ -15,6 +15,99 @@ impl App {
         self.shortcuts(r, check);
     }
 
+    /// An Alt+click with the current tool.
+    fn alt_click(&mut self, d: [f32; 2]) {
+        self.set_test_mods(false, true);
+        self.pointer_down(self.pen(d, 0.5));
+        self.pointer_up(self.pen(d, 0.5));
+        self.set_test_mods(false, false);
+    }
+
+    /// Clone stamp and healing brush: Alt+click sets the source, strokes copy from it at
+    /// a fixed offset, healing takes on the light of the spot, Ctrl+Z mid stroke undoes it.
+    fn clone_heal(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let old = (self.brush.clone(), self.tool, self.color);
+        self.new_document(300, 200, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([40.0, 40.0], [80.0, 80.0], [0.9, 0.1, 0.1]);
+        self.brush = Brush { size: 30.0, hardness: 1.0, flow: 1.0, opacity: 1.0, size_pressure: 0.0, spacing: 0.05, smoothing: 0.0, ..Brush::base("Test") };
+        self.tool = Tool::Clone;
+        let steps = self.canvas.undo.len();
+        // No source yet: nothing happens.
+        self.pressure_line([200.0, 60.0], [205.0, 60.0], 1.0);
+        let refused = self.canvas.undo.len() == steps && self.status_text().contains("Alt+click");
+        self.alt_click([60.0, 60.0]);
+        let t0 = Instant::now();
+        self.pressure_line([200.0, 60.0], [210.0, 60.0], 1.0);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let copied = self.layer_px(203, 60);
+        let label = self.canvas.undo.last().map(|e| e.label);
+        // Aligned: the next stroke keeps the offset, so below the square comes nothing.
+        self.pressure_line([200.0, 160.0], [210.0, 160.0], 1.0);
+        let aligned = self.layer_px(203, 160)[3] == 0 && self.clone_off == Some([140.0, 0.0]);
+        check(
+            r,
+            refused && copied[0] > 200 && copied[1] < 50 && copied[3] == 255 && label == Some("Clone stamp") && aligned,
+            &format!("clone stamp: refused without a source, copies the red square ({copied:?}) as one step, keeps the offset for the next stroke; {ms:.1} ms for a stroke"),
+        );
+
+        // Healing: dark ground with dots copied onto light ground stays light, dots kept.
+        self.new_document(300, 200, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([0.0, 0.0], [150.0, 200.0], [0.3, 0.3, 0.3]);
+        self.fill_rect([150.0, 0.0], [300.0, 200.0], [0.8, 0.8, 0.8]);
+        self.fill_rect([58.0, 98.0], [62.0, 102.0], [0.0, 0.0, 0.0]);
+        self.brush.size = 40.0;
+        for (tool, at) in [(Tool::Clone, 100.0), (Tool::Heal, 160.0)] {
+            self.tool = tool;
+            self.alt_click([60.0, 100.0]);
+            self.pressure_line([240.0, at], [241.0, at], 1.0);
+        }
+        let _ = self.shot(&dir.join("clone-heal.png"));
+        let (cl, healed, dot) = (self.layer_px(252, 100), self.layer_px(252, 160), self.layer_px(240, 160));
+        let label = self.canvas.undo.last().map(|e| e.label);
+        // Cancelling a stroke that is still going (undo from inside the canvas) puts the
+        // layer back instead of leaving the change without a step.
+        let n = self.canvas.undo.len();
+        let before = self.canvas.read_layer(&self.gpu, self.canvas.active);
+        self.pointer_down(self.pen([100.0, 40.0], 1.0));
+        for k in 1..=10 {
+            self.pointer_move(self.pen([100.0 + k as f32 * 4.0, 40.0], 1.0));
+        }
+        self.test_frame();
+        let changed = self.layer_px(120, 40) != [77, 77, 77, 255];
+        self.canvas.cancel_stroke_gpu(&self.gpu);
+        self.pointer_up(self.pen([140.0, 40.0], 1.0));
+        self.test_frame();
+        let back = self.canvas.read_layer(&self.gpu, self.canvas.active) == before && self.canvas.undo.len() == n;
+        check(
+            r,
+            cl[0] < 100 && healed[0] > 170 && (healed[0] as i32 - dot[0] as i32) > 40 && label == Some("Healing brush") && changed && back,
+            &format!("healing brush: dark ground copied onto light stays light ({} where the clone stamp gives {}), the dot comes along ({}); cancelling a stroke midway puts the layer back ({back})", healed[0], cl[0], dot[0]),
+        );
+        // Cost once the pipeline exists: a short stroke with 4 frames, small and big picture.
+        self.tool = Tool::Heal;
+        let t0 = Instant::now();
+        self.pressure_line([240.0, 40.0], [280.0, 40.0], 1.0);
+        let small = t0.elapsed().as_secs_f32() * 1000.0;
+        self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.alt_click([500.0, 500.0]);
+        let t0 = Instant::now();
+        self.pressure_line([1500.0, 1000.0], [1540.0, 1000.0], 1.0);
+        let big = t0.elapsed().as_secs_f32() * 1000.0;
+        self.tool = Tool::Brush;
+        let t0 = Instant::now();
+        self.pressure_line([1500.0, 1200.0], [1540.0, 1200.0], 1.0);
+        let plain = t0.elapsed().as_secs_f32() * 1000.0;
+        check(r, true, &format!("healing brush, 40 px stroke with 4 frames: {small:.1} ms at 300 x 200, {big:.1} ms at 3000 x 2000 (plain brush {plain:.1} ms)"));
+        (self.brush, self.tool, self.color) = old;
+    }
+
     /// A straight line at one pressure.
     fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
         self.pointer_down(self.pen(a, pressure));
@@ -767,6 +860,7 @@ impl App {
         self.liquify_check(dir, r, check);
         self.abr_import(dir, r, check);
         self.brush_dynamics(dir, r, check);
+        self.clone_heal(dir, r, check);
     }
 }
 

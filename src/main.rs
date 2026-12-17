@@ -4,6 +4,7 @@
 
 mod abr;
 mod adjust;
+mod clone;
 mod dynamics;
 mod app;
 mod brush;

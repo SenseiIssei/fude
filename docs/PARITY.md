@@ -39,7 +39,7 @@ line are the P2 items.
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
 | Ellipse, curve and ruler assistants | no | yes | no | P3 |
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
-| Clone stamp / healing brush | yes | yes (clone, heal) | no | P2 |
+| Clone stamp / healing brush | yes | yes (clone, heal) | yes: Alt+click sets the source, aligned offset, the healing brush matches colour and light of the spot (classic, no AI) | Done |
 | Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |
 | Dodge / burn tools | yes | yes | blend modes only | P3 |
 
