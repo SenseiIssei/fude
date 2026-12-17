@@ -221,7 +221,7 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             adjust,
             name: String::from_utf8_lossy(&name).into_owned(),
             opacity: opacity.clamp(0.0, 1.0),
-            blend: blend.min(13),
+            blend: blend.min(LAST_BLEND),
             visible: flags[0] != 0,
             lock_alpha: flags[1] != 0,
             clip: flags[2] != 0,
@@ -277,10 +277,13 @@ pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32) -> Result<(), Str
     write_atomic(path, &out)
 }
 
-const PSD_KEYS: [&[u8; 4]; 14] = [
+/// Photoshop's blend mode keys, by fude's blend index (`BLEND_NAMES`).
+const PSD_KEYS: [&[u8; 4]; 27] = [
     b"norm", b"mul ", b"scrn", b"over", b"dark", b"lite", b"div ", b"idiv", b"hLit", b"sLit", b"diff", b"smud",
-    b"lddg", b"fsub",
+    b"lddg", b"fsub", b"hue ", b"sat ", b"colr", b"lum ", b"lbrn", b"lLit", b"vLit", b"pLit", b"hMix", b"fdiv",
+    b"dkCl", b"lgCl", b"diss",
 ];
+const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
 
 enum Rec<'a> {
     Pixels(&'a LayerData),
@@ -442,7 +445,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             be32(&mut info, pixels.map_or(2, |b| b[k].len() as u32));
         }
         info.extend_from_slice(b"8BIM");
-        info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)]);
+        info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend).unwrap_or(0).min(LAST_BLEND) as usize]);
         info.push(l.map(|l| (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255));
         // 1 = clipped to the layer below, as Photoshop writes it. Krita (5.3) ignores this
         // byte on import, so there clipped layers show as normal layers.
@@ -468,7 +471,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             Some(kind) => {
                 let mut s = Vec::with_capacity(24);
                 s.extend_from_slice(b"8BIMlsct");
-                let key = PSD_KEYS[l.map(|l| l.blend as usize).unwrap_or(0).min(13)];
+                let key = PSD_KEYS[l.map(|l| l.blend).unwrap_or(0).min(LAST_BLEND) as usize];
                 if kind == 3 {
                     be32(&mut s, 4);
                     be32(&mut s, kind);
@@ -1197,6 +1200,19 @@ mod tests {
             unpack_bits(&packed, row.len(), &mut back);
             assert_eq!(&back, row);
         }
+    }
+
+    #[test]
+    fn psd_keeps_every_blend_mode() {
+        let (w, h) = (2u32, 2u32);
+        let layers: Vec<LayerData> = (0..=LAST_BLEND).map(|m| layer(&format!("m{m}"), 1.0, m, true, false, None, pattern(w, h, 1))).collect();
+        let doc = DocData { w, h, active: 0, layers };
+        let path = temp("blend_modes");
+        export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
+        let back = load_psd(&path);
+        let _ = std::fs::remove_file(&path);
+        let modes: Vec<u32> = back.unwrap().layers.iter().map(|l| l.blend).collect();
+        assert_eq!(modes, (0..=LAST_BLEND).collect::<Vec<_>>());
     }
 
     #[test]

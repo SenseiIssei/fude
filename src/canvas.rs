@@ -46,7 +46,9 @@ impl IRect {
     }
 }
 
-pub const BLEND_NAMES: [&str; 14] = [
+/// Layer blend modes. The index is what files store, so new modes go at the end;
+/// `BLEND_MENU` gives Photoshop's order for the menu.
+pub const BLEND_NAMES: [&str; 27] = [
     "Normal",
     "Multiply",
     "Screen",
@@ -61,7 +63,23 @@ pub const BLEND_NAMES: [&str; 14] = [
     "Exclusion",
     "Add",
     "Subtract",
+    "Hue",
+    "Saturation",
+    "Color",
+    "Luminosity",
+    "Linear Burn",
+    "Linear Light",
+    "Vivid Light",
+    "Pin Light",
+    "Hard Mix",
+    "Divide",
+    "Darker Color",
+    "Lighter Color",
+    "Dissolve",
 ];
+
+/// The blend menu in Photoshop's order and groups.
+pub const BLEND_MENU: [&[u32]; 6] = [&[0, 26], &[4, 1, 7, 18, 24], &[5, 2, 6, 12, 25], &[3, 9, 8, 20, 19, 21, 22], &[10, 11, 13, 23], &[14, 15, 16, 17]];
 
 pub struct Layer {
     pub id: u64,

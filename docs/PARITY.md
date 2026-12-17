@@ -63,7 +63,7 @@ line are the P2 items.
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
 | Layers, groups, opacity, visibility | yes | yes | yes | Done |
-| Blend modes | 27 | over 70 | 14 (normal to subtract), no hue / saturation / colour / luminosity | P2 |
+| Blend modes | 27 | over 70 | 27, Photoshop's full list including hue / saturation / colour / luminosity and dissolve, kept in PSD both ways | Done |
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |

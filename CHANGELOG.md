@@ -26,6 +26,13 @@
   keep the same offset. The healing brush lets the copy take on the colour and light of the
   spot it covers, so a blemish disappears without a patch.
 
+### Layers
+
+- All 27 of Photoshop's blend modes: hue, saturation, colour and luminosity, linear burn,
+  linear light, vivid light, pin light, hard mix, divide, darker and lighter colour, and
+  dissolve join the others. The menu follows Photoshop's order and groups, and PSD files
+  keep every mode in both directions.
+
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.

@@ -9,7 +9,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, 
 
 use crate::app::{hsv_to_rgb, rgb_to_hsv, wrap_pi, Action, After, App, BarrelAction, Dialog, FilterKind, Tool, MAX_ZOOM, MIN_ZOOM, TOOLS};
 use crate::brush::{AngleMode, PressureCurve};
-use crate::canvas::BLEND_NAMES;
+use crate::canvas::{BLEND_MENU, BLEND_NAMES};
 use crate::raster::SelMode;
 use crate::theme::{self, th, Btn, Icon, Tip};
 
@@ -2184,9 +2184,14 @@ ui.add_space(4.0);
             let mut lock = l.lock_alpha;
             let mut clip = l.clip;
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("blend").width(112.0).selected_text(BLEND_NAMES[blend as usize]).show_ui(ui, |ui| {
-                    for (i, n) in BLEND_NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut blend, i as u32, *n);
+                egui::ComboBox::from_id_salt("blend").width(112.0).height(640.0).selected_text(BLEND_NAMES[blend as usize]).show_ui(ui, |ui| {
+                    for (g, group) in BLEND_MENU.iter().enumerate() {
+                        if g > 0 {
+                            ui.separator();
+                        }
+                        for &i in *group {
+                            ui.selectable_value(&mut blend, i, BLEND_NAMES[i as usize]);
+                        }
                     }
                 });
                 // Leave room for the value box so the panel does not grow every frame.
