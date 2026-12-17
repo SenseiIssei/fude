@@ -343,6 +343,15 @@ pub struct OptionsFit {
     pub over: f32,
 }
 
+/// A menu taller than the window scrolls instead of being cut off at the bottom.
+fn tall_menu<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let h = (ui.ctx().content_rect().height() - TITLE_H - 24.0).max(120.0);
+    egui::ScrollArea::vertical().max_height(h).min_scrolled_height(h).show(ui, f).inner
+}
+
+/// Marks a menu label as ticked; `item` draws the check mark.
+const TICK: &str = "\u{1}";
+
 /// A key press for egui, as if typed.
 pub fn key_event(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
@@ -421,11 +430,12 @@ pub fn setup_style(ctx: &egui::Context) {
 /// Private bytes of this process (what Task Manager calls the commit size).
 #[cfg(windows)]
 fn private_bytes() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    // The kernel32 entry point: the psapi.dll one would load a whole extra DLL.
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
     c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) };
     if ok != 0 { c.PrivateUsage as u64 } else { 0 }
 }
 
@@ -461,7 +471,8 @@ fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor
     egui::Window::new(title)
         .id(egui::Id::unique(id))
         .title_bar(false)
-        .resizable(false)
+        // Shrinks back to its content: a dialog never keeps a height it once needed.
+        .auto_sized()
         .collapsible(false)
         .frame(theme::dialog_frame())
         .anchor(anchor, offset)
@@ -591,21 +602,25 @@ impl App {
             };
             let p = ui.painter();
             p.rect_filled(r, CornerRadius::ZERO, bg);
-            let c = r.center();
-            let st = Stroke::new(1.0, fg);
-            let g = 5.0;
+            // Thin glyphs as in Windows, on whole pixels at every interface size.
+            let ppp = ui.ctx().pixels_per_point();
+            let px = |v: f32| (v * ppp).round().max(1.0) / ppp;
+            let st = Stroke::new(px(1.0), fg);
+            let c = theme::crisp_pos(ppp, r.center(), st.width);
+            let g = px(5.0);
+            let two = px(2.0);
             match k {
                 0 => {
                     p.line_segment([c + vec2(-g, -g), c + vec2(g, g)], st);
                     p.line_segment([c + vec2(-g, g), c + vec2(g, -g)], st);
                 }
                 1 if maxed => {
-                    let back = Rect::from_min_max(c + vec2(-g + 2.0, -g), c + vec2(g, g - 2.0));
-                    let front = Rect::from_min_max(c + vec2(-g, -g + 2.0), c + vec2(g - 2.0, g));
-                    p.line_segment([back.left_top() + vec2(0.0, 2.0), back.left_top()], st);
+                    let back = Rect::from_min_max(c + vec2(-g + two, -g), c + vec2(g, g - two));
+                    let front = Rect::from_min_max(c + vec2(-g, -g + two), c + vec2(g - two, g));
+                    p.line_segment([back.left_top() + vec2(0.0, two), back.left_top()], st);
                     p.line_segment([back.left_top(), back.right_top()], st);
                     p.line_segment([back.right_top(), back.right_bottom()], st);
-                    p.line_segment([back.right_bottom(), back.right_bottom() - vec2(2.0, 0.0)], st);
+                    p.line_segment([back.right_bottom(), back.right_bottom() - vec2(two, 0.0)], st);
                     p.rect_stroke(front, CornerRadius::same(1), st, StrokeKind::Middle);
                 }
                 1 => {
@@ -736,6 +751,20 @@ impl App {
         self.ui.caption = Some((bar, max, controls));
     }
 
+    /// A tooltip with the command's current key, so it follows any change in the
+    /// preferences; `fallback` only for commands the keymap does not have.
+    pub(crate) fn kt(&self, name: &str, t: crate::keys::Target, fallback: &str) -> String {
+        let keys = match self.keymap.label_target(&t) {
+            Some(k) => k.unwrap_or("").replace("Plus", "+"),
+            None => fallback.to_string(),
+        };
+        if keys.is_empty() { name.to_string() } else { format!("{name}   {keys}") }
+    }
+
+    pub(crate) fn ka(&self, name: &str, a: Action) -> String {
+        self.kt(name, crate::keys::Target::Act(a), "")
+    }
+
     /// Keyboard access to a menu of the title bar: Alt or F10 puts the focus on File,
     /// Alt+letter opens that menu, Down opens the focused one. Inside, egui moves with
     /// the arrow keys, Enter runs the entry and Esc closes.
@@ -853,14 +882,27 @@ impl App {
     /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
     fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
         let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
-        if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
+        // Segoe UI has no check mark glyph: a ticked entry gets one drawn in its margin.
+        let (ticked, text) = match label.strip_prefix(TICK) {
+            Some(t) => (true, format!("    {t}")),
+            None => (false, label.to_string()),
+        };
+        let resp = ui.add(egui::Button::new(text).shortcut_text(keys));
+        if ticked {
+            let ppp = ui.ctx().pixels_per_point();
+            let w = theme::crisp_width(ppp);
+            let c = theme::crisp_pos(ppp, resp.rect.left_center() + vec2(ui.spacing().button_padding.x + 5.0, 0.0), w);
+            let pts = vec![c + vec2(-4.0, 0.0), c + vec2(-1.5, 2.5), c + vec2(4.0, -3.0)];
+            ui.painter().add(egui::Shape::line(pts, Stroke::new(w, th().text)));
+        }
+        if resp.clicked() {
             self.actions.push(a);
             ui.close();
         }
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        let r = ui.menu_button("File", |ui| {
+        let r = ui.menu_button("File", |ui| tall_menu(ui, |ui| {
             self.item(ui, "New...", "Ctrl+N", Action::New);
             self.item(ui, "Open...", "Ctrl+O", Action::Open);
             if self.home {
@@ -884,14 +926,14 @@ impl App {
             ui.separator();
             self.item(ui, "Close", "Ctrl+W", Action::Close);
             self.item(ui, "Quit", "Alt+F4", Action::Quit);
-        });
+        }));
         self.menu_key(ui, "File", &r.response);
         if self.home {
             // Nothing to edit yet: only File and Help on the start screen.
             ui.menu_button("Help", |ui| self.help_menu(ui));
             return;
         }
-        let r = ui.menu_button("Edit", |ui| {
+        let r = ui.menu_button("Edit", |ui| tall_menu(ui, |ui| {
             let u = self.canvas.undo.last().map(|e| format!("Undo {}", e.label)).unwrap_or_else(|| "Undo".into());
             let r = self.canvas.redo.last().map(|e| format!("Redo {}", e.label)).unwrap_or_else(|| "Redo".into());
             self.item(ui, &u, "Ctrl+Z", Action::Undo);
@@ -907,9 +949,9 @@ impl App {
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
-        });
+        }));
         self.menu_key(ui, "Edit", &r.response);
-        let r = ui.menu_button("Image", |ui| {
+        let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
@@ -941,9 +983,9 @@ impl App {
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
             self.item(ui, "Flip layer vertically", "", Action::FlipLayerV);
-        });
+        }));
         self.menu_key(ui, "Image", &r.response);
-        let r = ui.menu_button("Layer", |ui| {
+        let r = ui.menu_button("Layer", |ui| tall_menu(ui, |ui| {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
             ui.menu_button("New adjustment layer", |ui| {
                 for (k, name) in crate::adjust::KINDS.iter().enumerate() {
@@ -978,9 +1020,9 @@ impl App {
             } else {
                 self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
             }
-        });
+        }));
         self.menu_key(ui, "Layer", &r.response);
-        let r = ui.menu_button("Select", |ui| {
+        let r = ui.menu_button("Select", |ui| tall_menu(ui, |ui| {
             self.item(ui, "All", "Ctrl+A", Action::SelectAll);
             self.item(ui, "Deselect", "Ctrl+D", Action::Deselect);
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
@@ -989,9 +1031,9 @@ impl App {
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
             self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
-        });
+        }));
         self.menu_key(ui, "Select", &r.response);
-        let r = ui.menu_button("View", |ui| {
+        let r = ui.menu_button("View", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Fit to window", "Ctrl+0", Action::Fit);
             self.item(ui, "Actual pixels", "Ctrl+1", Action::ActualSize);
             self.item(ui, "Zoom in", "Ctrl++", Action::ZoomIn);
@@ -1005,7 +1047,7 @@ impl App {
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
             ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
             ui.separator();
-            let tick = |on: bool, s: &str| format!("{} {s}", if on { "✔" } else { "   " });
+            let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -1059,7 +1101,7 @@ impl App {
             self.item(ui, &tick(auto, "Theme like Windows"), "", Action::Theme(None));
             self.item(ui, &tick(!auto && !light, "Dark theme"), "", Action::Theme(Some(false)));
             self.item(ui, &tick(!auto && light, "Light theme"), "", Action::Theme(Some(true)));
-        });
+        }));
         self.menu_key(ui, "View", &r.response);
         let r = ui.menu_button("Help", |ui| self.help_menu(ui));
         self.menu_key(ui, "Help", &r.response);
@@ -1355,7 +1397,7 @@ impl App {
                 if resp.clicked() {
                     self.tool = *tool;
                 }
-                resp.tip(format!("{name}   {keys}"));
+                resp.tip(self.kt(name, crate::keys::Target::Tool(*tool), keys));
             }
             ui.add_space(10.0);
             // Foreground / background colours.
@@ -1374,7 +1416,8 @@ impl App {
                 let c = self.color;
                 self.set_color(c);
             }
-            resp.tip("Swap colours   X\nReset   D");
+            let tip = format!("{}\n{}", self.kt("Swap colours", crate::keys::Target::SwapColors, ""), self.kt("Black and white", crate::keys::Target::ResetColors, ""));
+            resp.tip(tip);
         });
     }
 
@@ -1561,7 +1604,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if theme::icon_button(ui, Icon::Minus, 22.0, false, "Zoom out   Ctrl+-").clicked() {
+            if theme::icon_button(ui, Icon::Minus, 22.0, false, &self.ka("Zoom out", Action::ZoomOut)).clicked() {
                 self.actions.push(Action::ZoomOut);
             }
             ui.spacing_mut().slider_width = (ui.available_width() - 30.0).max(40.0);
@@ -1570,7 +1613,7 @@ impl App {
                 self.goal = None;
                 self.set_zoom(z);
             }
-            if theme::icon_button(ui, Icon::Add, 22.0, false, "Zoom in   Ctrl++").clicked() {
+            if theme::icon_button(ui, Icon::Add, 22.0, false, &self.ka("Zoom in", Action::ZoomIn)).clicked() {
                 self.actions.push(Action::ZoomIn);
             }
         });
@@ -2112,7 +2155,7 @@ ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_enabled(pixels, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
                 ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
-                    .tip("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
+                    .tip(self.ka("Clipping mask: show this layer only where the layer below has paint", Action::ToggleClip));
             });
             let changed = blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5;
             // One history step per opacity drag, written once the pointer is released.
@@ -2139,10 +2182,10 @@ ui.add_space(4.0);
         // Buttons
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if theme::icon_button(ui, Icon::Add, 26.0, false, "New layer   Ctrl+Shift+N").clicked() {
+            if theme::icon_button(ui, Icon::Add, 26.0, false, &self.ka("New layer", Action::NewLayer)).clicked() {
                 self.actions.push(Action::NewLayer);
             }
-            if theme::icon_button(ui, Icon::Folder, 26.0, false, "Put the layer in a new group   Ctrl+G").clicked() {
+            if theme::icon_button(ui, Icon::Folder, 26.0, false, &self.ka("Put the layer in a new group", Action::GroupLayer)).clicked() {
                 self.actions.push(Action::GroupLayer);
             }
             let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
@@ -2153,21 +2196,21 @@ ui.add_space(4.0);
                     }
                 }
             });
-            if theme::icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate   Ctrl+J").clicked() {
+            if theme::icon_button(ui, Icon::Duplicate, 26.0, false, &self.ka("Duplicate", Action::DuplicateLayer)).clicked() {
                 self.actions.push(Action::DuplicateLayer);
             }
-            let merge_tip = if self.canvas.active_is_group() { "Flatten the group into one layer   Ctrl+E" } else { "Merge down   Ctrl+E" };
-            if theme::icon_button(ui, Icon::Merge, 26.0, false, merge_tip).clicked() {
+            let merge_tip = self.ka(if self.canvas.active_is_group() { "Flatten the group into one layer" } else { "Merge down" }, Action::MergeDown);
+            if theme::icon_button(ui, Icon::Merge, 26.0, false, &merge_tip).clicked() {
                 self.actions.push(Action::MergeDown);
             }
-            if theme::icon_button(ui, Icon::Up, 26.0, false, "Move layer up (into and out of groups)").clicked() {
+            if theme::icon_button(ui, Icon::Up, 26.0, false, &self.ka("Move layer up (into and out of groups)", Action::MoveLayerUp)).clicked() {
                 self.actions.push(Action::MoveLayerUp);
             }
-            if theme::icon_button(ui, Icon::Down, 26.0, false, "Move layer down (into and out of groups)").clicked() {
+            if theme::icon_button(ui, Icon::Down, 26.0, false, &self.ka("Move layer down (into and out of groups)", Action::MoveLayerDown)).clicked() {
                 self.actions.push(Action::MoveLayerDown);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::icon_button(ui, Icon::Delete, 26.0, false, "Delete layer").clicked() {
+                if theme::icon_button(ui, Icon::Delete, 26.0, false, &self.ka("Delete layer", Action::DeleteLayer)).clicked() {
                     self.actions.push(Action::DeleteLayer);
                 }
             });
@@ -2245,7 +2288,7 @@ ui.add_space(4.0);
                         self.canvas.layers[i].open = !open;
                     }
                     arrow_resp = Some(r);
-                    theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::STROKE, th().text_dim));
+                    theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::crisp_width(ui.ctx().pixels_per_point()), th().text_dim));
                     x0 + 54.0
                 } else {
                     // Thumbnail, indented with a hook arrow when clipped to the layer below
@@ -2422,14 +2465,16 @@ ui.add_space(4.0);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hidden = self.ui.dock.hidden;
-                if theme::icon_button(ui, Icon::Panels, 20.0, !hidden, if hidden { "Show the dock   Ctrl+Shift+D" } else { "Hide the dock   Ctrl+Shift+D" }).clicked() {
+                let dock_tip = self.ka(if hidden { "Show the dock" } else { "Hide the dock" }, Action::ToggleDock);
+                if theme::icon_button(ui, Icon::Panels, 20.0, !hidden, &dock_tip).clicked() {
                     self.actions.push(Action::ToggleDock);
                 }
                 sep(ui);
-                if ui.add(egui::Button::new(dim("Fit".into())).frame_when_inactive(false)).tip("Fit to window   Ctrl+0").clicked() {
+                let fit_tip = self.ka("Fit to window", Action::Fit);
+                if ui.add(egui::Button::new(dim("Fit".into())).frame_when_inactive(false)).tip(fit_tip).clicked() {
                     self.actions.push(Action::Fit);
                 }
-                if theme::icon_button(ui, Icon::Add, 20.0, false, "Zoom in   Ctrl++").clicked() {
+                if theme::icon_button(ui, Icon::Add, 20.0, false, &self.ka("Zoom in", Action::ZoomIn)).clicked() {
                     self.actions.push(Action::ZoomIn);
                 }
                 let mut pct = self.view.zoom * 100.0;
@@ -2440,12 +2485,13 @@ ui.add_space(4.0);
                     self.goal = None;
                     self.set_zoom(pct / 100.0);
                 }
-                if theme::icon_button(ui, Icon::Minus, 20.0, false, "Zoom out   Ctrl+-").clicked() {
+                if theme::icon_button(ui, Icon::Minus, 20.0, false, &self.ka("Zoom out", Action::ZoomOut)).clicked() {
                     self.actions.push(Action::ZoomOut);
                 }
                 sep(ui);
                 let mut flip = self.view.flip;
-                if ui.toggle_value(&mut flip, dim("Mirror".into())).tip("Mirror the view to check proportions   F").changed() {
+                let mirror_tip = self.ka("Mirror the view to check proportions", Action::FlipView);
+                if ui.toggle_value(&mut flip, dim("Mirror".into())).tip(mirror_tip).changed() {
                     self.actions.push(Action::FlipView);
                 }
                 let mut deg = wrap_pi(self.view.rot).to_degrees();
@@ -3051,6 +3097,8 @@ ui.add_space(4.0);
             });
             ui.add_space(26.0);
             // Tiles like the start window of Visual Studio: icon, title, one line about it.
+            let new_tip = self.ka("New canvas", Action::New);
+            let open_tip = self.ka("Open", Action::Open);
             let big = |ui: &mut Ui, ic: Icon, title: &str, desc: &str, keys: &str| {
                 let t = th();
                 let (r, resp) = ui.allocate_exact_size(vec2(col_w, 60.0), Sense::click());
@@ -3073,11 +3121,11 @@ ui.add_space(4.0);
                 self.ui.inject.push(key_event(egui::Key::Tab));
                 ui.ctx().request_repaint();
             }
-            if big(ui, Icon::Add, "New canvas", "Start from an empty picture", "New canvas   Ctrl+N") {
+            if big(ui, Icon::Add, "New canvas", "Start from an empty picture", &new_tip) {
                 self.actions.push(Action::New);
             }
             ui.add_space(4.0);
-            if big(ui, Icon::Folder, "Open", "Pick a file, or drop one onto the window", "Open   Ctrl+O") {
+            if big(ui, Icon::Folder, "Open", "Pick a file, or drop one onto the window", &open_tip) {
                 self.actions.push(Action::Open);
             }
             if let Some(last) = self.recent_files.first().cloned() {
@@ -3100,7 +3148,7 @@ ui.add_space(4.0);
                 // Page shape to scale
                 let k = 20.0 / w.max(h) as f32;
                 let page = Rect::from_center_size(pos2(r.min.x + 20.0, r.center().y), vec2(w as f32 * k, h as f32 * k));
-                p.rect_stroke(page, CornerRadius::same(1), Stroke::new(theme::STROKE, th().text_dim), StrokeKind::Inside);
+                p.rect_stroke(page, CornerRadius::same(1), Stroke::new(theme::crisp_width(p.ctx().pixels_per_point()), th().text_dim), StrokeKind::Inside);
                 p.text(pos2(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::BODY), th().text);
                 p.text(pos2(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{w} x {h}"), FontId::proportional(11.5), th().text_dim);
                 if resp.clicked() {

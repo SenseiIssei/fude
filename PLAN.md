@@ -233,3 +233,11 @@ Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Le
 - Theme folgt Windows (AppsUseLightTheme), solange in den Einstellungen kein "theme" steht. Wechsel kommen über winits ThemeChanged, das aus WM_SETTINGCHANGE entsteht, ohne Abfragen. Wahl in Ansicht > Theme like Windows, in den Einstellungen "Windows / Dark / Light" und in der Befehlspalette. Sonne/Mond in der Titelleiste legt eine feste Wahl fest.
 - Selbsttest und Demo starten immer dunkel, damit Bilder und Prüfungen gleich bleiben.
 
+### Runde 6: Schärfe, Fehlerjagd, Latenz, Startspeicher
+
+- Icons auf ganzen Pixeln: Strichstärke 1 px bei 100 %, 2 px bei 125 und 150 %, 3 px bei 200 % (`theme::crisp_width`), Mitte auf Pixelmitte oder Pixelkante je nach Stärke (`crisp_pos`). Gilt für alle Linien-Icons, Werkzeuge und die Fensterknöpfe. Sonne und Mond zeichnen in 16 statt 12 pt, die Strahlen enden auf dem Raster.
+- Selbsttest-Durchlauf: 15 Dialoge, 7 Menüs, alle Dock-Reiter, dunkel und hell, 100 und 150 %, je Bild in sweep/ und die Prüfung, dass danach nichts mehr neu zeichnet (blinkende Schreibmarke ausgenommen). Dafür bekommen die Testbilder eine Uhr mit 60 Bildern je Sekunde, sonst enden Überblendungen nie.
+- Gefunden und behoben: Ansicht-Menü bei 150 % auf 1000 px unten abgeschnitten (Menüs scrollen jetzt, wenn sie höher als das Fenster sind); Häkchen in Menüs fehlten (Segoe UI hat kein ✔, das Häkchen wird jetzt gezeichnet); Dialoge hatten unter den Knöpfen leeren Raum (die Knopfzeile nahm die ganze Resthöhe, Dialoge passen sich jetzt dem Inhalt an).
+- Latenz: `fude --latency` misst vom ersten Zeiger- oder Stift-Ereignis bis nach present. Mit einem per PostMessage gesendeten Mausstrich (ohne Fokus): Median 0,8 ms, 95 % unter 1,8 ms, höchstens 3,5 ms; je Bild Oberfläche 0,25 ms, Zeichnen und Abschicken 0,45 ms, present 0,12 ms. Mailbox und frame latency 1 waren schon gesetzt.
+- Startspeicher: je 5 Läufe (Median) r5 175,3 MB, mit K32GetProcessMemoryInfo statt psapi 175,2, ohne Speicheranzeige 174,6, ohne Segoe UI 173,8, ohne Icons 174,7. Keiner der drei Teile kostet die 8 MB. psapi.dll wird nicht mehr geladen.
+

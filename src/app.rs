@@ -2101,6 +2101,9 @@ impl App {
         let mut ui_events = Vec::new();
         let mut buf = std::mem::take(&mut self.pen_buf);
         pen::drain(&mut buf);
+        if !buf.is_empty() {
+            crate::lat::input();
+        }
         let ppp = self.ppp();
         let mods = egui::Modifiers {
             alt: self.mods.alt_key(),
@@ -2224,6 +2227,7 @@ impl App {
         match event {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
+                crate::lat::input();
                 self.mouse = [position.x as f32, position.y as f32];
                 if let Some(Src::Mouse(b)) = self.drag_src {
                     let p = self.mouse_pointer(b);
@@ -4070,8 +4074,10 @@ impl App {
         let target = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let size = [self.gpu.config.width, self.gpu.config.height];
         self.draw_frame(&target, size, full);
+        crate::lat::mark(3);
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
+        crate::lat::mark(4);
         self.update_title();
     }
 

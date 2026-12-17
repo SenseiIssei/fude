@@ -162,16 +162,16 @@ P.banner = (T) => {
   <text class="kick" x="92" y="104" font-size="22">A PAINTING APP FOR PEN TABLETS</text>
   <text x="84" y="236" font-size="150" font-weight="600">fude</text>
   ${hanko(T, 470, 180, 78)}
-  <text class="soft" x="92" y="292" font-size="30">Starts in 25 ms. One 11 MB file.</text>
+  <text class="soft" x="92" y="292" font-size="30">Starts in 30 ms. One 12 MB file.</text>
   `);
 };
 
 P.compare = (T) => {
   const W = 1600, H = 700;
   const rows = [
-    ["Window on screen", "after launch", 25, "25 ms", 4600, "4.6 s"],
-    ["Memory", "empty canvas", 164, "164 MB", 505, "505 MB"],
-    ["Size on disk", "everything installed", 11, "11 MB", 575, "575 MB"],
+    ["Window on screen", "after launch", 30, "30 ms", 4600, "4.6 s"],
+    ["Memory", "empty canvas", 172, "172 MB", 505, "505 MB"],
+    ["Size on disk", "everything installed", 12, "12 MB", 575, "575 MB"],
   ];
   const X0 = 560, BW = 820;
   let body = "";
@@ -259,7 +259,7 @@ P.download = (T) => {
     <path d="M0 -32 V14"/><path d="M-18 -4 L0 14 L18 -4"/><path d="M-26 30 H26"/>
   </g>
   <text x="130" y="74" font-size="46" font-weight="600" style="fill:#f4e9d8">Download fude</text>
-  <text x="132" y="116" font-size="26" style="fill:#f4e9d8;opacity:.9">Windows 10 and 11, one 11 MB file</text>
+  <text x="132" y="116" font-size="26" style="fill:#f4e9d8;opacity:.9">Windows 10 and 11, one 12 MB file</text>
   `, true);
 };
 
