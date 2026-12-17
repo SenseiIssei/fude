@@ -405,7 +405,7 @@ pub fn icon_button(ui: &mut Ui, ic: Icon, size: f32, on: bool, tip: &str) -> Res
     let col = if on || resp.hovered() { t.text } else { t.text_dim };
     let k = (size * 0.5).clamp(12.0, 18.0);
     icon(p, Rect::from_center_size(r.center(), vec2(k, k)), ic, col);
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    resp.tip(tip)
 }
 
 /// A tool window tab: plain text, the open one in full colour with an accent line under it.

@@ -1,0 +1,149 @@
+# Feature parity with Photoshop and Krita
+
+What people value most in Photoshop and Krita, and where fude stands today. The
+"fude today" column was checked against the source, not guessed. Priority is ordered by
+what painters working with a pen tablet miss first when they switch.
+
+- **P1**: missed every day, next in line.
+- **P2**: important for many, after P1.
+- **P3**: nice to have, or mostly for photo work.
+- **Done**: fude has it.
+- **Not planned**: left out on purpose. fude has no AI features, not even with local models.
+
+Built first: fill that closes gaps, reference images, pulled string stabiliser. They touch
+line art and painting in every session and cost no memory until used. Next in line: lasso
+fill, liquify, adjustment layers, ABR brush import.
+
+## Painting
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Pressure for size and flow, custom pressure curve | yes | yes | yes, size and flow pressure, bezier pressure curve | Done |
+| Tilt (angle follows the pen) | yes | yes | yes, angle mode "Tilt" | Done |
+| Stabiliser / smoothing | yes (smoothing, pulled string) | yes (basic, weighted, stabiliser with dead zone) | weighted smoothing plus a pulled string (up to 80 pt, drawn while painting), the line finishes at the pen | Done |
+| Brush tips: round, image tips, tip from selection | yes | yes | 5 built in tips, picture tips, "define tip" from a selection | Done |
+| Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
+| Scatter, size and angle jitter | yes | yes | yes | Done |
+| Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
+| Colour dynamics (hue / value jitter per dab) | yes | yes | no | P2 |
+| Opacity from pressure (separate from flow) | yes | yes | flow pressure only | P2 |
+| Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | no | P2 |
+| Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
+| Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
+| ABR brush import | yes (native) | yes (sampled tips) | no | P1 |
+| Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
+| Radial symmetry, more than 2 axes | yes | yes | no | P2 |
+| Wrap around mode for seamless textures | pattern preview | yes | no | P3 |
+| Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
+| Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
+| Ellipse, curve and ruler assistants | no | yes | no | P3 |
+| Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
+| Clone stamp / healing brush | yes | yes (clone, heal) | no | P2 |
+| Liquify | yes | yes (liquify transform) | no | P1 |
+| Dodge / burn tools | yes | yes | blend modes only | P3 |
+
+## Fill and selection
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Bucket fill with tolerance, grow, sample all layers | yes | yes | yes | Done |
+| Fill that closes gaps in line art | no | yes (close gap) | yes, "Close gaps" treats openings up to 32 px as closed | Done |
+| Lasso fill / enclose and fill | no | yes (enclose and fill) | no | P1 |
+| Rectangle, ellipse, lasso selection | yes | yes | yes, with add, subtract, intersect | Done |
+| Polygonal lasso | yes | yes | freehand lasso only | P2 |
+| Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
+| Grow, shrink, feather, invert | yes | yes | yes | Done |
+| Quick mask (paint the selection) | yes | yes (global selection mask) | no | P2 |
+| Colour range selection | yes | yes (select from colour range) | no | P3 |
+| Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
+
+## Layers
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Layers, groups, opacity, visibility | yes | yes | yes | Done |
+| Blend modes | 27 | over 70 | 14 (normal to subtract), no hue / saturation / colour / luminosity | P2 |
+| Lock alpha | yes | yes | yes | Done |
+| Clipping masks | yes | yes | yes | Done |
+| Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | no, filters are destructive | P1 |
+| Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
+| Layer styles (stroke, drop shadow, glow) | yes | yes | no | P2 |
+| Smart objects / file layers | yes | yes (file layers) | no | P3 |
+| Vector layers | yes (shape layers) | yes | no | P3 |
+| Merge down, merge visible, flatten | yes | yes | yes | Done |
+
+## Canvas and view
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Rotate the view | yes | yes | yes, eased, 15 degree steps | Done |
+| Mirror the view | yes | yes | yes, F | Done |
+| Navigator | yes | yes (overview) | yes | Done |
+| Rulers, guides, grid | yes | yes | yes, with snapping | Done |
+| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a floating reference window (View menu), click to pick colours | Done |
+| Second view of the same document | yes | yes | no | P2 |
+| Canvas only mode | yes | yes | yes, Tab hides the UI | Done |
+
+## Image editing
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Free transform, perspective, warp | yes | yes | yes | Done |
+| Image size, canvas size, crop, rotate, flip | yes | yes | yes | Done |
+| Levels, curves, hue / saturation, brightness / contrast | yes | yes | yes | Done |
+| Blur, motion blur, sharpen, unsharp mask, noise, pixelate | yes | yes | yes | Done |
+| Gradient map | yes | yes | yes, 6 presets | Done |
+| Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
+| Text | yes | yes | yes, including Japanese | Done |
+| Colour management / ICC profiles, soft proofing | yes | yes | no, sRGB only | P2 |
+| 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
+| CMYK | yes | yes | no | P3 |
+
+## Animation
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Frame animation with timeline | yes | yes | no | P2 |
+| Onion skin | yes | yes | no | P2 |
+| Time lapse recording | no | yes (recorder) | no | P3 |
+
+## Files and workflow
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Open and save PSD with layers and groups | yes | yes | yes | Done |
+| Own lossless format with masks | PSD | KRA | `.fude` | Done |
+| PNG, JPEG export | yes | yes | yes | Done |
+| ORA, KRA, TIFF, WebP | some | yes | no | P2 |
+| Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
+| Undo history panel | yes | yes | yes, with a name per step | Done |
+| Custom shortcuts | yes | yes | yes, every command can be rebound | Done |
+| Shortcut profile like Photoshop | native | yes (profile) | the defaults already follow Photoshop (Ctrl+J, Ctrl+E, Ctrl+T, Ctrl+L, Ctrl+M, Ctrl+U) | Done |
+| Shortcut profile like Krita | yes (profile) | native | no | P3 |
+| Palettes (.gpl import) | yes (swatches) | yes | yes | Done |
+| Plugins / scripting | yes | yes (Python) | no | P3 |
+| Linux and macOS | macOS | yes | Windows only | P2 |
+
+## Pen and tablet
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Windows Ink | yes | yes | yes | Done |
+| Wintab with full pressure range | yes | yes | yes, 8192 levels | Done |
+| Left handed mode without the driver | no | no | yes | Done |
+| Pen button actions | driver | yes | pan, eyedropper, eraser, rotate or pop-up palette | Done |
+| Eraser end of the pen | yes | yes | yes | Done |
+
+## Deliberately not in fude
+
+fude has no AI features, not even with local models. Classic algorithms are fine.
+
+| Feature | Photoshop | Krita | fude today | Priority |
+|---|---|---|---|---|
+| Generative fill and generative expand | yes | no | no | Not planned |
+| Select subject, select sky, object selection (AI) | yes | no | no | Not planned |
+| Neural filters (skin smoothing, colourise, style transfer) | yes | no | no | Not planned |
+| Remove tool and AI healing | yes | no | no | Not planned |
+| AI upscaling (super resolution) | yes | no | no | Not planned |
+| Sky replacement | yes | no | no | Not planned |

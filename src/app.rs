@@ -354,6 +354,7 @@ pub enum Action {
     ToggleGuides,
     ToggleRulers,
     ToggleNavigator,
+    OpenReference,
     ClearGuides,
     /// Perspective guide: 0 off, 1 one vanishing point, 2 two, 3 three.
     Perspective(u8),
@@ -419,11 +420,15 @@ pub struct App {
     pen_ui: bool,
     pub fill_tolerance: u8,
     pub fill_expand: i32,
+    /// Openings in line art up to this many pixels wide count as closed (0: off).
+    pub fill_gap: u32,
     pub fill_merged: bool,
     pub pick_merged: bool,
     pub sel_mode: SelMode,
     pub sym_x: bool,
     pub sym_y: bool,
+    /// Pulled string stabiliser length in points on screen, 0 for off.
+    pub string_len: f32,
     pub ui_hidden: bool,
     /// Focus mode: only the picture, full screen.
     pub focus_mode: bool,
@@ -489,6 +494,8 @@ pub struct App {
     pub snap: bool,
     pub show_rulers: bool,
     pub show_navigator: bool,
+    /// Reference image window, None until one is opened.
+    pub reference: Option<crate::reference::Reference>,
     /// Perspective guide: how many vanishing points (0 off), where they are, and whether
     /// strokes snap to it.
     pub persp: u8,
@@ -514,7 +521,7 @@ pub struct App {
     paper_loaded: Option<(u32, String)>,
     paper_on: bool,
 
-    engine: StrokeEngine,
+    pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
     drag: Drag,
@@ -728,6 +735,7 @@ impl App {
             pen_ui: false,
             fill_tolerance: 24,
             fill_expand: 2,
+            fill_gap: 0,
             fill_merged: true,
             pick_merged: true,
             sel_mode: SelMode::Replace,
@@ -777,8 +785,10 @@ impl App {
             show_guides: true,
             guides: Vec::new(),
             snap: settings.usize("snap", 1) == 1,
+            string_len: settings.f32("string_len", 0.0).clamp(0.0, crate::stabilizer::MAX_STRING),
             show_rulers: settings.usize("rulers", 0) == 1,
             show_navigator: settings.usize("navigator", 0) == 1,
+            reference: None,
             persp: 0,
             vps: [[0.0; 2]; 3],
             persp_snap: true,
@@ -1281,6 +1291,7 @@ impl App {
         }
         let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] };
         self.stamps.clear();
+        self.engine.string = 0.0;
         self.engine.begin(s(pts[0]), &brush, &mut self.stamps);
         for &q in &pts[1..] {
             self.engine.add(s(q), &brush, &mut self.stamps);
@@ -1469,6 +1480,8 @@ impl App {
                 self.engine.mirror_y = self.sym_y.then_some(doc[1] * 0.5).filter(|_| !smudge);
                 let s = self.sample(&p);
                 self.stamps.clear();
+                // A Shift line goes straight to the pen; the string applies from there on.
+                self.engine.string = 0.0;
                 match self.last_end.filter(|_| self.mods.shift_key()) {
                     Some(last) => {
                         let straight = Brush { smoothing: 0.0, ..b.clone() };
@@ -1477,6 +1490,7 @@ impl App {
                     }
                     None => self.engine.begin(s, &b, &mut self.stamps),
                 }
+                self.engine.string = self.string_doc_len();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
                 self.persp_dir = None;
@@ -1876,7 +1890,7 @@ impl App {
             self.canvas.read_layer(&self.gpu, self.canvas.active)
         };
         let sel = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
-        let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_expand, sel);
+        let res = raster::flood_fill(&pixels, self.canvas.w, self.canvas.h, x, y, self.fill_tolerance, self.fill_gap, self.fill_expand, sel);
         drop(pixels);
         if let Some((r, cov)) = res {
             let style = StrokeStyle::plain(self.color, 1.0, false);
@@ -2287,6 +2301,7 @@ impl App {
                 | Action::ToggleGuides
                 | Action::ToggleRulers
                 | Action::ToggleNavigator
+                | Action::OpenReference
                 | Action::Perspective(_)
                 | Action::CommandPalette
                 | Action::Theme(_)
@@ -2439,6 +2454,11 @@ impl App {
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
                 if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
                     self.export(io::ensure_ext(p, ext), ext);
+                }
+            }
+            Action::OpenReference => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                    self.open_reference(&p);
                 }
             }
             Action::PlaceImage => {
@@ -3264,6 +3284,7 @@ impl App {
         s.set("grid_size", self.grid_size);
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);
+        s.set("string_len", self.string_len);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);

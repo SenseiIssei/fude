@@ -2,8 +2,193 @@
 
 use crate::canvas::IRect;
 
+/// Scanline fill of the pixels `ok` accepts, connected to (x, y). Marks them with 1 in
+/// `filled` and returns their bounds.
+fn scan_fill(filled: &mut [u8], w: i32, h: i32, x: i32, y: i32, ok: impl Fn(usize) -> bool) -> IRect {
+    let idx = |x: i32, y: i32| (y * w + x) as usize;
+    let mut stack = vec![(x, y)];
+    let mut b = IRect::EMPTY;
+    while let Some((sx, sy)) = stack.pop() {
+        if filled[idx(sx, sy)] != 0 || !ok(idx(sx, sy)) {
+            continue;
+        }
+        let mut l = sx;
+        while l > 0 && filled[idx(l - 1, sy)] == 0 && ok(idx(l - 1, sy)) {
+            l -= 1;
+        }
+        let mut r = sx;
+        while r + 1 < w && filled[idx(r + 1, sy)] == 0 && ok(idx(r + 1, sy)) {
+            r += 1;
+        }
+        for i in l..=r {
+            filled[idx(i, sy)] = 1;
+        }
+        b = b.union(&IRect::new(l, sy, r + 1, sy + 1));
+        for ny in [sy - 1, sy + 1] {
+            if ny < 0 || ny >= h {
+                continue;
+            }
+            let mut i = l;
+            while i <= r {
+                if filled[idx(i, ny)] == 0 && ok(idx(i, ny)) {
+                    stack.push((i, ny));
+                    while i <= r && filled[idx(i, ny)] == 0 && ok(idx(i, ny)) {
+                        i += 1;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    b
+}
+
+/// Chamfer (3-4) distance from every pixel to the nearest pixel `open` rejects, in
+/// thirds of a pixel. Pixels outside the picture count as open, so the border is no line.
+fn line_distance(open: &[u8], w: usize, h: usize) -> Vec<u16> {
+    let mut d: Vec<u16> = open.iter().map(|&o| if o != 0 { u16::MAX } else { 0 }).collect();
+    let at = |d: &[u16], i: usize, add: u16| d[i].saturating_add(add);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if d[i] == 0 {
+                continue;
+            }
+            let mut v = d[i];
+            if x > 0 {
+                v = v.min(at(&d, i - 1, 3));
+            }
+            if y > 0 {
+                v = v.min(at(&d, i - w, 3));
+                if x > 0 {
+                    v = v.min(at(&d, i - w - 1, 4));
+                }
+                if x + 1 < w {
+                    v = v.min(at(&d, i - w + 1, 4));
+                }
+            }
+            d[i] = v;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = y * w + x;
+            if d[i] == 0 {
+                continue;
+            }
+            let mut v = d[i];
+            if x + 1 < w {
+                v = v.min(at(&d, i + 1, 3));
+            }
+            if y + 1 < h {
+                v = v.min(at(&d, i + w, 3));
+                if x + 1 < w {
+                    v = v.min(at(&d, i + w + 1, 4));
+                }
+                if x > 0 {
+                    v = v.min(at(&d, i + w - 1, 4));
+                }
+            }
+            d[i] = v;
+        }
+    }
+    d
+}
+
+/// The area a fill from (x, y) covers when openings in the lines up to `gap` pixels wide
+/// count as closed. The fill first spreads only where a disc of the gap's size fits
+/// between the lines, so it cannot squeeze through an opening, then grows back toward the
+/// lines by the gap's radius, never into another area's middle.
+fn gap_region(open: &[u8], w: i32, h: i32, x: i32, y: i32, gap: u32, filled: &mut [u8]) -> IRect {
+    let (wu, hu) = (w as usize, h as usize);
+    let g = gap as f32 * 0.5;
+    let dist = line_distance(open, wu, hu);
+    let lim = (g * 3.0).round() as u16;
+    let core = |i: usize| dist[i] > lim;
+    let reach = g.ceil() as i32 + 2;
+    let idx = |x: i32, y: i32| (y * w + x) as usize;
+    // A seed close to a line moves to the nearest pixel with room around it that it can
+    // reach without crossing a line.
+    let mut seed = None;
+    {
+        let r = 2 * reach;
+        let side = (2 * r + 1) as usize;
+        let mut seen = vec![false; side * side];
+        let mut queue = std::collections::VecDeque::from([(x, y)]);
+        seen[(r as usize) * side + r as usize] = true;
+        while let Some((px, py)) = queue.pop_front() {
+            if core(idx(px, py)) {
+                seed = Some((px, py));
+                break;
+            }
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                let (nx, ny) = (px + dx, py + dy);
+                let (lx, ly) = (nx - x + r, ny - y + r);
+                if nx < 0 || ny < 0 || nx >= w || ny >= h || lx < 0 || ly < 0 || lx > 2 * r || ly > 2 * r {
+                    continue;
+                }
+                let k = ly as usize * side + lx as usize;
+                if !seen[k] && open[idx(nx, ny)] != 0 {
+                    seen[k] = true;
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+    }
+    let Some((sx, sy)) = seed else {
+        // Narrower than the gap everywhere: an ordinary fill.
+        return scan_fill(filled, w, h, x, y, |i| open[i] != 0);
+    };
+    let mut b = scan_fill(filled, w, h, sx, sy, core);
+    // Grow back over the band next to the lines, one ring per step.
+    let mut ring: Vec<u32> = Vec::new();
+    for yy in b.y0..b.y1 {
+        for xx in b.x0..b.x1 {
+            let i = idx(xx, yy);
+            if filled[i] == 0 {
+                continue;
+            }
+            let edge = [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                let (nx, ny) = (xx + dx, yy + dy);
+                nx >= 0 && ny >= 0 && nx < w && ny < h && filled[idx(nx, ny)] == 0
+            });
+            if edge {
+                ring.push(i as u32);
+            }
+        }
+    }
+    let mut next = Vec::new();
+    for _ in 0..reach {
+        for &i in &ring {
+            let (px, py) = ((i as i32) % w, (i as i32) / w);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, ny) = (px + dx, py + dy);
+                    if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                        continue;
+                    }
+                    let j = idx(nx, ny);
+                    if filled[j] == 0 && open[j] != 0 && !core(j) {
+                        filled[j] = 1;
+                        b = b.union(&IRect::new(nx, ny, nx + 1, ny + 1));
+                        next.push(j as u32);
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        std::mem::swap(&mut ring, &mut next);
+        next.clear();
+    }
+    b
+}
+
 /// Flood fill on premultiplied RGBA. Returns the covered rectangle and a 0..1 coverage
 /// mask for it, already grown by `expand` pixels so fills tuck under anti aliased lines.
+/// `gap` > 0 closes openings in the lines up to that many pixels wide.
+#[allow(clippy::too_many_arguments)]
 pub fn flood_fill(
     rgba: &[u8],
     w: u32,
@@ -11,6 +196,7 @@ pub fn flood_fill(
     x: i32,
     y: i32,
     tolerance: u8,
+    gap: u32,
     expand: i32,
     sel: Option<&[u8]>,
 ) -> Option<(IRect, Vec<f32>)> {
@@ -30,40 +216,12 @@ pub fn flood_fill(
             && (p[3] as i32 - seed[3]).abs() <= tol
     };
     let mut filled = vec![0u8; (w * h) as usize];
-    let mut stack = vec![(x, y)];
-    let mut b = IRect::EMPTY;
-    while let Some((sx, sy)) = stack.pop() {
-        if filled[idx(sx, sy)] != 0 || !matches(idx(sx, sy)) {
-            continue;
-        }
-        let mut l = sx;
-        while l > 0 && filled[idx(l - 1, sy)] == 0 && matches(idx(l - 1, sy)) {
-            l -= 1;
-        }
-        let mut r = sx;
-        while r + 1 < w && filled[idx(r + 1, sy)] == 0 && matches(idx(r + 1, sy)) {
-            r += 1;
-        }
-        for i in l..=r {
-            filled[idx(i, sy)] = 1;
-        }
-        b = b.union(&IRect::new(l, sy, r + 1, sy + 1));
-        for ny in [sy - 1, sy + 1] {
-            if ny < 0 || ny >= h {
-                continue;
-            }
-            let mut i = l;
-            while i <= r {
-                if filled[idx(i, ny)] == 0 && matches(idx(i, ny)) {
-                    stack.push((i, ny));
-                    while i <= r && filled[idx(i, ny)] == 0 && matches(idx(i, ny)) {
-                        i += 1;
-                    }
-                }
-                i += 1;
-            }
-        }
-    }
+    let b = if gap > 0 {
+        let open: Vec<u8> = (0..(w * h) as usize).map(|i| matches(i) as u8).collect();
+        gap_region(&open, w, h, x, y, gap, &mut filled)
+    } else {
+        scan_fill(&mut filled, w, h, x, y, matches)
+    };
     if b.is_empty() {
         return None;
     }
@@ -119,7 +277,7 @@ pub fn wand_mask(rgba: &[u8], w: u32, h: u32, x: i32, y: i32, tolerance: u8, con
     }
     let mut mask = vec![0u8; (w * h) as usize];
     if contiguous {
-        let (r, cov) = flood_fill(rgba, w, h, x, y, tolerance, 0, None)?;
+        let (r, cov) = flood_fill(rgba, w, h, x, y, tolerance, 0, 0, None)?;
         let rw = r.w() as usize;
         for (yy, row) in cov.chunks_exact(rw).enumerate() {
             let o = (r.y0 as usize + yy) * w as usize + r.x0 as usize;
@@ -550,4 +708,73 @@ pub fn histogram(rgba: &[u8]) -> Vec<u32> {
         h[((y * 255 + a / 2) / a).min(255) as usize] += 1;
     }
     h
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// White picture with a black square outline from (20, 20) to (80, 80), 2 px thick,
+    /// and an opening of `gap` px in its right side.
+    fn outline(gap: i32) -> (Vec<u8>, u32, u32) {
+        let (w, h) = (100u32, 100u32);
+        let mut px = vec![255u8; (w * h * 4) as usize];
+        let mut line = |x: i32, y: i32| {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&[0, 0, 0]);
+        };
+        for t in 20..=80 {
+            for k in 0..2 {
+                line(t, 20 + k);
+                line(t, 79 + k);
+                line(20 + k, t);
+                let opening = (50 - gap / 2..50 - gap / 2 + gap).contains(&t);
+                if !opening {
+                    line(79 + k, t);
+                }
+            }
+        }
+        (px, w, h)
+    }
+
+    fn covered(res: &Option<(IRect, Vec<f32>)>, x: i32, y: i32) -> bool {
+        let Some((r, cov)) = res else { return false };
+        x >= r.x0 && y >= r.y0 && x < r.x1 && y < r.y1 && cov[((y - r.y0) * r.w() as i32 + x - r.x0) as usize] > 0.5
+    }
+
+    #[test]
+    fn fill_leaks_through_a_gap_unless_it_is_closed() {
+        let (px, w, h) = outline(6);
+        let open = flood_fill(&px, w, h, 50, 50, 24, 0, 0, None);
+        assert!(covered(&open, 5, 5), "an ordinary fill runs out through the opening");
+        let closed = flood_fill(&px, w, h, 50, 50, 24, 10, 0, None);
+        assert!(covered(&closed, 50, 50) && !covered(&closed, 5, 5) && !covered(&closed, 95, 50), "the opening counts as closed");
+        // The fill still reaches the lines and the corners.
+        for (x, y) in [(22, 50), (78, 30), (50, 22), (50, 78), (22, 22), (78, 78), (22, 78)] {
+            assert!(covered(&closed, x, y), "({x}, {y}) next to the line is filled");
+        }
+        // It does not spill far past the opening.
+        assert!(!covered(&closed, 88, 50), "at most a few pixels leave through the opening");
+        // A gap wider than the setting stays open.
+        let wide = flood_fill(&px, w, h, 50, 50, 24, 4, 0, None);
+        assert!(covered(&wide, 5, 5));
+    }
+
+    #[test]
+    fn a_seed_next_to_the_line_still_fills_its_own_side() {
+        let (px, w, h) = outline(6);
+        let inside = flood_fill(&px, w, h, 23, 50, 24, 10, 0, None);
+        assert!(covered(&inside, 50, 50) && !covered(&inside, 5, 5));
+        let outside = flood_fill(&px, w, h, 17, 50, 24, 10, 0, None);
+        assert!(covered(&outside, 5, 5) && !covered(&outside, 50, 50), "outside the square the fill stays outside");
+    }
+
+    #[test]
+    fn a_closed_outline_fills_the_same_with_or_without_gap_closing() {
+        let (px, w, h) = outline(0);
+        let a = flood_fill(&px, w, h, 50, 50, 24, 0, 0, None).unwrap();
+        let b = flood_fill(&px, w, h, 50, 50, 24, 12, 0, None).unwrap();
+        assert_eq!(a.0, b.0);
+        let diff = a.1.iter().zip(&b.1).filter(|(p, q)| (*p - *q).abs() > 0.5).count();
+        assert!(diff < 8, "{diff} pixels differ");
+    }
 }

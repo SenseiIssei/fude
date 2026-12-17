@@ -486,6 +486,8 @@ impl App {
             }
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
+        self.reference_window(&ctx);
+        self.string_overlay(&ctx);
         self.popup_palette(&ctx);
         self.command_palette(&ctx);
         self.dialogs(&ctx);
@@ -712,6 +714,7 @@ impl App {
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
             self.item(ui, &tick(self.show_navigator, "Navigator"), "", Action::ToggleNavigator);
+            self.item(ui, "Reference image...", "", Action::OpenReference);
             ui.checkbox(&mut self.snap, "Snap to guides and grid");
             if !self.guides.is_empty() {
                 self.item(ui, "Clear guides", "", Action::ClearGuides);
@@ -861,6 +864,9 @@ impl App {
                 pct_slider(ui, &mut b.hardness, "");
                 ui.label("Stabilizer");
                 pct_slider(ui, &mut b.smoothing, "");
+                ui.label("String");
+                ui.add(egui::Slider::new(&mut self.string_len, 0.0..=crate::stabilizer::MAX_STRING).max_decimals(0).suffix(" pt"))
+                    .tip("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
                 ui.toggle_value(&mut self.sym_x, "Mirror X").tip("Symmetry around the vertical centre line");
             }
             Tool::Fill => {
@@ -870,6 +876,9 @@ impl App {
                 self.fill_tolerance = t as u8;
                 ui.label("Grow");
                 ui.add(egui::Slider::new(&mut self.fill_expand, 0..=8).suffix(" px"));
+                ui.label("Close gaps");
+                ui.add(egui::Slider::new(&mut self.fill_gap, 0..=32).suffix(" px"))
+                    .tip("Openings in the lines up to this wide count as closed. 0 turns it off");
                 ui.checkbox(&mut self.fill_merged, "Sample all layers");
             }
             Tool::Wand => {
@@ -2081,8 +2090,9 @@ ui.add_space(4.0);
             .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
             .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
             .collect();
-        let extra: [(&'static str, &'static str, Action); 47] = [
+        let extra: [(&'static str, &'static str, Action); 48] = [
             ("File", "Place image as layer", A::PlaceImage),
+            ("View", "Reference image", A::OpenReference),
             ("File", "Export JPEG", A::ExportJpeg),
             ("File", "Export Photoshop PSD", A::ExportPsd),
             ("File", "Quit", A::Quit),

@@ -1,0 +1,175 @@
+//! Self test checks for the features from docs/PARITY.md.
+
+use std::path::Path;
+use std::time::Instant;
+
+use crate::app::{Action, App, Tool};
+
+impl App {
+    pub(super) fn parity_features(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.gap_fill(r, check);
+        self.reference_image(dir, r, check);
+        self.pulled_string(dir, r, check);
+    }
+
+    /// A zigzag stroke: without the string the brush hits every peak, with a string longer
+    /// than the zigzag the line comes out straight and still ends where the pen lifted.
+    fn pulled_string(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let n_layers = self.canvas.layers.len();
+        self.tool = Tool::Brush;
+        self.brush = self.brushes[1].clone();
+        self.brush.size = 6.0;
+        self.brush.size_pressure = 0.0;
+        self.brush.smoothing = 0.0;
+        self.set_color([0.1, 0.1, 0.12]);
+        let string0 = self.string_len;
+        let (x0, x1, amp) = (300.0f32, 1300.0f32, 25.0f32);
+        let zigzag = |app: &mut App, y: f32| {
+            app.pointer_down(app.pen([x0, y], 0.8));
+            let mut k = 1;
+            let mut x = x0 + 10.0;
+            while x < x1 {
+                let p = app.pen([x, y + if k % 2 == 1 { amp } else { -amp }], 0.8);
+                app.pointer_move(p);
+                if k % 20 == 0 {
+                    app.test_frame();
+                }
+                x += 10.0;
+                k += 1;
+            }
+            let last = app.pen([x1, y], 0.8);
+            app.pointer_move(last);
+            app.pointer_up(last);
+            app.test_frame();
+        };
+        // Peaks sit at odd steps: x = x0 + 10 k, y + amp.
+        let peak_x = (x0 + 10.0 * 51.0) as i32;
+        self.string_len = 0.0;
+        zigzag(self, 200.0);
+        let plain_peak = self.layer_px(peak_x, 200 + amp as i32)[3];
+        self.string_len = 60.0;
+        let len = self.string_doc_len();
+        zigzag(self, 400.0);
+        let peak = self.layer_px(peak_x, 400 + amp as i32)[3];
+        let row = (385..=415).filter(|&y| self.layer_px(peak_x, y)[3] > 128).count();
+        let end = self.layer_px(x1 as i32 - 3, 400)[3];
+        check(r, plain_peak > 128, &format!("without a string the zigzag reaches its peaks (alpha {plain_peak})"));
+        check(
+            r,
+            len > 2.0 * amp && peak == 0 && (1..=12).contains(&row) && end > 128,
+            &format!("a {len:.0} px string draws the zigzag as a straight line ({row} px thick at a peak, peak alpha {peak}, end alpha {end})"),
+        );
+        // The string shows on the canvas while drawing.
+        self.pointer_down(self.pen([x0, 600.0], 0.8));
+        for i in 1..=30 {
+            let p = self.pen([x0 + i as f32 * 12.0, 600.0], 0.8);
+            self.pointer_move(p);
+        }
+        let shown = self.engine.string_ends().is_some_and(|(n, p)| ((p[0] - n[0]).hypot(p[1] - n[1]) - len).abs() < 0.5);
+        let _ = self.shot(&dir.join("string.png"));
+        self.pointer_up(self.pen([x0 + 360.0, 600.0], 0.8));
+        check(r, shown && self.engine.string_ends().is_none(), "the string is taut while drawing and gone after");
+        self.string_len = string0;
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        check(r, self.canvas.layers.len() == n_layers - 1, "string test layer removed");
+    }
+
+    /// Opens a picture as reference, picks both halves' colours from its window, closes it.
+    fn reference_image(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let check_before = self.reference.is_none();
+        let textures = self.ctx.tex_manager().read().num_allocated();
+        let (w, h) = (2400u32, 1200u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            let left = (i as u32 % w) < w / 2;
+            p.copy_from_slice(if left { &[200, 40, 30, 255] } else { &[30, 60, 210, 255] });
+        }
+        let path = dir.join("reference.png");
+        let _ = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8);
+        drop(px);
+        let t0 = Instant::now();
+        self.open_reference(&path);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.test_frame();
+        self.test_frame();
+        let size = self.reference.as_ref().map(|r| (r.w, r.h));
+        check(
+            r,
+            check_before && size == Some((crate::reference::MAX_SIDE, crate::reference::MAX_SIDE / 2)),
+            &format!("a 2400 x 1200 reference opens scaled to {size:?} ({ms:.0} ms)"),
+        );
+        let rect = self.reference.as_ref().map_or(egui::Rect::NOTHING, |r| r.rect);
+        let tool = self.tool;
+        self.set_color([0.5, 0.5, 0.5]);
+        self.click(egui::pos2(rect.min.x + rect.width() * 0.25, rect.center().y));
+        let left = self.color;
+        self.click(egui::pos2(rect.min.x + rect.width() * 0.75, rect.center().y));
+        let right = self.color;
+        let near = |c: [f32; 3], t: [u8; 3]| c.iter().zip(t).all(|(a, b)| (a * 255.0 - b as f32).abs() < 3.0);
+        check(
+            r,
+            rect.width() > 100.0 && near(left, [200, 40, 30]) && near(right, [30, 60, 210]) && self.tool == tool,
+            &format!("clicks on the reference pick its colours (rect {:.0} x {:.0}, {left:?}, {right:?})", rect.width(), rect.height()),
+        );
+        let _ = self.shot(&dir.join("reference-window.png"));
+        self.reference = None;
+        self.test_frame();
+        let after = self.ctx.tex_manager().read().num_allocated();
+        check(r, after == textures, &format!("closing the reference frees its texture ({textures} textures before, {after} after)"));
+    }
+
+    /// A ring with an opening: an ordinary fill runs out, "Close gaps" keeps it inside.
+    fn gap_fill(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let n_layers = self.canvas.layers.len();
+        self.tool = Tool::Brush;
+        self.brush = self.brushes[1].clone();
+        self.brush.size = 8.0;
+        self.brush.smoothing = 0.0;
+        self.set_color([0.1, 0.1, 0.12]);
+        let (c, rad) = ([1200.0f32, 750.0f32], 150.0f32);
+        let at = |deg: f32| [c[0] + rad * deg.to_radians().cos(), c[1] + rad * deg.to_radians().sin()];
+        self.pointer_down(self.pen(at(5.0), 0.9));
+        for i in 1..=120 {
+            let p = self.pen(at(5.0 + 350.0 * i as f32 / 120.0), 0.9);
+            self.pointer_move(p);
+        }
+        self.pointer_up(self.pen(at(355.0), 0.9));
+        self.test_frame();
+        let steps = self.canvas.undo.len();
+        let (merged, gap) = (self.fill_merged, self.fill_gap);
+        self.fill_merged = false;
+        self.set_color([0.9, 0.5, 0.1]);
+
+        self.fill_gap = 0;
+        self.flood_fill(c);
+        let leak = self.layer_px(c[0] as i32 + 220, c[1] as i32)[3];
+        self.actions.push(Action::Undo);
+        self.test_frame();
+
+        self.fill_gap = 24;
+        let t0 = Instant::now();
+        self.flood_fill(c);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let mid = self.layer_px(c[0] as i32, c[1] as i32);
+        let near = self.layer_px(c[0] as i32 - 140, c[1] as i32)[3];
+        let out = self.layer_px(c[0] as i32 + 220, c[1] as i32)[3];
+        let far = self.layer_px(100, 100)[3];
+        check(r, leak == 255, &format!("without closing gaps the fill runs out of an open ring (alpha {leak} outside)"));
+        check(
+            r,
+            mid[3] == 255 && mid[0] > 200 && near == 255 && out == 0 && far == 0 && self.canvas.undo.len() == steps + 1,
+            &format!("close gaps 24 px keeps the fill inside and reaches the line (inside {}, by the line {near}, outside {out}, {ms:.0} ms)", mid[3]),
+        );
+
+        self.fill_merged = merged;
+        self.fill_gap = gap;
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        check(r, self.canvas.layers.len() == n_layers - 1, "gap fill test layer removed");
+    }
+}

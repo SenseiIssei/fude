@@ -1,0 +1,77 @@
+# fude roadmap
+
+The goal: everything Photoshop and Krita can do for painting and image editing, and more,
+free and open (MIT). fude stays the app that opens in a blink, keeps up with the pen and
+sleeps when nothing happens.
+
+[docs/PARITY.md](docs/PARITY.md) lists every feature next to Photoshop and Krita with a
+priority. This file says in which order they come.
+
+Every feature has to:
+
+- cost nothing while it is not used (loaded when needed, freed afterwards)
+- be covered by `fude --selftest`
+- be measured before and after: start time, memory empty and with a test PSD, CPU while idle
+
+fude has no AI features, not even with local models. Classic algorithms are fine. See
+"Deliberately not in fude" in PARITY.md.
+
+## 0.2: a calm workspace and the first gaps
+
+Interface in a clean IDE style:
+
+- [x] One accent colour, 1 px lines, 4/8 px spacing, own line icons, dark and light theme
+- [x] Dock with tab groups that can be dragged, folded and hidden; the layout is kept
+- [x] Command palette (Ctrl+Shift+P) over every command, tool, filter and menu entry
+- [x] Status bar with size, colour space, memory, rotation and zoom
+- [ ] Own title bar and window frame with menu, search and window buttons, keeping snap,
+      resize and the Windows 11 shadow
+- [ ] Start screen, dialogs, pop-up palette and tooltips in the same style, shortcuts in tooltips
+- [ ] Workspaces (save and load a layout), focus mode
+- [ ] Interface scale from 100 to 200 %
+
+Painting and files:
+
+- [x] Fill that closes gaps in line art
+- [x] Reference image window, click to pick colours
+- [x] Pulled string stabiliser
+- [ ] Lasso fill (enclose and fill)
+- [ ] Fixes from tablet and graphics card reports
+- [ ] Clipping masks in exported PSD checked in other apps and fixed if needed
+- [ ] ZIP compressed PSD layers can be opened
+
+## 0.3: non-destructive editing and better brushes
+
+- [ ] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [ ] Liquify
+- [ ] ABR brush import
+- [ ] Opacity from pressure, separate from flow
+- [ ] Colour dynamics (hue and value jitter per dab)
+- [ ] Wet colour mixing (paint picks up colour)
+- [ ] Radial symmetry with more than two axes
+- [ ] Clone stamp and healing brush
+- [ ] Polygonal lasso, quick mask
+
+## 0.4: layers, colour and files
+
+- [ ] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
+- [ ] Layer styles: stroke, drop shadow, glow
+- [ ] Colour management with ICC profiles, soft proofing
+- [ ] ORA and KRA, TIFF and WebP
+- [ ] Second view of the same document
+- [ ] Frame animation with a timeline and onion skin
+
+## Later
+
+- [ ] Linux and macOS
+- [ ] Fill layers, vector layers, file layers
+- [ ] 16 and 32 bit per channel, CMYK
+- [ ] Ellipse, curve and ruler assistants, wrap around mode
+- [ ] Dual brush, dodge and burn tools, colour range selection
+- [ ] Content aware fill with classic patch matching
+- [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
+- [ ] Shortcut profile like Krita, scripting
+- [ ] Installer or winget, file association, code signing
+- [ ] Translations
+
+Ideas and reports are welcome as [issues](https://github.com/SenseiIssei/fude/issues).
