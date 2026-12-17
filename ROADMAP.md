@@ -43,7 +43,8 @@ Painting and files:
 
 ## 0.3: non-destructive editing and better brushes
 
-- [ ] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [ ] Adjustment layers in PSD files
 - [ ] Liquify
 - [ ] ABR brush import
 - [ ] Opacity from pressure, separate from flow
@@ -71,7 +72,8 @@ Painting and files:
 - [ ] Dual brush, dodge and burn tools, colour range selection
 - [ ] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
-- [ ] Shortcut profile like Krita, scripting
+- [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
+- [ ] Scripting
 - [ ] Installer or winget, file association, code signing
 - [ ] Translations
 

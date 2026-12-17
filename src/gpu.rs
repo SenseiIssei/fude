@@ -276,6 +276,8 @@ pub mod cflag {
     pub const LMASK: u32 = 512;
     /// The live stroke paints on the layer mask, not on the pixels.
     pub const STROKE_MASK: u32 = 1024;
+    /// An adjustment layer: `layer_tex` is its table, applied to what is below.
+    pub const ADJUST: u32 = 2048;
 }
 
 #[repr(C)]

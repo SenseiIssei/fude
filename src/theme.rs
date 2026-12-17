@@ -183,6 +183,8 @@ pub enum Icon {
     Panels,
     Sun,
     Moon,
+    /// Half filled circle: adjustment layers.
+    Adjust,
 }
 
 pub const STROKE: f32 = 1.5;
@@ -242,6 +244,14 @@ pub fn icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.add(Shape::line(vec![o(-4.5, -4.0), o(-3.5, 7.0), o(3.5, 7.0), o(4.5, -4.0)], s));
         }
         Icon::Folder => folder(p, c + vec2(0.0, u), 15.0 * u, s),
+        Icon::Adjust => {
+            p.circle_stroke(c, 6.0 * u, s);
+            let half: Vec<Pos2> = (0..=12).map(|k| {
+                let a = std::f32::consts::PI * (0.5 + k as f32 / 12.0);
+                c + vec2(a.cos(), -a.sin()) * 6.0 * u
+            }).collect();
+            p.add(Shape::convex_polygon(half, col, Stroke::NONE));
+        }
         Icon::Search => {
             p.circle_stroke(o(-1.5, -1.5), 4.5 * u, s);
             p.line_segment([o(1.8, 1.8), o(6.0, 6.0)], s);

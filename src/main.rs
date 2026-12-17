@@ -2,6 +2,7 @@
 
 //! Fude: a lean, low latency painting app for pen tablets.
 
+mod adjust;
 mod app;
 mod brush;
 mod canvas;

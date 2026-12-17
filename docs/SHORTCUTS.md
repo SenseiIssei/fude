@@ -1,0 +1,265 @@
+# Keyboard shortcuts
+
+Every command in fude can be given keys under Preferences, Shortcuts, and every command is
+in the command palette (Ctrl+Shift+P or Ctrl+F). fude comes with two sets of keys:
+
+- **Photoshop** (the default): Photoshop's key for each command; where Photoshop has none,
+  Krita's; where neither has one, fude's own.
+- **Krita**: Krita's key for each command; where Krita has none, the Photoshop set's key,
+  as long as it does not clash.
+
+Switching the set drops keys you changed yourself. No key does two things in either set,
+and the self test checks that.
+
+Where the columns differ from the original programs, the reason is a clash with a more
+common command:
+
+- Mirror view is F in the Photoshop set. Photoshop's F cycles screen modes; fude's focus mode
+  is on F11. Krita's M for mirroring is the rectangle select in Photoshop.
+- Rotate view is Alt+Left / Alt+Right in the Photoshop set, because Ctrl+[ and Ctrl+] move
+  layers in Photoshop. The Krita set rotates with 4 and 6, and Ctrl+[ / Ctrl+], as Krita does.
+- The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view) and
+  none for the text tool (T moves, as in Krita).
+
+## Keys fude keeps
+
+| Key | What it does |
+|---|---|
+| Space + drag, middle mouse | Pan |
+| Ctrl+Space + drag | Zoom |
+| Shift+Space + drag, R + drag | Rotate view |
+| Alt + click | Pick a colour |
+| Ctrl+Alt + drag | Brush size |
+| Shift + click | Straight line from the last stroke |
+| Right click | Pop-up palette |
+| Ctrl + click on a layer | Select its pixels |
+| Enter / Esc | Apply / cancel |
+| Alt, F10 | Menu bar; Alt+letter opens a menu |
+| F6 | Next area (menus, tools, dock, canvas) |
+
+On a German keyboard the brush keys work with AltGr+8 and AltGr+9 for [ and ].
+
+## Commands
+
+The columns Photoshop and Krita are the programs' own default keys on Windows.
+"-" means no default key.
+
+
+### File
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| New | Ctrl+N | Ctrl+N | Ctrl+N | Ctrl+N |
+| Open | Ctrl+O | Ctrl+O | Ctrl+O | Ctrl+O |
+| Save | Ctrl+S | Ctrl+S | Ctrl+S | Ctrl+S |
+| Save as | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S |
+| Place image as layer | - | - | - | - |
+| Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
+| Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
+| Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
+| Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
+| Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
+| Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |
+
+### Edit
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Undo | Ctrl+Z | Ctrl+Z | Ctrl+Z | Ctrl+Z |
+| Redo | Ctrl+Shift+Z | Ctrl+Shift+Z | Ctrl+Shift+Z, Ctrl+Y | Ctrl+Shift+Z, Ctrl+Y |
+| Cut | Ctrl+X | Ctrl+X | Ctrl+X | Ctrl+X |
+| Copy | Ctrl+C | Ctrl+C | Ctrl+C | Ctrl+C |
+| Copy merged | Ctrl+Shift+C | Ctrl+Shift+C | Ctrl+Shift+C | Ctrl+Shift+C |
+| Paste | Ctrl+V | Ctrl+V | Ctrl+V | Ctrl+V |
+| Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
+| Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
+| Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
+| Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
+
+### Layer
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| New layer | Ctrl+Shift+N | Insert | Ctrl+Shift+N | Insert |
+| New adjustment layer: Levels | - | - | - | - |
+| New adjustment layer: Curves | - | - | - | - |
+| New adjustment layer: Hue / Saturation | - | - | - | - |
+| New adjustment layer: Brightness / Contrast | - | - | - | - |
+| New adjustment layer: Invert | - | - | - | - |
+| New adjustment layer: Posterize | - | - | - | - |
+| New adjustment layer: Gradient map | - | - | - | - |
+| New adjustment layer: Black and white | - | - | - | - |
+| Adjustment layer settings | double-click the layer | double-click the layer | - | - |
+| Duplicate layer | Ctrl+J | Ctrl+J | Ctrl+J | Ctrl+J |
+| Delete layer | - | Shift+Delete | Shift+Delete | Shift+Delete |
+| Merge down | Ctrl+E | Ctrl+E | Ctrl+E | Ctrl+E |
+| Merge visible | Ctrl+Shift+E | - | Ctrl+Shift+E | - |
+| Flatten image | - | Ctrl+Shift+E | - | Ctrl+Shift+E |
+| Group | Ctrl+G | Ctrl+G (quick group) | Ctrl+G | Ctrl+G |
+| Ungroup | Ctrl+Shift+G | Ctrl+Alt+G (quick ungroup) | Ctrl+Shift+G | Ctrl+Alt+G |
+| Clipping mask | Ctrl+Alt+G | Ctrl+Shift+G (quick clipping group) | Ctrl+Alt+G | Ctrl+Shift+G |
+| Move layer up | Ctrl+] | Ctrl+PageUp | Ctrl+] | Ctrl+PageUp |
+| Move layer down | Ctrl+[ | Ctrl+PageDown | Ctrl+[ | Ctrl+PageDown |
+| Select layer above | Alt+] | PageUp | Alt+] | PageUp |
+| Select layer below | Alt+[ | PageDown | Alt+[ | PageDown |
+| Flip layer horizontally | - | - | - | - |
+| Flip layer vertically | - | - | - | - |
+| Add layer mask | - | - | - | - |
+| Delete layer mask | - | - | - | - |
+| Apply layer mask | - | - | - | - |
+| Invert layer mask | - | - | - | - |
+
+### Image
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Image size | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I |
+| Canvas size | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C |
+| Crop to selection | - | - | - | - |
+| Rotate image 90° clockwise | - | - | - | - |
+| Rotate image 90° counter-clockwise | - | - | - | - |
+| Rotate image 180° | - | - | - | - |
+| Flip image horizontally | - | - | - | - |
+| Flip image vertically | - | - | - | - |
+| Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
+| Curves | Ctrl+M | Ctrl+M | Ctrl+M | Ctrl+M |
+| Hue / saturation | Ctrl+U | Ctrl+U (HSV adjustment) | Ctrl+U | Ctrl+U |
+| Brightness / contrast | - | - | - | - |
+| Posterize | - | - | - | - |
+| Invert | Ctrl+I | Ctrl+I | Ctrl+I | Ctrl+I |
+| Desaturate | Ctrl+Shift+U | Ctrl+Shift+U | Ctrl+Shift+U | Ctrl+Shift+U |
+| Gradient map | - | - | - | - |
+
+### Filter
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Gaussian blur | - | - | - | - |
+| Sharpen | - | - | - | - |
+| Unsharp mask | - | - | - | - |
+| Motion blur | - | - | - | - |
+| Add noise | - | - | - | - |
+| Pixelate | - | - | - | - |
+
+### Select
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Select all | Ctrl+A | Ctrl+A | Ctrl+A | Ctrl+A |
+| Deselect | Ctrl+D | Ctrl+Shift+A | Ctrl+D | Ctrl+Shift+A |
+| Invert selection | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I |
+| Layer pixels | Ctrl+click on the thumbnail | - | - | - |
+| Grow selection | - | - | - | - |
+| Shrink selection | - | - | - | - |
+| Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
+
+### View
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Fit to window | Ctrl+0 | 2 | Ctrl+0 | 2 |
+| Actual pixels | Ctrl+1 | 1, Ctrl+0 | Ctrl+1 | 1, Ctrl+0 |
+| Zoom in | Ctrl++, Ctrl+= | Ctrl+=, Ctrl++ | Ctrl+Plus, Ctrl+= | Ctrl+Plus, Ctrl+= |
+| Zoom out | Ctrl+- | Ctrl+- | Ctrl+- | Ctrl+- |
+| Rotate view left | - | 4, Ctrl+[ | Alt+Left | 4, Ctrl+[ |
+| Rotate view right | - | 6, Ctrl+] | Alt+Right | 6, Ctrl+] |
+| Reset rotation | Esc in the Rotate View tool | 5 | Shift+R | 5 |
+| Mirror view | - | M | F | M |
+| Hide all panels | Tab | Tab (canvas only) | Tab | Tab |
+| Focus mode | F (screen modes) | Ctrl+Shift+F | F11 | Ctrl+Shift+F, F11 |
+| Command palette | Ctrl+F (Search) | Ctrl+Enter (search actions) | Ctrl+Shift+P, Ctrl+F | Ctrl+Enter, Ctrl+Shift+P |
+| Show or hide the dock | - | - | Ctrl+Shift+D | Ctrl+Shift+D |
+| Show grid | Ctrl+' | Ctrl+Shift+' | Ctrl+' | Ctrl+Shift+' |
+| Show guides | Ctrl+; | - | Ctrl+; | Ctrl+; |
+| Show rulers | Ctrl+R | - | Ctrl+R | - |
+| Clear guides | - | - | - | - |
+| Navigator | - | - | - | - |
+| Reference image | - | - | - | - |
+| Perspective guide off | - | - | - | - |
+| Perspective guide, one point | - | - | - | - |
+| Perspective guide, two point | - | - | - | - |
+| Perspective guide, three point | - | - | - | - |
+| Dark theme | - | - | - | - |
+| Light theme | - | - | - | - |
+| Theme like Windows | - | - | - | - |
+| Workspace: Painting | - | - | - | - |
+| Workspace: Editing | - | - | - | - |
+| Save workspace as | - | - | - | - |
+
+### Tools
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Brush | B | B | B | B |
+| Eraser | E | E (eraser mode) | E | E |
+| Fill | G (shared with Gradient) | F | G | F |
+| Gradient | G, Shift+G cycles | G | Shift+G | G |
+| Eyedropper | I | P | I | P |
+| Move | V | T | V | T |
+| Rectangle select | M | Ctrl+R | M | Ctrl+R |
+| Ellipse select | M, Shift+M cycles | J | Shift+M | J |
+| Lasso | L | - | L | L |
+| Lasso fill | - | - | Shift+L | Shift+L |
+| Magic wand | W | - | W | W |
+| Line and shapes | U | - | U | U |
+| Text | T | - | T | - |
+| Hand | H | - | H | H |
+| Zoom | Z | - | Z | Z |
+
+### Colour
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Swap colours | X | X | X | X |
+| Black and white | D | D | D | D |
+
+### Brush
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Define brush tip from selection | - | - | - | - |
+| Define paper texture from selection | - | - | - | - |
+
+### Colour
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Save palette | - | - | - | - |
+| Import palette | - | - | - | - |
+
+### Brush
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Brush smaller | [ | [ | [ | [ |
+| Brush bigger | ] | ] | ] | ] |
+| Brush softer | Shift+[ | - | Shift+[ | Shift+[ |
+| Brush harder | Shift+] | - | Shift+] | Shift+] |
+| Less opacity | - | I | - | I |
+| More opacity | - | O | - | O |
+| Opacity 10% | 1 | - | 1 | - |
+| Opacity 20% | 2 | - | 2 | - |
+| Opacity 30% | 3 | - | 3 | - |
+| Opacity 40% | 4 | - | 4 | - |
+| Opacity 50% | 5 | - | 5 | - |
+| Opacity 60% | 6 | - | 6 | - |
+| Opacity 70% | 7 | - | 7 | - |
+| Opacity 80% | 8 | - | 8 | - |
+| Opacity 90% | 9 | - | 9 | - |
+| Opacity 100% | 0 | - | 0 | - |
+
+### Help
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Shortcuts and tablet setup | F1 | F1 | F1 | F1 |
+| About Fude | - | - | - | - |
+
+## Sources
+
+- Krita: the files Krita 5.3.5 ships (`share/krita/actions/*.action`,
+  `shortcuts/krita_default.shortcuts`, `input/kritadefault.profile`). Tool keys that Krita
+  sets in its code rather than in these files (for example the line tool) are shown as "-".
+- Photoshop: Photoshop's default keys on Windows, cross-checked against Krita's
+  `photoshop_compatible.shortcuts`. Adobe no longer publishes the full table on its help
+  pages, so this column was not compared line by line with an Adobe document.

@@ -903,7 +903,7 @@ impl App {
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             ui.separator();
-            self.item(ui, "Export PNG...", "Ctrl+Shift+E", Action::ExportPng);
+            self.item(ui, "Export PNG...", "", Action::ExportPng);
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             ui.separator();
@@ -930,6 +930,7 @@ impl App {
             self.item(ui, "Paste as new layer", "Ctrl+V", Action::Paste);
             ui.separator();
             self.item(ui, "Fill with colour", "Alt+Del", Action::FillFg);
+            self.item(ui, "Fill with background colour", "", Action::FillBg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
@@ -970,6 +971,14 @@ impl App {
         self.menu_key(ui, "Image", &r.response);
         let r = ui.menu_button("Layer", |ui| tall_menu(ui, |ui| {
             self.item(ui, "New layer", "Ctrl+Shift+N", Action::NewLayer);
+            ui.menu_button("New adjustment layer", |ui| {
+                for (k, name) in crate::adjust::KINDS.iter().enumerate() {
+                    self.item(ui, name, "", Action::NewAdjust(k as u8));
+                }
+            });
+            if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
+                self.item(ui, "Adjustment settings…", "", Action::EditAdjust);
+            }
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -985,7 +994,7 @@ impl App {
             let clip = self.canvas.layers.get(self.canvas.active).is_some_and(|l| l.clip);
             self.item(ui, if clip { "Release clipping mask" } else { "Clip to layer below" }, "Ctrl+Alt+G", Action::ToggleClip);
             ui.separator();
-            let has_mask = self.canvas.paint_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
+            let has_mask = self.canvas.mask_index().is_some_and(|i| self.canvas.layers[i].mask.is_some());
             if has_mask {
                 let editing = self.canvas.edit_mask;
                 self.item(ui, if editing { "Paint on layer pixels" } else { "Paint on layer mask" }, "", Action::EditMask(!editing));
@@ -1014,9 +1023,9 @@ impl App {
             self.item(ui, "Zoom in", "Ctrl++", Action::ZoomIn);
             self.item(ui, "Zoom out", "Ctrl+-", Action::ZoomOut);
             ui.separator();
-            self.item(ui, "Rotate left", "Ctrl+[", Action::RotateBy(-15.0));
-            self.item(ui, "Rotate right", "Ctrl+]", Action::RotateBy(15.0));
-            self.item(ui, "Reset rotation", "Shift+R", Action::ResetRotation);
+            self.item(ui, "Rotate left", "", Action::RotateBy(-15.0));
+            self.item(ui, "Rotate right", "", Action::RotateBy(15.0));
+            self.item(ui, "Reset rotation", "", Action::ResetRotation);
             self.item(ui, "Mirror view", "F", Action::FlipView);
             ui.separator();
             ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
@@ -2122,8 +2131,9 @@ ui.add_space(4.0);
                 }
             });
             let group = l.group;
+            let pixels = l.pixels();
             ui.horizontal(|ui| {
-                ui.add_enabled(!group, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
+                ui.add_enabled(pixels, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
                 ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
                     .tip("Clipping mask: show this layer only where the layer below has paint   Ctrl+Alt+G");
             });
@@ -2158,6 +2168,14 @@ ui.add_space(4.0);
             if theme::icon_button(ui, Icon::Folder, 26.0, false, "Put the layer in a new group   Ctrl+G").clicked() {
                 self.actions.push(Action::GroupLayer);
             }
+            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
+            egui::Popup::menu(&r).show(|ui| {
+                for (k, name) in crate::adjust::KINDS.iter().enumerate() {
+                    if ui.button(*name).clicked() {
+                        self.actions.push(Action::NewAdjust(k as u8));
+                    }
+                }
+            });
             if theme::icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate   Ctrl+J").clicked() {
                 self.actions.push(Action::DuplicateLayer);
             }
@@ -2266,7 +2284,9 @@ ui.add_space(4.0);
                     }
                     let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
-                    if let Some(t) = self.thumbs.get(&id) {
+                    if self.canvas.layers[i].adjust.is_some() {
+                        theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
+                    } else if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
                     let (has_mask, mask_on) = {
@@ -2355,7 +2375,14 @@ ui.add_space(4.0);
                     }
                 }
                 if resp.double_clicked() {
-                    self.ui.rename = Some((id, name.clone()));
+                    // Like Photoshop: an adjustment layer opens its settings, its name renames.
+                    let on_name = ui.ctx().pointer_latest_pos().is_some_and(|q| q.x >= text_x);
+                    if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::EditAdjust);
+                    } else {
+                        self.ui.rename = Some((id, name.clone()));
+                    }
                 }
                 if resp.drag_started() {
                     self.ui.layer_drag = Some(i);
@@ -2450,7 +2477,7 @@ ui.add_space(4.0);
                 }
                 let r = ui
                     .add(egui::DragValue::new(&mut deg).range(-180.0..=180.0).speed(0.5).max_decimals(0).suffix("°"))
-                    .tip("Rotation   (Shift+Space or R + drag, Ctrl+[ / Ctrl+], Shift+R reset)");
+                    .tip(format!("Rotation   (Shift+Space or R + drag, {} / {}, {} resets)", self.keymap.label_for(&Action::RotateBy(-15.0)).unwrap_or("-"), self.keymap.label_for(&Action::RotateBy(15.0)).unwrap_or("-"), self.keymap.label_for(&Action::ResetRotation).unwrap_or("-")));
                 if r.changed() {
                     self.goal = None;
                     self.set_rotation(deg.to_radians());
@@ -2471,7 +2498,7 @@ ui.add_space(4.0);
 
     /// Every command in one searchable list (Ctrl+Shift+P): what the keymap knows plus the
     /// menu entries without a key.
-    fn palette_entries(&self) -> Vec<(&'static str, String, String, crate::keys::Target)> {
+    pub(crate) fn palette_entries(&self) -> Vec<(&'static str, String, String, crate::keys::Target)> {
         use crate::keys::Target;
         use Action as A;
         let mut v: Vec<(&'static str, String, String, Target)> = self
@@ -2482,62 +2509,6 @@ ui.add_space(4.0);
             .filter(|(_, c)| !matches!(c.target, Target::Act(A::CommandPalette)))
             .map(|(i, c)| (c.group, c.label.to_string(), self.keymap.keys(i).replace("Plus", "+"), c.target.clone()))
             .collect();
-        let extra: [(&'static str, &'static str, Action); 49] = [
-            ("File", "Place image as layer", A::PlaceImage),
-            ("View", "Reference image", A::OpenReference),
-            ("File", "Export JPEG", A::ExportJpeg),
-            ("File", "Export Photoshop PSD", A::ExportPsd),
-            ("File", "Quit", A::Quit),
-            ("Image", "Crop to selection", A::CropToSelection),
-            ("Image", "Rotate image 90° clockwise", A::Reorient(1)),
-            ("Image", "Rotate image 90° counter-clockwise", A::Reorient(3)),
-            ("Image", "Rotate image 180°", A::Reorient(2)),
-            ("Image", "Flip image horizontally", A::Reorient(4)),
-            ("Image", "Flip image vertically", A::Reorient(5)),
-            ("Image", "Brightness / contrast", A::Filter(FilterKind::BrightContrast)),
-            ("Image", "Posterize", A::Filter(FilterKind::Posterize)),
-            ("Image", "Desaturate", A::Desaturate),
-            ("Filter", "Gaussian blur", A::Filter(FilterKind::Blur)),
-            ("Filter", "Sharpen", A::Filter(FilterKind::Sharpen)),
-            ("Filter", "Unsharp mask", A::Filter(FilterKind::Unsharp)),
-            ("Filter", "Motion blur", A::Filter(FilterKind::MotionBlur)),
-            ("Filter", "Add noise", A::Filter(FilterKind::Noise)),
-            ("Filter", "Pixelate", A::Filter(FilterKind::Pixelate)),
-            ("Filter", "Gradient map", A::Filter(FilterKind::GradientMap)),
-            ("Layer", "Flip layer horizontally", A::FlipLayerH),
-            ("Layer", "Flip layer vertically", A::FlipLayerV),
-            ("Layer", "Delete layer", A::DeleteLayer),
-            ("Layer", "Move layer up", A::MoveLayerUp),
-            ("Layer", "Move layer down", A::MoveLayerDown),
-            ("Layer", "Merge visible", A::MergeVisible),
-            ("Layer", "Flatten image", A::FlattenImage),
-            ("Layer", "Delete layer mask", A::DeleteMask),
-            ("Layer", "Apply layer mask", A::ApplyMask),
-            ("Layer", "Invert layer mask", A::InvertMask),
-            ("Select", "Layer pixels", A::SelectLayerPixels),
-            ("Select", "Grow selection", A::SelModifyDialog(0)),
-            ("Select", "Shrink selection", A::SelModifyDialog(1)),
-            ("Select", "Feather selection", A::SelModifyDialog(2)),
-            ("View", "Reset rotation", A::ResetRotation),
-            ("View", "Clear guides", A::ClearGuides),
-            ("View", "Perspective guide off", A::Perspective(0)),
-            ("View", "Perspective guide, one point", A::Perspective(1)),
-            ("View", "Perspective guide, two point", A::Perspective(2)),
-            ("View", "Perspective guide, three point", A::Perspective(3)),
-            ("View", "Dark theme", A::Theme(Some(false))),
-            ("View", "Light theme", A::Theme(Some(true))),
-            ("View", "Theme like Windows", A::Theme(None)),
-            ("View", "Workspace: Painting", A::Workspace("Painting".into())),
-            ("View", "Workspace: Editing", A::Workspace("Editing".into())),
-            ("View", "Save workspace as", A::SaveWorkspaceDialog),
-            ("Help", "Shortcuts and tablet setup", A::Shortcuts),
-            ("Help", "About Fude", A::About),
-        ];
-        for (g, l, a) in extra {
-            if !v.iter().any(|e| matches!(&e.3, Target::Act(x) if *x == a)) {
-                v.push((g, l.to_string(), String::new(), Target::Act(a)));
-            }
-        }
         for n in crate::ui::Dock::saved_names(&self.settings) {
             v.push(("View", format!("Workspace: {n}"), String::new(), Target::Act(A::Workspace(n))));
         }
@@ -3466,7 +3437,7 @@ ui.add_space(4.0);
                     if v[1] <= v[0] + 2.0 {
                         v[1] = v[0] + 2.0;
                     }
-                    if self.canvas.sel.is_some() {
+                    if self.canvas.sel.is_some() && self.adj_old.is_none() {
                         theme::hint(ui, "Applies inside the selection");
                     }
                     theme::footer(ui, "Apply", Some("Cancel"), &["Auto"])
@@ -3484,10 +3455,10 @@ ui.add_space(4.0);
                     changed = true;
                 }
                 if b == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, "Levels");
+                    self.filter_done(Some("Levels"));
                     keep = false;
                 } else if b == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
@@ -3517,10 +3488,10 @@ ui.add_space(4.0);
                     changed = true;
                 }
                 if b == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, "Curves");
+                    self.filter_done(Some("Curves"));
                     keep = false;
                 } else if b == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
@@ -3600,17 +3571,17 @@ ui.add_space(4.0);
                             theme::hint(ui, "Dark parts take the left colour, light parts the right");
                         }
                     }
-                    if self.canvas.sel.is_some() {
+                    if self.canvas.sel.is_some() && self.adj_old.is_none() {
                         theme::hint(ui, "Applies inside the selection");
                     }
                     theme::footer(ui, "Apply", Some("Cancel"), &[])
                 });
                 let btn = if closed { Btn::Cancel } else { btn.unwrap_or(Btn::None) };
                 if btn == Btn::Primary {
-                    self.canvas.apply_preview(&mut self.gpu, title);
+                    self.filter_done(Some(title));
                     keep = false;
                 } else if btn == Btn::Cancel {
-                    self.canvas.cancel_preview();
+                    self.filter_done(None);
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);
@@ -3748,7 +3719,20 @@ ui.add_space(4.0);
                             theme::hint(ui, "Drag from a ruler onto the canvas to make a guide, drag it back to remove it.");
                         }
                         2 => {
-                            theme::hint(ui, "Click a key to change it, then press the new combination (Esc cancels).");
+                            ui.horizontal(|ui| {
+                                ui.label("Keys like");
+                                for (p, name, tip) in [
+                                    (crate::keys::Profile::Photoshop, "Photoshop", "Photoshop's default keys; where Photoshop has none, Krita's"),
+                                    (crate::keys::Profile::Krita, "Krita", "Krita's default keys (M mirrors, P picks colours, I and O change opacity)"),
+                                ] {
+                                    if ui.selectable_label(self.keymap.profile == p, name).tip(tip).clicked() && self.keymap.profile != p {
+                                        self.keymap.set_profile(p, &mut self.settings);
+                                        self.key_capture = None;
+                                        save = true;
+                                    }
+                                }
+                            });
+                            theme::hint(ui, "Click a key to change it, then press the new combination (Esc cancels). Switching the set above drops your own changes.");
                             ui.add_space(4.0);
                             egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                                 let mut group = "";
@@ -3906,54 +3890,43 @@ ui.add_space(4.0);
                 let (closed, b) = tool_dialog(ctx, "shortcuts", "Shortcuts and tablet setup", 500.0, Align2::CENTER_TOP, vec2(0.0, 60.0), true, |ui| {
                     egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
                         egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                            // Pointer gestures are fixed; everything with a key comes from the keymap.
                             for (k, v) in [
-                                ("B / E / G / I", "Brush, eraser, fill, eyedropper"),
-                                ("V / M / L / H / Z", "Move, select, lasso, hand, zoom"),
-                                ("[  ]", "Brush size"),
-                                ("Ctrl+Alt + drag", "Brush size, right is bigger"),
-                                ("Shift + [  ]", "Hardness"),
-                                ("1 ... 9, 0", "Opacity 10% ... 90%, 100%"),
                                 ("Right click", "Pop-up palette: brushes and colours"),
-                                ("Wheel", "Smooth zoom toward the pointer"),
-                                ("Space + drag", "Pan"),
-                                ("Ctrl+Space + drag", "Zoom, right or up zooms in"),
-                                ("Shift+Space + drag, R + drag", "Rotate view"),
-                                ("Ctrl+[  /  Ctrl+]", "Rotate view by 15°"),
-                                ("Shift+R", "Reset rotation"),
-                                ("F", "Mirror the view to check proportions"),
+                                ("Ctrl+Alt + drag", "Brush size, right is bigger"),
                                 ("Alt + click", "Pick colour"),
                                 ("Shift + click", "Straight line from the last stroke"),
-                                ("X / D", "Swap / reset colours"),
-                                ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                                ("Ctrl+Shift+N, Ctrl+J, Ctrl+E", "New, duplicate, merge layer"),
-                                ("Ctrl+Alt+G", "Clip layer to the one below"),
-                                ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup layers"),
-                                ("Ctrl+T", "Free transform, Enter applies, Esc cancels"),
-                                ("Ctrl+C / X / V", "Copy, cut, paste as a new layer"),
-                                ("Ctrl+Shift+C", "Copy the whole picture"),
-                                ("Shift+G", "Gradient"),
-                                ("U", "Line, rectangle, ellipse"),
-                                ("W", "Magic wand, Shift adds, Alt subtracts"),
-                                ("Ctrl+Alt+I / Ctrl+Alt+C", "Image size / canvas size"),
-                                ("Ctrl+A / D / Shift+I", "Select all / none / invert"),
+                                ("Wheel", "Smooth zoom toward the pointer"),
+                                ("Space + drag, middle mouse", "Pan"),
+                                ("Ctrl+Space + drag", "Zoom, right or up zooms in"),
+                                ("Shift+Space + drag, R + drag", "Rotate view"),
                                 ("Ctrl + click layer", "Select the layer's pixels"),
-                                ("Ctrl+L / Ctrl+M / Ctrl+U", "Levels / curves / hue and saturation"),
-                                ("Del / Alt+Del", "Clear / fill selection"),
-                                ("Ctrl+0 / Ctrl+1", "Fit / 100%"),
-                                ("Ctrl+Shift+P", "Command palette: every command by name"),
-                                ("Tab", "Hide every panel"),
-                                ("F11", "Focus mode: only the picture, full screen"),
-                                ("Ctrl+Shift+D", "Show or hide the dock"),
-                                ("Ctrl+W", "Close, back to the start screen"),
-                                ("Middle mouse", "Pan"),
-                                ("T", "Text, click where it should start"),
-                                ("Ctrl+K", "Preferences: change any of these keys"),
+                                ("Shift / Alt with a selection tool", "Add to / subtract from the selection"),
+                                ("Enter / Esc", "Apply / cancel a transform"),
                             ] {
                                 ui.label(egui::RichText::new(k).size(theme::SMALL).color(th().text_dim));
                                 ui.label(v);
                                 ui.end_row();
                             }
+                            let mut group = "";
+                            for i in 0..self.keymap.cmds.len() {
+                                let keys = self.keymap.keys(i);
+                                if keys.is_empty() {
+                                    continue;
+                                }
+                                let c = &self.keymap.cmds[i];
+                                if c.group != group {
+                                    group = c.group;
+                                    ui.label(egui::RichText::new(group).size(theme::SMALL).color(th().text));
+                                    ui.label("");
+                                    ui.end_row();
+                                }
+                                ui.label(egui::RichText::new(keys.replace("Plus", "+")).size(theme::SMALL).color(th().text_dim));
+                                ui.label(c.label);
+                                ui.end_row();
+                            }
                         });
+                        theme::hint(ui, "Every key can be changed under Preferences, Shortcuts, where you can also switch to Krita's keys. Commands without a key are in the command palette.");
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new("Tablet setup").color(th().text));
                         theme::hint(ui, "Fude reads the pen through Wintab when the tablet driver offers it (full pressure range) and through Windows Ink otherwise. In the driver, keep \"Windows Ink\" switched on so both work. Map the express keys to keystrokes, for example Ctrl+Z, [, ], B, E, Space, Alt and Tab. Choose what the pen button does under Pen and pressure.");
