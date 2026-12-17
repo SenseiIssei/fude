@@ -78,6 +78,38 @@ impl App {
         );
     }
 
+    /// A Krita file with every blend mode in a group: fude's picture against Krita's own
+    /// render of it. Dissolve is left out of the comparison, its noise differs.
+    fn krita_file(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        self.open_path(dir.join("krita-modes.kra"));
+        self.test_frame();
+        let got = self.canvas.read_composite(&mut self.gpu);
+        let want = image::open(dir.join("krita-modes.png")).map(|i| i.into_rgba8().into_raw()).unwrap_or_default();
+        let mut bad = Vec::new();
+        let mut worst = 0;
+        if got.len() == want.len() {
+            let mut got = got;
+            crate::io::unpremultiply(&mut got);
+            for (i, (a, b)) in got.chunks_exact(4).zip(want.chunks_exact(4)).enumerate() {
+                let (x, y) = (i % 40, i / 40);
+                if (33..36).contains(&x) && (10..13).contains(&y) {
+                    continue;
+                }
+                let d = a.iter().zip(b).map(|(p, q)| (*p as i32 - *q as i32).abs()).max().unwrap_or(0);
+                worst = worst.max(d);
+                if d > 3 && bad.len() < 6 {
+                    bad.push(format!("({x},{y}) {a:?} vs {b:?}"));
+                }
+            }
+        }
+        check(
+            r,
+            got_len_ok(&want, self.canvas.w, self.canvas.h) && bad.is_empty() && self.canvas.layers.len() == 29,
+            &format!("Krita file with all 27 blend modes in a group looks as Krita renders it (within {worst}/255) {bad:?}"),
+        );
+    }
+
     /// An Alt+click with the current tool.
     fn alt_click(&mut self, d: [f32; 2]) {
         self.set_test_mods(false, true);
@@ -925,6 +957,7 @@ impl App {
         self.brush_dynamics(dir, r, check);
         self.clone_heal(dir, r, check);
         self.blend_modes(r, check);
+        self.krita_file(r, check);
     }
 }
 
@@ -1057,4 +1090,8 @@ fn blend_ref(m: u32, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
         }
     };
     [ch(b[0], s[0]), ch(b[1], s[1]), ch(b[2], s[2])]
+}
+
+fn got_len_ok(want: &[u8], w: u32, h: u32) -> bool {
+    want.len() == (w * h * 4) as usize && w == 40 && h == 30
 }

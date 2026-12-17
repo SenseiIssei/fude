@@ -305,6 +305,7 @@ pub enum Action {
     ExportPng,
     ExportJpeg,
     ExportPsd,
+    ExportOra,
     PlaceImage,
     Close,
     Undo,
@@ -2459,7 +2460,7 @@ impl App {
             }
             WindowEvent::DroppedFile(path) => {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                if ext == "fude" {
+                if matches!(ext.as_str(), "fude" | "psd" | "ora" | "kra") {
                     self.actions.push(Action::OpenPath(path.clone()));
                 } else {
                     self.place_image(path.clone());
@@ -2870,9 +2871,11 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "psd", "png", "jpg", "jpeg"])
+                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg"])
                     .add_filter("Fude", &["fude"])
                     .add_filter("Photoshop", &["psd"])
+                    .add_filter("OpenRaster", &["ora"])
+                    .add_filter("Krita", &["kra"])
                     .pick_file();
                 if let Some(p) = file {
                     self.open_path(p);
@@ -2898,10 +2901,11 @@ impl App {
                     self.save_to(p, false);
                 }
             }
-            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd => {
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra => {
                 let (ext, label) = match a {
                     Action::ExportPng => ("png", "PNG"),
                     Action::ExportJpeg => ("jpg", "JPEG"),
+                    Action::ExportOra => ("ora", "OpenRaster"),
                     _ => ("psd", "Photoshop"),
                 };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -3683,7 +3687,21 @@ impl App {
 
     pub fn open_path(&mut self, p: PathBuf) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if ext == "psd" {
+        if ext == "ora" || ext == "kra" {
+            match if ext == "ora" { crate::ora::load_ora(&p) } else { crate::ora::load_kra(&p) } {
+                Ok((doc, notes)) => {
+                    let n = doc.layers.len();
+                    self.load_doc(doc);
+                    self.path = None;
+                    let what = if ext == "ora" { "Export writes OpenRaster again" } else { "Krita files are read only" };
+                    let left = notes.text().map(|t| format!(". Left out: {t}")).unwrap_or_default();
+                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, {what}{left}", p.display()));
+                    self.add_recent(&p);
+                    self.thumb_due = Some(p);
+                }
+                Err(e) => self.say(format!("Could not open: {e}")),
+            }
+        } else if ext == "psd" {
             match io::load_psd(&p) {
                 Ok(doc) => {
                     let n = doc.layers.len();
@@ -3855,20 +3873,22 @@ impl App {
     fn export(&mut self, path: PathBuf, ext: &str) {
         let (w, h) = (self.canvas.w, self.canvas.h);
         let merged = self.canvas.read_composite(&mut self.gpu);
-        let doc = if ext == "psd" { Some(self.collect_doc()) } else { None };
+        let doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let ext = ext.to_string();
         let revision = self.canvas.revision;
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
+            let mut left = None;
             let r = match (ext.as_str(), doc) {
                 ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
+                ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
                 ("jpg", _) => io::export_jpeg(&path, merged, w, h),
                 _ => io::export_png(&path, merged, w, h),
             };
             let message = match &r {
-                Ok(()) => format!("Exported {}", path.display()),
+                Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
             let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });

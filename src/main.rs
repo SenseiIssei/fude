@@ -5,6 +5,8 @@
 mod abr;
 mod adjust;
 mod clone;
+mod ora;
+mod zip;
 mod dynamics;
 mod app;
 mod brush;

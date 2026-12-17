@@ -118,7 +118,9 @@ line are the P2 items.
 | Adjustment layers in PSD files | yes | partly | not yet: left out of the layers, the merged picture keeps their effect | P2 |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
-| ORA, KRA, TIFF, WebP | some | yes | no | P2 |
+| OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
+| Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
+| TIFF, WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |

@@ -41,7 +41,7 @@ const MAGIC: &[u8; 4] = b"FUDE";
 const VERSION: u32 = 4;
 const NO_PARENT: u32 = u32::MAX;
 
-fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new_with_quality(
@@ -73,7 +73,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Writes to a temporary file next to `path` and renames it over `path` only when every
 /// byte reached the disk, so a failed save never leaves half a file behind.
-fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>) -> Result<(), String> {
+pub(crate) fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>) -> Result<(), String> {
     let tmp = path.with_extension("tmp-save");
     let result = (|| {
         let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);

@@ -33,6 +33,15 @@
   dissolve join the others. The menu follows Photoshop's order and groups, and PSD files
   keep every mode in both directions.
 
+### Files
+
+- OpenRaster (.ora) opens and exports: layers, groups, all blend modes, opacity and
+  visibility, so pictures move between fude, Krita, MyPaint and GIMP. Masks and clipping
+  are baked into the layer's pixels on export, so the picture looks the same.
+- Krita files (.kra) open with their layers, groups, blend modes, opacity and transparency
+  masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
+  left out.
+
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.
