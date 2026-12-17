@@ -62,11 +62,11 @@ Every pen sample goes straight into the frame: from the input event to the finis
 - **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser or rotate.
 - **Layers** with groups, 14 blend modes, opacity, alpha lock, clipping masks and layer masks.
 - **Adjustment layers** that change nothing for good: levels, curves, hue and saturation, brightness and contrast, invert, posterize, gradient map and black and white, each with its own mask.
-- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, lasso, magic wand, grow, shrink and feather, free transform, perspective and warp, text (Japanese included), guides, vanishing point snapping, a navigator and a reference image panel that picks colours on click.
+- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, lasso, magic wand, grow, shrink and feather, free transform, perspective, warp and liquify, text (Japanese included), guides, vanishing point snapping, a navigator and a reference image panel that picks colours on click.
 - **Filters and adjustments**: gaussian and motion blur, noise, unsharp mask, pixelate, gradient map, levels, curves, hue and saturation.
 - **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, RLE and ZIP compressed layers), PNG and JPEG export, image import, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
 - **A calm workspace**: dark and light theme that follows Windows, docked panels you can rearrange, saved workspaces, a focus mode, interface size from 100 to 200 % and a command palette (Ctrl+Shift+P) that finds every command.
-- **Shortcuts like Photoshop or Krita**: every one of the 136 commands can be bound, with a Photoshop set (default) and a Krita set. All of them are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
+- **Shortcuts like Photoshop or Krita**: every command (more than 130) can be bound, with a Photoshop set (default) and a Krita set. All of them are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 - **Smooth view**: zoom toward the pointer, rotate and mirror the canvas, a right-click palette for brushes and colours.
 - **Undo** for everything, with a history panel.
 

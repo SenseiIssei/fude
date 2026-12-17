@@ -9,6 +9,7 @@ mod canvas;
 mod gpu;
 mod io;
 mod keys;
+mod liquify;
 mod text;
 mod frame;
 mod lat;

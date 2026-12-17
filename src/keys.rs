@@ -129,6 +129,7 @@ pub fn commands() -> Vec<Cmd> {
         c("invert", "Image", "Invert", "Ctrl+I", "=", Act(A::Invert)),
         c("desaturate", "Image", "Desaturate", "Ctrl+Shift+U", "=", Act(A::Desaturate)),
         c("gradient_map", "Image", "Gradient map", "", "=", Act(A::Filter(FilterKind::GradientMap))),
+        c("liquify", "Image", "Liquify", "Ctrl+Shift+X", "=", Act(A::Liquify)),
         c("blur", "Filter", "Gaussian blur", "", "=", Act(A::Filter(FilterKind::Blur))),
         c("sharpen", "Filter", "Sharpen", "", "=", Act(A::Filter(FilterKind::Sharpen))),
         c("unsharp", "Filter", "Unsharp mask", "", "=", Act(A::Filter(FilterKind::Unsharp))),

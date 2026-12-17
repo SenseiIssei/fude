@@ -16,6 +16,7 @@ use crate::brush::{self, Brush, PressureCurve, Sample, StrokeEngine};
 use crate::canvas::{Canvas, Filter, StrokeStyle, XMode};
 use crate::gpu::{self, Gpu, StampInstance, Tex, ViewUniform};
 use crate::io;
+use crate::liquify;
 use crate::pen::{self, PenEvent, PenPhase};
 use crate::raster::{self, SelMode};
 use crate::settings::{self, Settings};
@@ -269,6 +270,8 @@ pub enum Dialog {
     About,
     /// Input black, input white, gamma, output black, output white; histogram of the layer.
     Levels { v: [f32; 5], hist: Vec<u32> },
+    /// The liquify window; its state lives in `App::liquify`.
+    Liquify,
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
     /// being dragged.
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
@@ -346,6 +349,8 @@ pub enum Action {
     Deselect,
     InvertSel,
     Filter(FilterKind),
+    /// Opens the liquify window on the active layer.
+    Liquify,
     Invert,
     Desaturate,
     FlipLayerH,
@@ -414,6 +419,19 @@ pub struct SaveResult {
     pub recovery: bool,
 }
 
+/// The liquify window's state: the warp so far and the brush.
+pub struct LiquifySession {
+    pub field: liquify::Field,
+    pub mode: liquify::Mode,
+    /// Brush diameter in document pixels and strength 0..1.
+    pub size: f32,
+    pub strength: f32,
+    /// Where the pen is while pressed, and when the last dab was.
+    last: Option<[f32; 2]>,
+    at: Instant,
+    buf: Vec<u8>,
+}
+
 pub struct App {
     pub window: Arc<Window>,
     pub gpu: Gpu,
@@ -458,6 +476,8 @@ pub struct App {
     /// While an adjustment layer's settings dialog is open: its id and the settings
     /// before, for cancel and for the history step.
     pub adj_old: Option<(u64, crate::adjust::Adjust)>,
+    /// While the liquify window is open.
+    pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
     pub thumbs: HashMap<u64, Thumb>,
     pub path: Option<PathBuf>,
@@ -773,6 +793,7 @@ impl App {
             alt_tap: false,
             dialog,
             adj_old: None,
+            liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
             path: None,
@@ -1396,6 +1417,26 @@ impl App {
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
         self.alt_tap = false;
         self.last_busy = Instant::now();
+        // The liquify window takes plain presses on the canvas.
+        if self.liquify.is_some() {
+            if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+                let d = self.view.screen_to_doc(p.pos, self.doc_size());
+                if let Some(l) = self.liquify.as_mut() {
+                    l.last = Some(d);
+                    l.at = Instant::now();
+                }
+                self.drag_src = Some(p.src);
+                // A held mode starts working at once.
+                if self.liquify.as_ref().is_some_and(|l| l.mode.while_held()) {
+                    if let Some(l) = self.liquify.as_mut() {
+                        l.at -= Duration::from_millis(16);
+                    }
+                    self.liquify_to(d);
+                }
+                self.window.request_redraw();
+            }
+            return;
+        }
         let filter_preview = self.canvas.preview.is_some() && self.canvas.xform.is_none();
         if !matches!(self.drag, Drag::None) || filter_preview || !matches!(self.dialog, Dialog::None) || self.home {
             return;
@@ -1624,6 +1665,12 @@ impl App {
 
     pub(crate) fn pointer_move(&mut self, p: Pointer) {
         let doc = self.doc_size();
+        if self.liquify.as_ref().is_some_and(|l| l.last.is_some()) {
+            let d = self.view.screen_to_doc(p.pos, doc);
+            self.liquify_to(d);
+            self.window.request_redraw();
+            return;
+        }
         // Snapped position for the drags that use it (selections, shapes, guides).
         let snapped = if matches!(self.drag, Drag::Shape { .. } | Drag::Draw { .. }) { self.snap_point(self.view.screen_to_doc(p.pos, doc)) } else { [0.0; 2] };
         match &mut self.drag {
@@ -1825,6 +1872,12 @@ impl App {
 
     pub(crate) fn pointer_up(&mut self, p: Pointer) {
         self.last_busy = Instant::now();
+        if let Some(l) = self.liquify.as_mut().filter(|l| l.last.is_some()) {
+            l.last = None;
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.drag_src = None;
         self.persp_start = None;
@@ -2497,6 +2550,12 @@ impl App {
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
         }
+        // Another action while liquify is open keeps the warp so far.
+        if self.liquify.is_some()
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::BrushSize(_) | Action::Liquify)
+        {
+            self.liquify_done(true);
+        }
         // Another dialog or layer action takes over: keep the adjustment edited so far.
         if self.adj_old.is_some()
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView)
@@ -2515,6 +2574,7 @@ impl App {
                     | Action::FillFg
                     | Action::FillBg
                     | Action::Filter(_)
+                    | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
                     | Action::FlipLayerH
@@ -2540,6 +2600,7 @@ impl App {
                     | Action::FillFg
                     | Action::FillBg
                     | Action::Filter(_)
+                    | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
                     | Action::FlipLayerH
@@ -2554,7 +2615,7 @@ impl App {
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
+            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
@@ -2746,6 +2807,20 @@ impl App {
                     self.say("Flattened into one layer");
                 }
             }
+            Action::Liquify => {
+                if self.liquify.is_some() {
+                    return;
+                }
+                if self.canvas.active_hidden() {
+                    self.say("The active layer is hidden");
+                    return;
+                }
+                let field = liquify::Field::new(self.canvas.w, self.canvas.h);
+                let size = (self.brush.size * 3.0).clamp(40.0, 400.0).round();
+                self.liquify = Some(Box::new(LiquifySession { field, mode: liquify::Mode::Push, size, strength: 0.5, last: None, at: Instant::now(), buf: Vec::new() }));
+                self.liquify_upload(None);
+                self.dialog = Dialog::Liquify;
+            }
             Action::NewAdjust(k) => {
                 let adj = crate::adjust::Adjust::new(k as usize, self.color, self.bg);
                 self.canvas.add_adjust(&self.gpu, adj);
@@ -2773,6 +2848,11 @@ impl App {
                 self.canvas.apply_full(&mut self.gpu, style, "Fill with background");
             }
             Action::StepLayer(up) => self.step_layer(up),
+            Action::BrushSize(up) if self.liquify.is_some() => {
+                if let Some(l) = self.liquify.as_mut() {
+                    l.size = if up { (l.size * 1.15).min(1500.0) } else { (l.size / 1.15).max(4.0) }.round();
+                }
+            }
             Action::BrushSize(up) => {
                 let b = self.current_brush_mut();
                 b.size = if up { (b.size * 1.15).min(2000.0) } else { (b.size / 1.15).max(1.0) };
@@ -3125,6 +3205,67 @@ impl App {
             Adjust::Invert | Adjust::BlackWhite => return,
         };
         self.adj_old = Some((id, a));
+    }
+
+    /// Sends the liquify grid (the changed points, or all of it) to the GPU and redraws
+    /// the warped layer.
+    pub(crate) fn liquify_upload(&mut self, cells: Option<liquify::Cells>) {
+        let Some(l) = self.liquify.as_mut() else { return };
+        let c = cells.unwrap_or(l.field.all());
+        l.field.bytes_of(c, &mut l.buf);
+        let (gw, gh, cell) = (l.field.gw as u32, l.field.gh as u32, l.field.cell);
+        let (x, y, w, h) = (c.i0 as u32, c.j0 as u32, (c.i1 - c.i0) as u32, (c.j1 - c.j0) as u32);
+        self.canvas.set_liquify(&self.gpu, gw, gh, x, y, w, h, &l.buf);
+        self.canvas.preview_filter(&mut self.gpu, Filter::Liquify { cell });
+    }
+
+    /// Liquify dabs from the last pen position to `d`; `held` also counts the time
+    /// since the last dab (twirl, pinch, bloat and restore work while the pen rests).
+    pub(crate) fn liquify_to(&mut self, d: [f32; 2]) {
+        let Some(l) = self.liquify.as_mut() else { return };
+        let Some(last) = l.last else { return };
+        let now = Instant::now();
+        let dt = now.duration_since(l.at).as_secs_f32();
+        let delta = [d[0] - last[0], d[1] - last[1]];
+        let dist = delta[0].hypot(delta[1]);
+        let r = l.size * 0.5;
+        let mut changed: Option<liquify::Cells> = None;
+        if l.mode == liquify::Mode::Push {
+            if dist < 0.5 {
+                return;
+            }
+            // Short steps so a fast drag pushes smoothly instead of jumping.
+            let n = (dist / (r * 0.2).max(1.0)).ceil().clamp(1.0, 64.0) as usize;
+            for k in 1..=n {
+                let t = k as f32 / n as f32;
+                let c = [last[0] + delta[0] * t, last[1] + delta[1] * t];
+                let step = [delta[0] / n as f32, delta[1] / n as f32];
+                if let Some(cl) = l.field.dab(l.mode, c, r, l.strength, step, 0.0) {
+                    changed = Some(changed.map_or(cl, |a| a.union(cl)));
+                }
+            }
+        } else {
+            if dt < 0.008 && dist < r * 0.1 {
+                return;
+            }
+            changed = l.field.dab(l.mode, d, r, l.strength, delta, dt);
+        }
+        l.last = Some(d);
+        l.at = now;
+        if changed.is_some() {
+            self.liquify_upload(changed);
+        }
+    }
+
+    /// Ends the liquify window: `apply` bakes the warp into the layer as one step.
+    pub fn liquify_done(&mut self, apply: bool) {
+        let Some(l) = self.liquify.take() else { return };
+        if apply && !l.field.is_identity() {
+            self.canvas.apply_preview(&mut self.gpu, "Liquify");
+        } else {
+            self.canvas.cancel_preview();
+        }
+        self.dialog = Dialog::None;
     }
 
     /// Closes a Levels, Curves or filter dialog: `apply` keeps the change (with this
@@ -3890,6 +4031,12 @@ impl App {
 
     /// Canvas view plus UI into any target of the surface format.
     pub fn draw_frame(&mut self, target: &wgpu::TextureView, size: [u32; 2], full: egui::FullOutput) {
+        // Twirl, pinch, bloat and restore keep working while the pen rests, so frames
+        // keep coming only while it is pressed.
+        if let Some(d) = self.liquify.as_ref().filter(|l| l.mode.while_held()).and_then(|l| l.last) {
+            self.liquify_to(d);
+            self.window.request_redraw();
+        }
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
             self.canvas.render(&mut self.gpu, &mut enc);

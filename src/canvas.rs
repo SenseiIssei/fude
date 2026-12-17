@@ -460,6 +460,8 @@ pub enum Filter {
     Pixelate { size: f32 },
     /// Brightness looked up in the table set with `set_lut`.
     GradientMap,
+    /// Warped through the grid set with `set_liquify` (`cell` px between points).
+    Liquify { cell: f32 },
 }
 
 /// One reversible step. Applying an op returns the op that undoes it.
@@ -513,7 +515,7 @@ pub struct Canvas {
     /// Full size scratch, only alive while a filter preview is shown.
     scratch: Option<Tex>,
     tmp: Option<Tex>,
-    lut: Option<Tex>,
+    pub lut: Option<Tex>,
     mask: Tex,
     pub sel: Option<Selection>,
     stroke: Option<ActiveStroke>,
@@ -2491,6 +2493,7 @@ impl Canvas {
                     Filter::Noise { amount, mono, seed } => FilterUniform { mode: 11, params: [amount, mono as u32 as f32, seed, 0.0], ..base },
                     Filter::Pixelate { size } => FilterUniform { mode: 13, params: [size, 0.0, 0.0, 0.0], ..base },
                     Filter::GradientMap => FilterUniform { mode: 14, ..base },
+                    Filter::Liquify { cell } => FilterUniform { mode: 15, params: [cell, 0.0, 0.0, 0.0], ..base },
                     Filter::Blur { .. } | Filter::Unsharp { .. } => unreachable!(),
                 };
                 self.filter_pass(gpu, &mut enc, u, lv, lv, scratch);
@@ -2527,9 +2530,20 @@ impl Canvas {
         }
     }
 
+    /// Writes part of the liquify grid (`gw` x `gh` points, RG32F) to the table slot,
+    /// which holds it until the preview is applied or cancelled.
+    pub fn set_liquify(&mut self, gpu: &Gpu, gw: u32, gh: u32, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
+        if self.lut.as_ref().is_none_or(|t| (t.w, t.h) != (gw, gh) || t.format != wgpu::TextureFormat::Rg32Float) {
+            self.lut = Some(Tex::new(&gpu.device, "liquify grid", gw, gh, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST));
+        }
+        if let Some(t) = &self.lut {
+            gpu.write_rgba(&t.texture, x, y, w, h, bytes, 8);
+        }
+    }
+
     /// Sets the 256 entry RGBA table that `Filter::Lut` applies (1 KB on the GPU).
     pub fn set_lut(&mut self, gpu: &Gpu, rgba: &[u8]) {
-        if self.lut.is_none() {
+        if self.lut.as_ref().is_none_or(|t| (t.w, t.h) != (256, 1) || t.format != gpu::LAYER_FORMAT) {
             self.lut = Some(Tex::layer(&gpu.device, "lut", 256, 1));
         }
         if let Some(t) = &self.lut {

@@ -17,7 +17,7 @@ painters miss first when they come from Krita or Photoshop.
 - Workspaces: "Painting", "Editing" and your own, plus a focus mode with only the picture (F11).
 - Command palette (Ctrl+Shift+P or Ctrl+F) finds every command, tool, filter and menu entry.
 - Status bar with canvas size, colour space, memory, rotation and zoom.
-- New start screen, every dialog in one layout, tooltips that show the shortcut.
+- New start screen, every dialog in one layout, tooltips that show the current shortcut.
 - Interface size from 100 to 200 %, by default the size Windows uses.
 - Keyboard: Alt or F10 opens the menus, Alt plus a letter opens one directly, F6 moves
   between canvas, menus, tools, tool options and the dock.
@@ -31,10 +31,12 @@ painters miss first when they come from Krita or Photoshop.
 - Lasso fill (Shift+L): fills what you draw around.
 - Pulled string stabiliser: the brush only follows once the pen is a set distance away.
 - Reference image panel; a click on the picture picks its colour.
+- Liquify (Ctrl+Shift+X): push, twirl, pinch, bloat and reconstruct, drawn straight on the
+  canvas; the layer stays untouched until you apply.
 
 ### Shortcuts
 
-- All 136 commands can be bound to keys, and all of them are in the command palette.
+- Every command (more than 130) can be bound to a key, and all of them are in the command palette.
 - Two sets in Preferences: Photoshop (default) and Krita. [docs/SHORTCUTS.md](docs/SHORTCUTS.md)
   lists every command next to Photoshop and Krita.
 - Changed defaults to match Photoshop: Ctrl+] and Ctrl+[ move the layer up and down, the
