@@ -197,6 +197,10 @@ pub(crate) struct Smudge {
     tmp_size: u32,
     last: Option<[f32; 2]>,
     strength: f32,
+    /// Brush colour and paint load for wet mixing.
+    paint: [f32; 4],
+    /// How far the stroke has gone, for the paint running out.
+    travel: f32,
 }
 
 /// A gradient being dragged out on the active layer.
@@ -1906,8 +1910,9 @@ impl Canvas {
         );
     }
 
-    /// Starts a smudge stroke on the active layer. `strength` is the brush opacity.
-    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32) -> bool {
+    /// Starts a smudge stroke on the active layer. `strength` is the brush opacity, `paint`
+    /// the brush colour and how much of it each dab mixes in (wet mixing, 0 only smears).
+    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32, paint: [f32; 4]) -> bool {
         self.ensure_active_full(gpu);
         let Some(i) = self.paint_index().filter(|_| !self.qm_on) else { return false };
         let layer = &self.layers[i];
@@ -1923,7 +1928,7 @@ impl Canvas {
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
-        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength };
+        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0 };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None });
         true
     }
@@ -1994,6 +1999,9 @@ impl Canvas {
                     strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
                     flags: (has_sel as u32) | ((lock as u32) << 1),
                     origin: [src.x0, src.y0],
+                    paint: crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius),
+                    size: [cw as i32, ch as i32],
+                    pad: [0; 2],
                 };
                 let off = gpu.arena.push(&u);
                 let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);

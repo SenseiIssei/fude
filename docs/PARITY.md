@@ -28,7 +28,7 @@ line are the P2 items.
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
 | Colour dynamics (hue / value jitter per dab) | yes | yes | yes: hue, saturation, brightness and towards the background colour, per dab, with the stroke's opacity, selection and lock alpha | Done |
 | Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
-| Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | no | P2 |
+| Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | yes: smudge brushes with a paint load; the brush colour mixes with the paint it drags along and runs out along the stroke ("Wet Mix" preset) | Done |
 | Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
 | ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); dynamics are left to fude's own settings | Done |

@@ -216,6 +216,7 @@ impl App {
 
         // Strokes with every brush preset, one per row.
         let presets = self.brushes.len();
+        let row = (1340.0 / presets.max(1) as f32).min(105.0);
         let mut times = Vec::new();
         let colors = [[0.1, 0.1, 0.12], [0.75, 0.2, 0.15], [0.15, 0.35, 0.7], [0.2, 0.55, 0.35], [0.8, 0.6, 0.15], [0.45, 0.25, 0.6]];
         for i in 0..presets {
@@ -223,13 +224,14 @@ impl App {
             self.brush = self.brushes[i].clone();
             self.set_color(colors[i % colors.len()]);
             self.tool = Tool::Brush;
-            let y = 110.0 + i as f32 * 105.0;
+            // Rows close enough that every preset fits on the 1500 px canvas.
+            let y = 110.0 + i as f32 * row;
             times.push(self.test_stroke(y, 120.0, 1500.0, 30.0));
         }
         let avg = times.iter().sum::<f32>() / times.len() as f32;
         let _ = writeln!(r, "stroke incl. {} frames each: avg {avg:.1} ms", 140 / 12);
         // Middle of the second stroke: x = 810, the wave is at its low point there.
-        let ink = self.comp_px(810, 215 - 30);
+        let ink = self.comp_px(810, (110.0 + row - 30.0) as i32);
         check(&mut r, ink[0] < 240, &format!("ink stroke left paint on the canvas (px {:?})", ink));
         check(&mut r, self.canvas.undo.len() == presets, &format!("{} history steps for {presets} strokes", self.canvas.undo.len()));
 

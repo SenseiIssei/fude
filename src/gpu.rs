@@ -345,6 +345,11 @@ pub struct SmudgeUniform {
     pub strength: f32,
     pub flags: u32,
     pub origin: [i32; 2],
+    /// Wet mixing: the brush colour and how much of it each dab adds (0 only smears).
+    pub paint: [f32; 4],
+    /// Size of the part of tmp that holds the copy; reads stay inside it.
+    pub size: [i32; 2],
+    pub pad: [i32; 2],
 }
 
 #[repr(C)]

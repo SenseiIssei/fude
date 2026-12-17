@@ -1944,6 +1944,10 @@ Right click removes it" } else { "" };
                 ui.label("Colour: background").tip("How far each dab may go towards the background colour");
                 pct_slider(ui, &mut b.bg_jitter, "");
                 ui.end_row();
+            } else {
+                ui.label("Paint load").tip("Wet mixing: how much paint of the brush colour the brush carries. It mixes with the paint it drags along and runs out along the stroke; 0 only smears");
+                pct_slider(ui, &mut b.paint_load, "");
+                ui.end_row();
             }
             ui.label("Tip");
             let tip_name = |b: &crate::brush::Brush| match b.tip {

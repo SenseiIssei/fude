@@ -15,6 +15,14 @@
   lightens what a firmer touch painted in the same stroke.
 - Colour dynamics (Brush settings, "Colour: ..."): every dab gets its own colour, with hue,
   saturation and brightness jitter and a mix towards the background colour.
+- Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
+  it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
+  (saved presets keep theirs; Factory presets brings it in).
+
+### Fixed
+
+- A smudge that started over the right or bottom edge of the picture could leave thin
+  see-through stripes there.
 
 ## 0.2.0 (not released yet)
 

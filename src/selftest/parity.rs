@@ -124,6 +124,43 @@ impl App {
             &format!("colour dynamics: dabs between red and blue (red {reds:?}), with hue jitter {other} of 12 dabs another hue at half opacity (alpha {}), one undo step; {ms:.1} ms for the first line (pipeline made), {again:.1} ms for the next", hues[0][3]),
         );
         self.bg = old_bg;
+
+        // Wet mixing: a smudge brush with paint load lays down its own colour mixed with
+        // the paint it drags along; without load it only smears.
+        let wet = |load: f32| Brush { size: 40.0, hardness: 0.6, opacity: 1.0, flow_pressure: 0.0, size_pressure: 0.0, spacing: 0.04, smoothing: 0.0, smudge: true, paint_load: load, ..Brush::base("Test") };
+        let mut mixed = Vec::new();
+        let mut ms = 0.0;
+        for load in [0.0, 0.5] {
+            self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+            self.test_frame();
+            self.actions.push(Action::NewLayer);
+            self.test_frame();
+            self.fill_rect([0.0, 0.0], [200.0, 300.0], [1.0, 0.0, 0.0]);
+            self.fill_rect([200.0, 0.0], [400.0, 300.0], [0.0, 0.0, 1.0]);
+            (self.color, self.brush) = ([0.0, 1.0, 0.0], wet(load));
+            let steps = self.canvas.undo.len();
+            let t0 = Instant::now();
+            self.pressure_line([120.0, 150.0], [300.0, 150.0], 1.0);
+            ms = t0.elapsed().as_secs_f32() * 1000.0;
+            mixed.push((self.layer_px(250, 150), self.canvas.undo.len() == steps + 1 && self.canvas.stroke.is_none()));
+        }
+        // A smudge that starts over the right and bottom edge leaves no holes there.
+        self.brush.paint_load = 0.0;
+        self.pressure_line([396.0, 296.0], [300.0, 200.0], 1.0);
+        let edge_ok = (0..12).all(|k| self.layer_px(399 - k, 299 - k)[3] == 255 && self.layer_px(399, 290 - k * 4)[3] == 255);
+        self.color = [1.0, 0.85, 0.1];
+        (self.brush.size, self.brush.paint_load) = (60.0, 0.5);
+        self.test_stroke(70.0, 30.0, 380.0, 30.0);
+        self.color = [0.0, 1.0, 0.0];
+        self.test_stroke(240.0, 380.0, 30.0, 25.0);
+        self.test_frame();
+        let _ = self.shot(&dir.join("wet-mixing.png"));
+        let (smear, wet_px) = (mixed[0].0, mixed[1].0);
+        check(
+            r,
+            smear[0] > 60 && smear[1] < 10 && wet_px[1] > 50 && (wet_px[0] > 20 || wet_px[2] > 20) && mixed.iter().all(|m| m.1) && edge_ok,
+            &format!("wet mixing: without paint load red is only dragged into the blue ({smear:?}), with paint load 0.5 the green brush mixes with it ({wet_px:?}); one undo step each; no holes where a smudge starts over the edge ({edge_ok}); {ms:.1} ms for the line"),
+        );
         (self.brush, self.tool, self.color) = old;
     }
 

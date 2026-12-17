@@ -37,6 +37,9 @@ pub struct Brush {
     pub sat_jitter: f32,
     pub val_jitter: f32,
     pub bg_jitter: f32,
+    /// Smudge brushes: how much of the brush colour each dab mixes into the paint it
+    /// drags along (wet mixing). 0 only smears.
+    pub paint_load: f32,
     pub grain: f32,
     pub grain_scale: f32,
     pub scatter: f32,
@@ -92,6 +95,7 @@ impl Brush {
             sat_jitter: 0.0,
             val_jitter: 0.0,
             bg_jitter: 0.0,
+            paint_load: 0.0,
             grain: 0.0,
             grain_scale: 2.0,
             scatter: 0.0,
@@ -113,7 +117,7 @@ impl Brush {
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
             self.angle_jitter, self.smoothing, self.opacity_pressure, self.hue_jitter, self.sat_jitter, self.val_jitter,
-            self.bg_jitter,
+            self.bg_jitter, self.paint_load,
         ];
         let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
         let mode = match self.angle_mode {
@@ -158,6 +162,7 @@ impl Brush {
             sat_jitter: f.get(17).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             val_jitter: f.get(18).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             bg_jitter: f.get(19).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            paint_load: f.get(20).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             angle_mode: match num(2) {
                 1 => AngleMode::Direction,
                 2 => AngleMode::Tilt,
@@ -225,6 +230,7 @@ pub fn presets() -> Vec<Brush> {
         Brush { size: 5.0, hardness: 0.7, flow: 0.7, flow_pressure: 0.8, size_pressure: 0.2, scatter: 6.0, size_jitter: 0.7, spacing: 0.05, smoothing: 0.0, ..Brush::base("Spray") },
         Brush { size: 40.0, hardness: 0.3, opacity: 0.85, flow_pressure: 0.8, size_pressure: 0.3, spacing: 0.06, smoothing: 0.2, smudge: true, ..Brush::base("Smudge") },
         Brush { size: 60.0, hardness: 0.0, opacity: 0.45, flow_pressure: 0.9, size_pressure: 0.2, spacing: 0.05, smoothing: 0.2, smudge: true, ..Brush::base("Blender") },
+        Brush { size: 36.0, hardness: 0.6, opacity: 0.9, flow_pressure: 0.6, size_pressure: 0.4, spacing: 0.04, smoothing: 0.2, smudge: true, paint_load: 0.5, ..Brush::base("Wet Mix") },
     ]
 }
 

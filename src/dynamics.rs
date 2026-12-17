@@ -5,6 +5,8 @@
 //! also write, into a one byte target, the highest ceiling seen at each pixel (max blend),
 //! and after each batch the coverage is capped by it.
 //!
+//! Wet mixing (`wet_paint`): a smudge brush that carries paint of its own.
+//!
 //! Colour dynamics: every dab gets its own colour (hue, saturation and brightness jitter,
 //! a mix towards the background colour). The stamps paint those colours into a colour
 //! target the same way the coverage builds up; the composite takes the stroke's colour
@@ -18,6 +20,23 @@ use crate::gpu::{self, Gpu, StampInstance, Tex, MASK_FORMAT};
 
 const CEIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Wet mixing: the paint a smudge dab mixes in. `paint` is the brush colour and its load;
+/// the brush carries that much paint, which runs out along the stroke (after about load
+/// times ten brush widths it is down to a third), after which it only smears. While it
+/// lasts it mixes in about half per brush width travelled, whatever the spacing.
+pub fn wet_paint(paint: [f32; 4], travel: &mut f32, delta: [f32; 2], radius: f32) -> [f32; 4] {
+    let load = paint[3];
+    if load <= 0.0 {
+        return [paint[0], paint[1], paint[2], 0.0];
+    }
+    let width = (radius * 2.0).max(1.0);
+    let d = delta[0].hypot(delta[1]);
+    *travel += d;
+    let left = (-*travel / (load * 10.0 * width)).exp();
+    let rate = left * (1.0 - 0.5f32.powf(d / width));
+    [paint[0], paint[1], paint[2], rate.clamp(0.0, 1.0)]
+}
 
 /// Colour jitter for one stroke, as the stamp shader reads it.
 #[repr(C)]
@@ -244,5 +263,35 @@ impl StrokeExtra {
         pass.set_bind_group(0, bind, &[]);
         pass.set_scissor_rect(r.x0 as u32, r.y0 as u32, r.w(), r.h());
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wet_paint_runs_out_and_ignores_spacing() {
+        // Without load nothing is mixed in.
+        let mut t = 0.0;
+        assert_eq!(wet_paint([1.0, 0.0, 0.0, 0.0], &mut t, [5.0, 0.0], 10.0)[3], 0.0);
+        // Over one brush width, fine and coarse spacing mix in the same amount.
+        let kept = |step: f32| {
+            let mut t = 0.0;
+            let mut keep = 1.0f32;
+            for _ in 0..(20.0 / step) as usize {
+                keep *= 1.0 - wet_paint([0.0, 1.0, 0.0, 1.0], &mut t, [step, 0.0], 10.0)[3];
+            }
+            keep
+        };
+        assert!((kept(1.0) - kept(5.0)).abs() < 0.02, "{} {}", kept(1.0), kept(5.0));
+        // Later in the stroke less paint is left.
+        let mut t = 0.0;
+        let first = wet_paint([0.0, 1.0, 0.0, 0.5], &mut t, [4.0, 0.0], 10.0)[3];
+        for _ in 0..100 {
+            wet_paint([0.0, 1.0, 0.0, 0.5], &mut t, [4.0, 0.0], 10.0);
+        }
+        let late = wet_paint([0.0, 1.0, 0.0, 0.5], &mut t, [4.0, 0.0], 10.0)[3];
+        assert!(late < first * 0.25, "{first} {late}");
     }
 }

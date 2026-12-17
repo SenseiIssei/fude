@@ -1654,7 +1654,7 @@ impl App {
                     return;
                 }
                 let ok = if smudge {
-                    self.canvas.begin_smudge(&self.gpu, b.opacity)
+                    self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], b.paint_load])
                 } else {
                     let style = self.brush_style(&b, erase);
                     self.canvas.begin_stroke(&self.gpu, style)
