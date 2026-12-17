@@ -72,6 +72,11 @@ fn parse_args() -> Args {
                 }
             }
             Some("--latency") => lat::enable(),
+            Some("--wakes") => {
+                lat::enable_wakes();
+                #[cfg(windows)]
+                lat::hook_messages();
+            }
             Some("--size") => a.size = pair(it.next(), 'x').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
             _ => a.open = Some(arg.into()),
         }
@@ -103,6 +108,18 @@ fn with_icons(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
 }
 
 impl ApplicationHandler for Runner {
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if lat::wakes() && !matches!(cause, winit::event::StartCause::Init) {
+            lat::wake(format_args!("wake {cause:?}"));
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, event: winit::event::DeviceEvent) {
+        if lat::wakes() {
+            lat::wake(format_args!("device {event:?}"));
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.state.is_some() {
             return;
@@ -197,6 +214,9 @@ Updating the graphics driver usually helps.                          Fude needs 
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some((window, egui_state, app)) = self.state.as_mut() else { return };
+        if lat::wakes() && !matches!(event, WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }) {
+            lat::wake(format_args!("event {event:?}"));
+        }
         match &event {
             WindowEvent::CloseRequested => {
                 app.actions.push(app::Action::Quit);
@@ -222,6 +242,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                 app.run_actions();
                 lat::mark(2);
                 let repaint = full.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+                if lat::wakes() {
+                    lat::wake(format_args!("frame, next {:?}, causes {:?}", repaint, ctx.repaint_causes()));
+                }
                 app.paint(full);
                 if app.exit {
                     app.on_quit();
@@ -261,6 +284,7 @@ Updating the graphics driver usually helps.                          Fude needs 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         match self.wake_at {
             Some(t) if t <= Instant::now() => {
+                lat::wake(format_args!("timer"));
                 self.wake_at = None;
                 if let Some((w, _, _)) = &self.state {
                     w.request_redraw();
@@ -331,6 +355,9 @@ fn main() {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
+    // Raw mouse and keyboard input is not used, and winit would otherwise wake the app for
+    // every mouse move anywhere on the screen, even in the background.
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
     let mut runner = Runner { state: None, args, wake_at: None, frame: std::time::Duration::from_micros(16_667) };
     let _ = event_loop.run_app(&mut runner);
 }
