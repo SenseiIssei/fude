@@ -431,3 +431,128 @@ pub fn editor_rgba() -> [f32; 4] {
     let c = th().editor;
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
 }
+
+/// Tooltips in the style of Visual Studio: the name, and the keys after it in a dimmer
+/// colour. Text uses three spaces between name and keys ("Save   Ctrl+S"); several
+/// lines each get their own keys.
+pub trait Tip {
+    fn tip(self, text: impl AsRef<str>) -> Self;
+}
+
+impl Tip for Response {
+    fn tip(self, text: impl AsRef<str>) -> Self {
+        let text = text.as_ref().to_owned();
+        if text.is_empty() {
+            return self;
+        }
+        self.on_hover_ui(move |ui| tip_body(ui, &text))
+    }
+}
+
+pub fn tip_body(ui: &mut Ui, text: &str) {
+    let t = th();
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for line in text.lines() {
+        match line.split_once("   ") {
+            Some((name, keys)) => {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(name.trim()).color(t.text));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(keys.trim()).color(t.text_dim).size(SMALL));
+                });
+            }
+            None => {
+                ui.label(egui::RichText::new(line).color(t.text));
+            }
+        }
+    }
+}
+
+/// The frame every dialog uses: tool window colour, a 1 px line, small corners.
+pub fn dialog_frame() -> egui::Frame {
+    let t = th();
+    egui::Frame::new()
+        .fill(t.panel)
+        .stroke(Stroke::new(1.0, t.line))
+        .corner_radius(CornerRadius::same(6))
+        .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if t.light { 50 } else { 120 }) })
+}
+
+/// Title row of a dialog: the title at the left, a close button at the right when
+/// `closable`. Returns true when the close button was clicked.
+pub fn dialog_header(ui: &mut Ui, title: &str, closable: bool) -> bool {
+    let t = th();
+    let mut close = false;
+    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(26.0);
+            ui.label(egui::RichText::new(title).size(14.0).color(t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if closable && icon_button(ui, Icon::Close, 26.0, false, "Close   Esc").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, t.line));
+    ui.add_space(1.0);
+    close
+}
+
+/// The filled accent button of a dialog (the one Enter presses).
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    let t = th();
+    ui.add(egui::Button::new(egui::RichText::new(text).color(t.on_accent)).fill(t.accent).stroke(Stroke::NONE).min_size(vec2(80.0, 24.0)))
+}
+
+pub fn button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(egui::Button::new(text).min_size(vec2(80.0, 24.0)))
+}
+
+/// What the footer of a dialog was asked to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Btn {
+    None,
+    Primary,
+    /// One of the extra buttons, by index.
+    Extra(usize),
+    Cancel,
+}
+
+/// Buttons at the bottom right, Windows order: extras, the accent button, Cancel. Enter
+/// presses the accent button and Esc cancels, as long as no text field has the keys.
+pub fn footer(ui: &mut Ui, primary: &str, cancel: Option<&str>, extras: &[&str]) -> Btn {
+    ui.add_space(12.0);
+    let mut out = Btn::None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = PAD;
+        if let Some(c) = cancel {
+            if button(ui, c).clicked() {
+                out = Btn::Cancel;
+            }
+        }
+        if !primary.is_empty() && primary_button(ui, primary).clicked() {
+            out = Btn::Primary;
+        }
+        for (i, e) in extras.iter().enumerate().rev() {
+            if button(ui, e).clicked() {
+                out = Btn::Extra(i);
+            }
+        }
+    });
+    if out == Btn::None && ui.memory(|m| m.focused().is_none()) {
+        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if enter && !primary.is_empty() {
+            out = Btn::Primary;
+        } else if esc && cancel.is_some() {
+            out = Btn::Cancel;
+        }
+    }
+    out
+}
+
+/// A dimmer line of help under a field.
+pub fn hint(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(th().text_dim).size(SMALL));
+}

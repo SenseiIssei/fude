@@ -268,6 +268,8 @@ pub enum Dialog {
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
     /// Preferences window and its open tab.
     Preferences { tab: usize },
+    /// Name for the current dock layout.
+    SaveWorkspace { name: String },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -369,6 +371,13 @@ pub enum Action {
     ToggleDock,
     Shortcuts,
     About,
+    /// Only the picture: every bar and panel hidden, borderless full screen (F11, Esc leaves).
+    FocusMode,
+    /// Loads a workspace (dock layout) by name.
+    Workspace(String),
+    /// Asks for a name and keeps the current layout under it.
+    SaveWorkspaceDialog,
+    DeleteWorkspace(String),
 }
 
 pub struct Thumb {
@@ -421,6 +430,8 @@ pub struct App {
     /// Pulled string stabiliser length in points on screen, 0 for off.
     pub string_len: f32,
     pub ui_hidden: bool,
+    /// Focus mode: only the picture, full screen.
+    pub focus_mode: bool,
     pub dialog: Dialog,
     pub actions: Vec<Action>,
     pub thumbs: HashMap<u64, Thumb>,
@@ -653,9 +664,19 @@ impl App {
         let keymap = crate::keys::Keymap::new(&settings);
         crate::theme::set_light(&ctx, settings.usize("theme", 0) == 1);
         let palettes = load_palettes();
-        let ui_scale = settings.f32("ui_scale", 1.0).clamp(0.75, 2.0);
-        if (ui_scale - 1.0).abs() > 0.01 {
-            ctx.set_zoom_factor(ui_scale);
+        // Interface size as a share of 96 dpi (1.0 = 100 %), 0 = follow Windows. Older
+        // settings kept a factor on top of Windows' scale; turn that into the same size.
+        let native = window.scale_factor() as f32;
+        let ui_scale = match settings.f32("ui_size", -1.0) {
+            v if v >= 0.0 => v,
+            _ => match settings.f32("ui_scale", 1.0) {
+                k if (k - 1.0).abs() > 0.01 => (native * k).clamp(1.0, 2.0),
+                _ => 0.0,
+            },
+        };
+        let ui_scale = crate::ui::scale_override().unwrap_or(ui_scale);
+        if ui_scale > 0.0 {
+            ctx.set_zoom_factor(ui_scale / native);
         }
         let brush_idx = settings.usize("brush", 1).min(brushes.len() - 1);
         let eraser_idx = settings.usize("eraser", 0).min(erasers.len() - 1);
@@ -721,6 +742,7 @@ impl App {
             sym_x: false,
             sym_y: false,
             ui_hidden: false,
+            focus_mode: false,
             dialog,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -2159,7 +2181,11 @@ impl App {
             Key::Named(NamedKey::Enter) if matches!(self.dialog, Dialog::Text { .. }) && !repeat => None,
             Key::Named(NamedKey::Enter) if self.canvas.xform.is_some() && !repeat => Some(Action::TransformApply),
             Key::Named(NamedKey::Escape) => {
-                if self.palette.is_some() {
+                if !matches!(self.dialog, Dialog::None) {
+                    // The dialog's own Cancel takes Esc.
+                } else if self.focus_mode {
+                    self.actions.push(Action::FocusMode);
+                } else if self.palette.is_some() {
                     self.palette = None;
                 } else if self.canvas.xform.is_some() && matches!(self.drag, Drag::None | Drag::Xform { .. }) {
                     self.drag = Drag::None;
@@ -2244,7 +2270,7 @@ impl App {
             && !matches!(
                 a,
                 Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery | Action::Preferences
-                    | Action::CommandPalette | Action::Theme(_) | Action::Shortcuts | Action::About
+                    | Action::CommandPalette | Action::Theme(_) | Action::Shortcuts | Action::About | Action::FocusMode
             )
         {
             return;
@@ -2282,6 +2308,10 @@ impl App {
                 | Action::ToggleDock
                 | Action::Shortcuts
                 | Action::About
+                | Action::FocusMode
+                | Action::Workspace(_)
+                | Action::SaveWorkspaceDialog
+                | Action::DeleteWorkspace(_)
                 | Action::Preferences => {}
                 _ => self.canvas.apply_transform(&mut self.gpu),
             }
@@ -2603,6 +2633,41 @@ impl App {
                 }
             }
             Action::Shortcuts => self.dialog = Dialog::Shortcuts,
+            Action::FocusMode => {
+                self.focus_mode = !self.focus_mode;
+                self.ui_hidden = self.focus_mode;
+                // Real full screen only in a normal run: the self test keeps its window where it is.
+                if self.persist {
+                    let fs = self.focus_mode.then_some(winit::window::Fullscreen::Borderless(None));
+                    self.window.set_fullscreen(fs);
+                }
+                if self.focus_mode {
+                    self.show_osd("Focus: F11 or Esc brings everything back".into());
+                }
+            }
+            Action::Workspace(name) => {
+                if let Some(d) = crate::ui::Dock::workspace(&self.settings, &name) {
+                    let w = self.ui.dock.width;
+                    self.ui.dock = d;
+                    self.ui.dock.width = w;
+                    self.settings.set("workspace", &name);
+                    self.say(format!("Workspace \"{name}\""));
+                    if self.persist {
+                        self.save_settings();
+                    }
+                }
+            }
+            Action::SaveWorkspaceDialog => {
+                let name = self.settings.text("workspace").to_string();
+                let name = if crate::ui::Dock::is_builtin(&name) || name.is_empty() { "My workspace".to_string() } else { name };
+                self.dialog = Dialog::SaveWorkspace { name };
+            }
+            Action::DeleteWorkspace(name) => {
+                crate::ui::Dock::delete_workspace(&mut self.settings, &name);
+                if self.persist {
+                    self.settings.save();
+                }
+            }
             Action::About => self.dialog = Dialog::About,
             Action::ToggleUi => {
                 self.ui_hidden = !self.ui_hidden;
@@ -3225,7 +3290,8 @@ impl App {
         self.ui.dock.store(s);
         s.set("autosave_min", self.autosave_min);
         s.set("undo_mb", self.undo_mb);
-        s.set("ui_scale", self.ui_scale);
+        s.set("ui_size", self.ui_scale);
+        s.remove("ui_scale");
         s.set("wintab", self.wintab as u8);
         s.set("text_font", self.text_font);
         s.set("text_size", self.text_size);
