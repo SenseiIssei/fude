@@ -12,7 +12,7 @@ what painters working with a pen tablet miss first when they switch.
 
 Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
 fill. They touch line art and painting in every session and cost no memory until used.
-Next in line: liquify, ABR brush import.
+Next in line: ABR brush import.
 
 ## Painting
 
@@ -39,7 +39,7 @@ Next in line: liquify, ABR brush import.
 | Ellipse, curve and ruler assistants | no | yes | no | P3 |
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
 | Clone stamp / healing brush | yes | yes (clone, heal) | no | P2 |
-| Liquify | yes | yes (liquify transform) | no | P1 |
+| Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |
 | Dodge / burn tools | yes | yes | blend modes only | P3 |
 
 ## Fill and selection

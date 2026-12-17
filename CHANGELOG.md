@@ -1,0 +1,79 @@
+# Changelog
+
+## Unreleased
+
+- Polygon lasso: click the corners; double click, Enter or a click on the first corner
+  closes it, Esc drops it, Backspace takes a corner back, Shift keeps to 45° steps. L again
+  switches between the freehand and the polygon lasso. Alt while drawing with the freehand
+  lasso gives straight lines until Alt is let go.
+- Quick mask (Q): paint the selection with the brush and eraser, shown as a red film over
+  the picture. Each stroke can be undone. Q again turns it back into marching ants.
+- Radial symmetry with 2 to 16 axes, also together with mirror X and Y. The centre can be
+  moved with a click on the canvas and reset in the brush options.
+
+## 0.2.0 (not released yet)
+
+A new, calmer interface, adjustment layers, a full set of shortcuts and a few tools that
+painters miss first when they come from Krita or Photoshop.
+
+### Interface
+
+- New look in the style of an IDE: one accent colour, 1 px lines, crisp line icons that sit
+  on whole pixels at every interface size.
+- Dark and light theme. The theme follows Windows until you pick one.
+- Own title bar with the menus, the command search and the window buttons. Resizing,
+  snapping, snap layouts and the Windows 11 shadow stay as they were.
+- Panels sit in a dock with tab groups. Tabs can be dragged to another group, groups fold,
+  and the layout is kept. Ctrl+Shift+D hides the dock, Tab hides everything.
+- Workspaces: "Painting", "Editing" and your own, plus a focus mode with only the picture (F11).
+- Command palette (Ctrl+Shift+P or Ctrl+F) finds every command, tool, filter and menu entry.
+- Status bar with canvas size, colour space, memory, rotation and zoom.
+- New start screen, every dialog in one layout, tooltips that show the current shortcut.
+- Interface size from 100 to 200 %, by default the size Windows uses.
+- Keyboard: Alt or F10 opens the menus, Alt plus a letter opens one directly, F6 moves
+  between canvas, menus, tools, tool options and the dock.
+
+### Painting and editing
+
+- Adjustment layers: levels, curves, hue and saturation, brightness and contrast, invert,
+  posterize, gradient map and black and white. They change nothing for good, can be clipped
+  to the layer below and have their own mask.
+- Fill that closes gaps in line art up to 32 px.
+- Lasso fill (Shift+L): fills what you draw around.
+- Pulled string stabiliser: the brush only follows once the pen is a set distance away.
+- Reference image panel; a click on the picture picks its colour.
+- Liquify (Ctrl+Shift+X): push, twirl, pinch, bloat and reconstruct, drawn straight on the
+  canvas; the layer stays untouched until you apply.
+
+### Shortcuts
+
+- Every command (more than 130) can be bound to a key, and all of them are in the command palette.
+- Two sets in Preferences: Photoshop (default) and Krita. [docs/SHORTCUTS.md](docs/SHORTCUTS.md)
+  lists every command next to Photoshop and Krita.
+- Changed defaults to match Photoshop: Ctrl+] and Ctrl+[ move the layer up and down, the
+  view rotates with Alt+Left and Alt+Right, merge visible is Ctrl+Shift+E, export PNG is
+  Ctrl+Alt+Shift+W, F1 opens help.
+
+### Files
+
+- PSD files with ZIP compressed layers open.
+- The `.fude` format is now version 4 and keeps adjustment layers. Older files open as
+  before; files saved by 0.2 do not open in 0.1.
+
+### Fixes
+
+- Shift+[ and Shift+] changed nothing on US keyboards.
+- AltGr+8 and AltGr+9 ([ and ]) did nothing on German keyboards.
+- Menus taller than the window were cut off; they scroll now.
+- Check marks in menus showed as empty boxes.
+
+### Numbers
+
+Windows 11, RTX 4080, release build: window on screen after 30 ms, 172 MB private bytes on
+the start screen (0.1: 164 MB), 0 % CPU while idle, 0.8 ms from input to finished frame
+(median), 12 MB exe. The extra memory at start comes with the new interface and sits in the
+graphics driver, not in fude's own heap.
+
+## 0.1.0 (9 December 2026)
+
+First public version.

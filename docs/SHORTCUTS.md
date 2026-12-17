@@ -133,6 +133,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Invert | Ctrl+I | Ctrl+I | Ctrl+I | Ctrl+I |
 | Desaturate | Ctrl+Shift+U | Ctrl+Shift+U | Ctrl+Shift+U | Ctrl+Shift+U |
 | Gradient map | - | - | - | - |
+| Liquify | Ctrl+Shift+X | - (a mode of the transform tool) | Ctrl+Shift+X | Ctrl+Shift+X |
 
 ### Filter
 

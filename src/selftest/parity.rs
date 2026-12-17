@@ -14,6 +14,104 @@ impl App {
         self.shortcuts(r, check);
     }
 
+    /// Liquify pushes paint along while the window is open, changes the layer only on
+    /// Apply as one step, and frees its grid afterwards.
+    fn liquify_check(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::liquify::Mode;
+        self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.fill_rect([180.0, 0.0], [220.0, 300.0], [0.1, 0.2, 0.9]);
+        let i = self.canvas.active;
+        let before = self.canvas.read_layer(&self.gpu, i);
+        let steps0 = self.canvas.undo.len();
+        self.actions.push(Action::Liquify);
+        self.test_frame();
+        let opened = matches!(self.dialog, Dialog::Liquify);
+        let kb = self.liquify.as_ref().map_or(0, |l| l.field.bytes() / 1024);
+        if let Some(l) = self.liquify.as_mut() {
+            (l.mode, l.size, l.strength) = (Mode::Push, 120.0, 1.0);
+        }
+        let t0 = Instant::now();
+        self.pointer_down(self.pen([200.0, 150.0], 0.5));
+        for k in 1..=12 {
+            self.pointer_move(self.pen([200.0 + 5.0 * k as f32, 150.0], 0.5));
+            if k % 4 == 0 {
+                self.test_frame();
+            }
+        }
+        self.pointer_up(self.pen([260.0, 150.0], 0.5));
+        let ms = t0.elapsed().as_secs_f32() * 1000.0 / 12.0;
+        self.test_frame();
+        let (pushed, away) = (self.comp_px(240, 150), self.comp_px(240, 15));
+        let untouched = self.canvas.read_layer(&self.gpu, i) == before;
+        let _ = self.shot(&dir.join("liquify.png"));
+        self.liquify_done(true);
+        self.test_frame();
+        let label = self.canvas.undo.last().map(|e| e.label);
+        let applied = self.layer_px(240, 150);
+        let freed = self.liquify.is_none() && self.canvas.lut.is_none();
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let undone = self.canvas.read_layer(&self.gpu, i) == before;
+        check(
+            r,
+            opened && pushed[2] > 200 && pushed[0] < 60 && away[0] > 240 && untouched && applied[2] > 200 && applied[3] > 240 && label == Some("Liquify") && freed && undone,
+            &format!("liquify pushes the stripe along ({pushed:?}, above the brush {away:?}), the layer changes only on Apply, one step, undo; grid {kb} KB, freed after; {ms:.2} ms per move"),
+        );
+
+        // Twirl works while the pen rests; Restore all and Apply with nothing left adds no step.
+        self.actions.push(Action::Liquify);
+        self.test_frame();
+        if let Some(l) = self.liquify.as_mut() {
+            (l.mode, l.size, l.strength) = (Mode::TwirlRight, 200.0, 1.0);
+        }
+        self.pointer_down(self.pen([200.0, 150.0], 0.5));
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            self.test_frame();
+        }
+        self.pointer_up(self.pen([200.0, 150.0], 0.5));
+        let twisted = self.comp_px(200, 100);
+        if let Some(l) = self.liquify.as_mut() {
+            l.field.reset();
+        }
+        self.liquify_upload(None);
+        self.test_frame();
+        let restored = self.comp_px(200, 100);
+        let steps = self.canvas.undo.len();
+        self.liquify_done(true);
+        check(
+            r,
+            twisted[0] > 100 && restored[2] > 200 && restored[0] < 60 && self.canvas.undo.len() == steps && steps == steps0,
+            &format!("twirl turns the stripe while the pen rests ({twisted:?}), Restore all brings it back ({restored:?}) and adds no step"),
+        );
+
+        // Speed on a bigger picture: every move redraws the whole warped layer.
+        self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.fill_rect([1400.0, 0.0], [1600.0, 2000.0], [0.1, 0.2, 0.9]);
+        self.actions.push(Action::Liquify);
+        self.test_frame();
+        let kb = self.liquify.as_ref().map_or(0, |l| l.field.bytes() / 1024);
+        if let Some(l) = self.liquify.as_mut() {
+            (l.mode, l.size, l.strength) = (Mode::Push, 300.0, 1.0);
+        }
+        let t0 = Instant::now();
+        self.pointer_down(self.pen([1500.0, 1000.0], 0.5));
+        for k in 1..=30 {
+            self.pointer_move(self.pen([1500.0 + 10.0 * k as f32, 1000.0], 0.5));
+            self.test_frame();
+        }
+        self.pointer_up(self.pen([1800.0, 1000.0], 0.5));
+        let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let ms = t0.elapsed().as_secs_f32() * 1000.0 / 30.0;
+        let pushed = self.comp_px(1650, 1000);
+        self.liquify_done(false);
+        check(r, pushed[2] > 200 && pushed[0] < 60, &format!("liquify on 3000 x 2000: {ms:.2} ms per move with a frame, grid {kb} KB"));
+    }
+
     /// Adjustment layers change what is below without touching it, follow their mask,
     /// keep through undo and saving, merge down for good, and cost 1 KB until painted on.
     fn adjustment_layers(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
@@ -471,6 +569,7 @@ impl App {
             &format!("a clipping mask survives a PSD round trip (clip flags {clips:?}, inside {:?}, outside {:?})", shown.0, shown.1),
         );
         self.adjustment_layers(dir, r, check);
+        self.liquify_check(dir, r, check);
     }
 }
 

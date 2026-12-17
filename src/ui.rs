@@ -978,6 +978,7 @@ impl App {
             self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
             self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
             self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+            self.item(ui, "Liquify...", "Ctrl+Shift+X", Action::Liquify);
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
             self.item(ui, "Flip layer vertically", "", Action::FlipLayerV);
@@ -991,7 +992,7 @@ impl App {
                 }
             });
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
-                self.item(ui, "Adjustment settings…", "", Action::EditAdjust);
+                self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
@@ -2795,9 +2796,10 @@ ui.add_space(4.0);
 
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
-        if over_canvas && matches!(self.tool, Tool::Brush | Tool::Eraser) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
-            if let Some(c) = self.cursor_px() {
-                let r = self.current_brush().size * 0.5 * self.view.zoom / ppp;
+        let liquify = self.liquify.as_ref().map(|l| l.size);
+        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
+            if let Some(c) = self.cursor_px().or(self.hover) {
+                let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
                 if r > 3.0 {
                     painter.circle_stroke(c, r, Stroke::new(2.5, Color32::from_black_alpha(110)));
@@ -3245,6 +3247,42 @@ ui.add_space(4.0);
         let max = self.gpu.max_tex.min(16384);
         match &mut d {
             Dialog::None => {}
+            Dialog::Liquify => {
+                let (closed, b) = tool_dialog(ctx, "liquify", "Liquify", 300.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| {
+                    if let Some(l) = self.liquify.as_mut() {
+                        ui.horizontal_wrapped(|ui| {
+                            for m in crate::liquify::Mode::ALL {
+                                if ui.selectable_label(l.mode == m, m.name()).tip(m.tip()).clicked() {
+                                    l.mode = m;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.spacing_mut().slider_width = 170.0;
+                        ui.add(egui::Slider::new(&mut l.size, 4.0..=1500.0).logarithmic(true).text("Size px").max_decimals(0)).tip("[ and ] change it too");
+                        ui.add(egui::Slider::new(&mut l.strength, 0.05..=1.0).text("Strength").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    }
+                    theme::hint(ui, "Drag on the picture. Apply keeps the result as one step");
+                    theme::footer(ui, "Apply", Some("Cancel"), &["Restore all"])
+                });
+                match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
+                    Btn::Primary => {
+                        self.liquify_done(true);
+                        keep = false;
+                    }
+                    Btn::Cancel => {
+                        self.liquify_done(false);
+                        keep = false;
+                    }
+                    Btn::Extra(0) => {
+                        if let Some(l) = self.liquify.as_mut() {
+                            l.field.reset();
+                        }
+                        self.liquify_upload(None);
+                    }
+                    _ => {}
+                }
+            }
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));
