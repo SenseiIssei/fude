@@ -342,6 +342,17 @@ mod imp {
         }
     }
 
+    /// Self test: client size of the real window and whether it is shown.
+    pub fn test_client() -> Option<(u32, u32, bool)> {
+        let h = hwnd();
+        if h.is_null() {
+            return None;
+        }
+        let mut cr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(h, &mut cr) };
+        Some((cr.right as u32, cr.bottom as u32, unsafe { IsWindowVisible(h) } != 0))
+    }
+
     /// Self test: what Windows hears from WM_NCHITTEST at a client point.
     pub fn test_hit(x: i32, y: i32) -> u32 {
         let h = hwnd();

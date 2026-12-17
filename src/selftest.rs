@@ -1383,7 +1383,13 @@ impl App {
         #[cfg(windows)]
         {
             use crate::frame::*;
-            self.test_frame();
+            // Windows tests the points against the real window, so the frame the bar comes
+            // from has to be as big as that window's client area (without --size it is
+            // smaller than the usual offscreen frame).
+            let (cw, ch, shown) = test_client().unwrap_or((W, H, false));
+            check(r, !shown, "the self test window stays hidden, on every screen");
+            set_frame_size(cw, ch);
+            settle(self);
             let c = caption();
             let y = c.bar.center().y;
             let free = (0..160).map(|i| c.bar.min.x + 10.0 * i as f32).find(|&x| {
@@ -1407,6 +1413,8 @@ impl App {
                 normal.is_some_and(|(w, c)| c[1] == w[1] && c[0] > w[0] && c[2] < w[2] && c[3] < w[3]),
                 &format!("no Windows caption, resize edges stay with the system frame ({normal:?})"),
             );
+            set_frame_size(W, H);
+            settle(self);
             let maxed = test_maximized_client();
             check(r, maxed.is_some_and(|(got, want)| got == want), &format!("maximized fills exactly the work area, nothing over the edge, taskbar free ({maxed:?})"));
             // Hover look of the buttons, dark and light.
