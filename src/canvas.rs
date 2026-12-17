@@ -201,6 +201,8 @@ pub(crate) struct Smudge {
     paint: [f32; 4],
     /// How far the stroke has gone, for the paint running out.
     travel: f32,
+    /// Clone stamp or healing brush: copy from `orig` at this offset instead of smudging.
+    clone: Option<crate::clone::Source>,
 }
 
 /// A gradient being dragged out on the active layer.
@@ -1258,7 +1260,7 @@ impl Canvas {
     }
 
     pub fn undo(&mut self, gpu: &Gpu) -> Option<&'static str> {
-        self.cancel_stroke();
+        self.cancel_stroke_gpu(gpu);
         let e = self.undo.pop()?;
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
@@ -1274,7 +1276,7 @@ impl Canvas {
     }
 
     pub fn redo(&mut self, gpu: &Gpu) -> Option<&'static str> {
-        self.cancel_stroke();
+        self.cancel_stroke_gpu(gpu);
         let e = self.redo.pop()?;
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
@@ -1921,7 +1923,8 @@ impl Canvas {
 
     /// Starts a smudge stroke on the active layer. `strength` is the brush opacity, `paint`
     /// the brush colour and how much of it each dab mixes in (wet mixing, 0 only smears).
-    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32, paint: [f32; 4]) -> bool {
+    /// With `clone` it is a clone stamp or healing brush stroke instead.
+    pub fn begin_smudge(&mut self, gpu: &Gpu, strength: f32, paint: [f32; 4], clone: Option<crate::clone::Source>) -> bool {
         self.ensure_active_full(gpu);
         let Some(i) = self.paint_index().filter(|_| !self.qm_on) else { return false };
         let layer = &self.layers[i];
@@ -1937,13 +1940,22 @@ impl Canvas {
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
-        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0 };
+        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None });
         true
     }
 
     pub fn smudging(&self) -> bool {
         self.stroke.as_ref().is_some_and(|s| s.smudge.is_some())
+    }
+
+    /// The history name of the dab by dab stroke in progress.
+    pub fn smudge_label(&self) -> &'static str {
+        match self.stroke.as_ref().and_then(|s| s.smudge.as_ref()).and_then(|s| s.clone) {
+            Some(c) if c.heal => "Healing brush",
+            Some(_) => "Clone stamp",
+            None => "Smudge",
+        }
     }
 
     pub fn add_stamps(&mut self, gpu: &mut Gpu, stamps: &[StampInstance]) {
@@ -1976,8 +1988,13 @@ impl Canvas {
         for chunk in stamps.chunks(200) {
             let mut enc = gpu.encoder("smudge");
             for s in chunk {
-                let Some(last) = sm.last.replace(s.pos) else { continue };
-                let delta = [s.pos[0] - last[0], s.pos[1] - last[1]];
+                let delta = match sm.clone {
+                    Some(c) => c.offset,
+                    None => {
+                        let Some(last) = sm.last.replace(s.pos) else { continue };
+                        [s.pos[0] - last[0], s.pos[1] - last[1]]
+                    }
+                };
                 let mut dab = IRect::EMPTY;
                 dab.add_circle(s.pos[0], s.pos[1], s.radius);
                 let mut dab = dab.intersect(&full);
@@ -1987,8 +2004,8 @@ impl Canvas {
                 if dab.is_empty() || s.flow <= 0.0 {
                     continue;
                 }
-                // Room around the dab for the pixels it pulls in.
-                let reach = delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2;
+                // Room around the dab for the pixels it pulls in (a clone reads orig instead).
+                let reach = if sm.clone.is_some() { 2 } else { delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2 };
                 let src = IRect::new(dab.x0 - reach, dab.y0 - reach, dab.x1 + reach, dab.y1 + reach).intersect(&full);
                 let need = src.w().max(src.h());
                 if need > sm.tmp_size {
@@ -2006,12 +2023,18 @@ impl Canvas {
                     angle: s.angle,
                     hardness: s.hardness,
                     strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
-                    flags: (has_sel as u32) | ((lock as u32) << 1),
+                    flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 },
                     origin: [src.x0, src.y0],
                     paint: crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius),
                     size: [cw as i32, ch as i32],
                     pad: [0; 2],
                 };
+                if sm.clone.is_some() {
+                    let sel = self.sel.as_ref().map(|s| &s.tex.view);
+                    crate::clone::dab(gpu, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                    dirty = dirty.union(&dab);
+                    continue;
+                }
                 let off = gpu.arena.push(&u);
                 let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
                 let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
@@ -2032,7 +2055,7 @@ impl Canvas {
     }
 
     /// Ends a smudge stroke: the undo step keeps only what the stroke touched.
-    fn end_smudge(&mut self, gpu: &mut Gpu, st: ActiveStroke) {
+    fn end_smudge(&mut self, gpu: &mut Gpu, st: ActiveStroke, label: &'static str) {
         let Some(sm) = st.smudge else { return };
         let r = st.bounds.intersect(&self.full());
         let Some(i) = self.index_of(st.layer) else { return };
@@ -2045,7 +2068,7 @@ impl Canvas {
         gpu.submit(enc);
         self.layers[i].rev += 1;
         self.mark_dirty(r);
-        self.push_history("Smudge", vec![Op::Pixels { layer: st.layer, x: r.x0 as u32, y: r.y0 as u32, tex, mask: false }]);
+        self.push_history(label, vec![Op::Pixels { layer: st.layer, x: r.x0 as u32, y: r.y0 as u32, tex, mask: false }]);
     }
 
     fn flush_stamps(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder) {
@@ -2074,11 +2097,28 @@ impl Canvas {
         self.mark_dirty(r);
     }
 
+    /// Drops the stroke in progress. A smudge or clone stroke has already changed the
+    /// layer; it is put back from the copy taken at the start.
     pub fn cancel_stroke(&mut self) {
         if let Some(st) = self.stroke.take() {
             self.pending.clear();
             self.mark_dirty(st.bounds);
         }
+    }
+
+    /// `cancel_stroke` that also restores what a smudge or clone stroke changed.
+    pub fn cancel_stroke_gpu(&mut self, gpu: &Gpu) {
+        let r = self.stroke.as_ref().map(|s| s.bounds.intersect(&self.full())).unwrap_or(IRect::EMPTY);
+        let layer = self.stroke.as_ref().and_then(|s| self.index_of(s.layer));
+        if let (Some(sm), Some(i)) = (self.stroke.as_ref().and_then(|s| s.smudge.as_ref()), layer) {
+            if !r.is_empty() {
+                let mut enc = gpu.encoder("cancel smudge");
+                gpu::copy_region(&mut enc, &sm.orig.texture, (r.x0 as u32, r.y0 as u32), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
+                gpu.queue.submit(std::iter::once(enc.finish()));
+                self.layers[i].rev += 1;
+            }
+        }
+        self.cancel_stroke();
     }
 
     fn sel_clip(&self, r: IRect) -> IRect {
@@ -2098,7 +2138,7 @@ impl Canvas {
         };
         if st.smudge.is_some() {
             gpu.submit(enc);
-            self.end_smudge(gpu, st);
+            self.end_smudge(gpu, st, label);
             return;
         }
         if st.layer == crate::quickmask::QM_LAYER {

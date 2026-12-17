@@ -395,6 +395,19 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
                 .collect();
             p.extend(Shape::dashed_line(&pts, s, 3.0, 2.5));
         }
+        Tool::Clone => {
+            // A rubber stamp: knob, neck, block, and the print below.
+            p.circle_stroke(at(0.5, 0.16), r.width() * 0.12, s);
+            p.add(Shape::line(vec![at(0.42, 0.27), at(0.42, 0.48), at(0.14, 0.52), at(0.14, 0.7), at(0.86, 0.7), at(0.86, 0.52), at(0.58, 0.48), at(0.58, 0.27)], s));
+            p.line_segment([at(0.14, 0.9), at(0.86, 0.9)], s);
+        }
+        Tool::Heal => {
+            // A plaster: a slanted band with a pad and a cross on it.
+            let band = vec![at(0.06, 0.66), at(0.66, 0.06), at(0.94, 0.34), at(0.34, 0.94)];
+            p.add(Shape::closed_line(band, s));
+            p.add(Shape::closed_line(vec![at(0.36, 0.36), at(0.5, 0.22), at(0.78, 0.5), at(0.64, 0.64)], s));
+            p.line_segment([at(0.5, 0.36), at(0.64, 0.5)], s);
+        }
         Tool::LassoFill => {
             // A lasso loop, filled.
             let pts: Vec<Pos2> = (0..28)

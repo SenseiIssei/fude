@@ -1282,6 +1282,21 @@ impl App {
             Tool::LassoFill => {
                 ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
             }
+            Tool::Clone | Tool::Heal => {
+                let b = &mut self.brush;
+                ui.label("Size");
+                ui.add(egui::Slider::new(&mut b.size, 1.0..=1000.0).logarithmic(true).max_decimals(0).suffix(" px"));
+                ui.label("Opacity");
+                pct_slider(ui, &mut b.opacity, "");
+                ui.label("Hardness");
+                pct_slider(ui, &mut b.hardness, "");
+                let hint = match (self.clone_src, self.tool) {
+                    (None, _) => "Alt+click where to copy from",
+                    (Some(_), Tool::Heal) => "Paint over the spot; the copy takes on its colour and light. Alt+click for a new source",
+                    _ => "Paint to copy from the source. Alt+click for a new source",
+                };
+                ui.label(egui::RichText::new(hint).color(th().text_dim));
+            }
             Tool::Fill => {
                 let mut t = self.fill_tolerance as f32;
                 ui.label("Tolerance");
@@ -2835,10 +2850,32 @@ ui.add_space(4.0);
             }
         }
 
+        // Clone source: a cross where the copy comes from.
+        if matches!(self.tool, Tool::Clone | Tool::Heal) && !self.home {
+            let doc = self.doc_size();
+            let at = match (self.clone_src, self.clone_off, self.cursor_px().or(self.hover)) {
+                (Some(_), Some(o), Some(c)) => {
+                    let d = self.view.screen_to_doc(c, doc);
+                    Some([d[0] - o[0], d[1] - o[1]])
+                }
+                (Some(s), _, _) => Some(s),
+                _ => None,
+            };
+            if let Some(s) = at {
+                let c = self.view.doc_to_screen(s, doc);
+                let c = pos2(c[0] / ppp, c[1] / ppp);
+                for (w, col) in [(3.0, Color32::from_black_alpha(110)), (1.0, Color32::from_white_alpha(230))] {
+                    let st = Stroke::new(w, col);
+                    painter.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], st);
+                    painter.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], st);
+                }
+            }
+        }
+
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
         let liquify = self.liquify.as_ref().map(|l| l.size);
-        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
+        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px().or(self.hover) {
                 let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
                 let c = pos2(c[0] / ppp, c[1] / ppp);

@@ -22,12 +22,17 @@
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and
   strokes painted in quick mask, also after leaving it.
+- Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
+  keep the same offset. The healing brush lets the copy take on the colour and light of the
+  spot it covers, so a blemish disappears without a patch.
 
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
+- The smudge brush on the quick mask said the layer was hidden; it now says which tools
+  paint a mask.
 
 ## 0.2.0 (17 December 2026)
 
