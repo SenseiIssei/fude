@@ -53,7 +53,7 @@ What the self test cannot do, because it needs the real window in front, a mouse
 - [ ] Freehand lasso: hold Alt while drawing and let go of the button, click corners, let go of Alt to close.
 - [ ] Q: the parts outside the selection turn red; black paints red on, white or the eraser takes it off.
 - [ ] Q again: marching ants around what was left clear; Ctrl+Z inside quick mask takes strokes back.
-- [ ] In quick mask, fill, gradient, shapes and move say why they do not work.
+- [ ] In quick mask, fill, gradient, shapes, move, filters and liquify say why they do not work.
 - [ ] Radial in the brush options: 2 to 16 axes, dashed lines from the centre, every dab turned around it.
 - [ ] Centre, then a click on the canvas moves the centre for radial and mirror X/Y; Reset brings it back.
 - [ ] Ctrl+Z after a new selection, Deselect or Invert brings the earlier selection back; Ctrl+Shift+Z again.

@@ -2702,6 +2702,12 @@ impl App {
             self.filter_done(Some("Adjustment settings"));
             self.dialog = Dialog::None;
         }
+        // Quick mask: the film is the only thing being edited; filters would change the
+        // layer behind it, limited by a selection that is half visible.
+        if self.canvas.qm_on && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate) {
+            self.say("Filters and liquify do not work in quick mask. Q goes back");
+            return;
+        }
         // A group has no pixels of its own to change.
         if self.canvas.active_is_group()
             && matches!(
