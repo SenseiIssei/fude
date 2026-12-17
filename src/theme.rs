@@ -187,10 +187,30 @@ pub enum Icon {
 
 pub const STROKE: f32 = 1.5;
 
+/// Icon line width on whole pixels: 1 px at 100 %, 2 px at 125 and 150 %, 3 px at 200 %.
+/// A line between pixels gets smeared over two of them and looks blurred.
+pub fn crisp_width(ppp: f32) -> f32 {
+    (STROKE * ppp - 0.25).round().max(1.0) / ppp
+}
+
+/// Moves `c` so that a line of `width` points through it covers whole pixels:
+/// odd pixel widths sit on a pixel centre, even ones on a pixel edge.
+pub fn crisp_pos(ppp: f32, c: Pos2, width: f32) -> Pos2 {
+    let odd = ((width * ppp).round() as i32) % 2 == 1;
+    let f = |v: f32| {
+        let px = v * ppp;
+        (if odd { px.floor() + 0.5 } else { px.round() }) / ppp
+    };
+    pos2(f(c.x), f(c.y))
+}
+
 /// Draws `icon` into `r` (any square size; designed on 16 px).
 pub fn icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
-    let s = Stroke::new(STROKE, col);
-    let c = r.center();
+    let ppp = p.ctx().pixels_per_point();
+    let w = crisp_width(ppp);
+    let s = Stroke::new(w, col);
+    let c = crisp_pos(ppp, r.center(), w);
+    let r = Rect::from_center_size(c, r.size());
     let u = r.width() / 16.0;
     let o = |x: f32, y: f32| c + vec2(x * u, y * u);
     match icon {
@@ -242,10 +262,15 @@ pub fn icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([o(2.5, -6.0), o(2.5, 6.0)], s);
         }
         Icon::Sun => {
-            p.circle_stroke(c, 3.0 * u, s);
+            // Rays on whole pixels: the straight ones end on the grid, the slanted ones
+            // are a bit shorter so they do not run into the circle.
+            let px = |v: f32| (v * u * ppp).round() / ppp;
+            p.circle_stroke(c, px(3.0), s);
             for k in 0..8 {
                 let (sn, cs) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                p.line_segment([c + vec2(cs, sn) * 5.2 * u, c + vec2(cs, sn) * 7.0 * u], s);
+                let (a, b) = if k % 2 == 0 { (px(5.5), px(7.5)) } else { (px(5.0), px(6.5)) };
+                let d = vec2(cs, sn);
+                p.line_segment([c + d * a, c + d * b], s);
             }
         }
         Icon::Moon => {
@@ -281,7 +306,7 @@ pub fn folder(p: &egui::Painter, c: Pos2, w: f32, st: Stroke) {
 
 /// Tool icons: outlines only, same weight as the rest.
 fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
-    let s = Stroke::new(STROKE, col);
+    let s = Stroke::new(crisp_width(p.ctx().pixels_per_point()), col);
     let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
     match tool {
         Tool::Brush => {
@@ -322,7 +347,7 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.rect_stroke(b, CornerRadius::same(1), s, StrokeKind::Middle);
             for (i, x) in [0.3f32, 0.48, 0.62, 0.74].iter().enumerate() {
                 let x = b.min.x + x * b.width();
-                p.vline(x, b.y_range().shrink(r.height() * 0.08), Stroke::new(STROKE, col.gamma_multiply(1.0 - i as f32 * 0.22)));
+                p.vline(x, b.y_range().shrink(r.height() * 0.08), Stroke::new(s.width, col.gamma_multiply(1.0 - i as f32 * 0.22)));
             }
         }
         Tool::Text => {
@@ -417,7 +442,8 @@ pub fn icon_button(ui: &mut Ui, ic: Icon, size: f32, on: bool, tip: &str) -> Res
     p.rect_filled(r, CornerRadius::same(RADIUS), bg);
     let col = if on || resp.hovered() { t.text } else { t.text_dim };
     focus_ring(ui, &resp);
-    let k = (size * 0.5).clamp(12.0, 18.0);
+    // Sun and moon carry fine detail: drawn at 16 instead of 12 they stay readable.
+    let k = if matches!(ic, Icon::Sun | Icon::Moon) { (size * 0.67).round() } else { (size * 0.5).clamp(12.0, 18.0) };
     icon(p, Rect::from_center_size(r.center(), vec2(k, k)), ic, col);
     resp.tip(tip)
 }
@@ -547,7 +573,9 @@ pub enum Btn {
 pub fn footer(ui: &mut Ui, primary: &str, cancel: Option<&str>, extras: &[&str]) -> Btn {
     ui.add_space(12.0);
     let mut out = Btn::None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // One row of buttons: right to left with centred items would take all the height left.
+    let row = vec2(ui.available_width(), ui.spacing().interact_size.y.max(28.0));
+    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = PAD;
         if let Some(c) = cancel {
             if button(ui, c).clicked() {

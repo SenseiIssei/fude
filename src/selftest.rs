@@ -28,6 +28,10 @@ fn set_frame_size(w: u32, h: u32) {
     FRAME.store(((w as u64) << 32) | h as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
+thread_local! {
+    static TEST_TIME: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
 impl App {
     /// One full UI + canvas frame, rendered offscreen.
     fn test_frame(&mut self) -> Tex {
@@ -37,8 +41,16 @@ impl App {
         // Same as egui-winit: the screen in points shrinks with the interface size.
         let z = self.ctx.zoom_factor();
         let (fw, fh) = frame_size();
+        // A clock at 60 frames a second, so fades and animations end as on a real screen.
+        let t = TEST_TIME.with(|t| {
+            let v = t.get() + 1.0 / 60.0;
+            t.set(v);
+            v
+        });
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(fw as f32 / z, fh as f32 / z))),
+            time: Some(t),
+            predicted_dt: 1.0 / 60.0,
             events,
             ..Default::default()
         };
@@ -1403,6 +1415,100 @@ impl App {
         self.tool = tool_before;
         self.ui_scale = old;
         settle(self);
+
+        // ---- Sweep: every dialog, menu and dock tab, dark and light, 100 and 150 %.
+        // Each one gets a picture and must go quiet: no repaint without input.
+        {
+            use crate::app::{Action as A, Dialog, FilterKind};
+            let sweep = dir.join("sweep");
+            let _ = std::fs::create_dir_all(&sweep);
+            set_frame_size(1600, 1000);
+            let mut busy: Vec<String> = Vec::new();
+            let mut n = 0;
+            // Lets the state settle, then a quiet frame must not ask for another.
+            let idle = |app: &mut App, name: &str, busy: &mut Vec<String>| {
+                // Half a second: every fade (0.2 s) and scroll bar highlight is over by then.
+                for _ in 0..30 {
+                    app.test_frame();
+                }
+                let _ = app.shot(&sweep.join(format!("{name}.png")));
+                app.test_frame();
+                // A blinking text cursor wakes every half second while a field has focus;
+                // anything else must stay quiet.
+                let why: Vec<String> = app.ctx.repaint_causes().iter().map(|c| c.to_string()).filter(|c| !c.contains("text_selection")).collect();
+                if app.ctx.has_requested_repaint() && !why.is_empty() {
+                    busy.push(format!("{name} {why:?}"));
+                }
+            };
+            let dialogs: Vec<(&str, Option<A>)> = vec![
+                ("new", Some(A::NewConfirmed)),
+                ("image-size", Some(A::ImageSizeDialog)),
+                ("canvas-size", Some(A::CanvasSizeDialog)),
+                ("feather", Some(A::SelModifyDialog(2))),
+                ("levels", Some(A::LevelsDialog)),
+                ("curves", Some(A::CurvesDialog)),
+                ("hue-sat", Some(A::Filter(FilterKind::HueSat))),
+                ("blur", Some(A::Filter(FilterKind::Blur))),
+                ("shortcuts", Some(A::Shortcuts)),
+                ("about", Some(A::About)),
+                ("save-workspace", Some(A::SaveWorkspaceDialog)),
+                ("prefs-0", None),
+                ("prefs-1", None),
+                ("prefs-2", None),
+                ("prefs-3", None),
+            ];
+            let old = self.ui_scale;
+            for light in [false, true] {
+                crate::theme::set_light(&self.ctx, light);
+                for k in [1.0f32, 1.5] {
+                    self.ui_scale = k;
+                    let tag = format!("{}-{}", if light { "light" } else { "dark" }, (k * 100.0) as u32);
+                    idle(self, &format!("{tag}-main"), &mut busy);
+                    for (name, act) in &dialogs {
+                        match act {
+                            Some(a) => {
+                                self.actions.push(a.clone());
+                                self.run_actions();
+                            }
+                            None => self.dialog = Dialog::Preferences { tab: name[6..].parse().unwrap_or(0) },
+                        }
+                        idle(self, &format!("{tag}-{name}"), &mut busy);
+                        self.canvas.cancel_preview();
+                        self.dialog = Dialog::None;
+                        self.test_frame();
+                        n += 1;
+                    }
+                    for (i, c) in ['f', 'e', 'i', 'l', 's', 'v', 'h'].iter().enumerate() {
+                        self.keyboard_menu(Some(*c));
+                        idle(self, &format!("{tag}-menu-{i}"), &mut busy);
+                        self.test_events.push(crate::ui::key_event(egui::Key::Escape));
+                        self.test_frame();
+                        self.test_events.push(crate::ui::key_event(egui::Key::Escape));
+                        self.test_frame();
+                        self.test_frame();
+                        n += 1;
+                    }
+                    let dock = self.ui.dock.encode();
+                    for g in 0..3 {
+                        for t in 0..self.ui.dock.groups[g].len() {
+                            self.ui.dock.open[g] = t;
+                            self.ui.dock.folded[g] = false;
+                            let name = self.ui.dock.groups[g][t].name().to_lowercase();
+                            idle(self, &format!("{tag}-pane-{name}"), &mut busy);
+                            n += 1;
+                        }
+                    }
+                    if let Some(d) = crate::ui::Dock::decode(&dock) {
+                        self.ui.dock = d;
+                    }
+                }
+            }
+            crate::theme::set_light(&self.ctx, false);
+            self.ui_scale = old;
+            set_frame_size(W, H);
+            settle(self);
+            check(r, busy.is_empty(), &format!("{n} dialogs, menus and dock tabs in dark and light at 100 and 150 % go quiet (still repainting: {busy:?})"));
+        }
 
         // ---- Own title bar: Windows asks fude which part of the bar is what.
         #[cfg(windows)]
