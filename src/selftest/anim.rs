@@ -688,7 +688,9 @@ impl App {
         let rev = self.canvas.revision;
         self.time(Act::First);
         self.cmd(Cmd::Fps(24));
+        let said = self.status_text().starts_with("Frame ");
         self.time(Act::Play);
+        let quiet = self.status_text().is_empty();
         let (t0, mut seen, mut most, mut wrong, mut due) = (Instant::now(), Vec::new(), 0, 0, 0);
         let mut slow = std::time::Duration::ZERO;
         let (mut rounds, mut idle, cpu) = (0, 0.0, thread_ms());
@@ -741,6 +743,8 @@ impl App {
         }
         let at = self.canvas.anim.as_ref().map(|a| a.frame);
         let same = self.look().3 == reference;
+        let end_said = self.status_text() == format!("Frame {N} of {N}");
+        check(r, said && quiet && end_said, &format!("animation: the status bar drops the last frame message while playing and names the frame it ends on ({:?})", self.status_text()));
         check(r, stopped && !self.playing() && at == Some(N - 1) && same, &format!("animation: a pen press stops playback; without loop it plays once and ends on the last frame ({at:?}), drawings unchanged ({same})"));
         self.time(Act::Loop);
     }

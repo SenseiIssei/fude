@@ -157,6 +157,8 @@ impl App {
         self.recent_files.clear();
         // The README picture is the dark theme, whatever Windows uses.
         crate::theme::set_light(&self.ctx, false);
+        // At 100 %, whatever the monitor it runs on is set to.
+        self.ui_scale = 1.0;
         self.brushes = crate::brush::presets();
         self.keymap = crate::keys::Keymap::new(&crate::settings::Settings::default());
         self.test_frame();
@@ -267,10 +269,68 @@ impl App {
         let shot = self.shot(&dir.join("screenshot.png"));
         let px = self.canvas.read_composite(&mut self.gpu);
         let painting = image::save_buffer(dir.join("painting.png"), &px, self.canvas.w, self.canvas.h, image::ExtendedColorType::Rgba8);
+        let news = self.demo_news(dir);
         format!(
-            "stroke.gif: {frames} frames\nscreenshot.png: {}\npainting.png: {}",
+            "stroke.gif: {frames} frames\nscreenshot.png: {}\npainting.png: {}\nscreenshot-news.png: {news}",
             shot.err().unwrap_or_else(|| "ok".into()),
             painting.err().map(|e| e.to_string()).unwrap_or_else(|| "ok".into())
         )
+    }
+
+    /// The same picture with what came after: a glow on the sun as a layer style, a boat that
+    /// sails over three frames with its onion skin, the timeline and the style window open.
+    fn demo_news(&mut self, dir: &Path) -> String {
+        let find = |app: &App, name: &str| app.canvas.layers.iter().position(|l| l.name == name);
+        // The boat goes on top of the waves.
+        if let Some(i) = find(self, "Waves") {
+            self.canvas.active = i;
+        }
+        self.demo_layer("Boat");
+        let boat = |x: f32| {
+            let hull = vec![[x - 70.0, 945.0], [x + 70.0, 945.0], [x + 48.0, 975.0], [x - 50.0, 975.0]];
+            let sail = vec![[x - 4.0, 860.0], [x - 4.0, 938.0], [x - 58.0, 938.0]];
+            let jib = vec![[x + 4.0, 875.0], [x + 4.0, 938.0], [x + 44.0, 938.0]];
+            (hull, sail, jib)
+        };
+        let draw = |app: &mut App, x: f32| {
+            let (hull, sail, jib) = boat(x);
+            app.demo_fill(hull, DARK_RED);
+            app.demo_fill(sail, PAPER);
+            app.demo_fill(jib, PAPER);
+        };
+        draw(self, 1260.0);
+        self.time(crate::timeline::Act::Cmd(crate::anim::Cmd::Animate));
+        for x in [1330.0, 1400.0] {
+            self.time(crate::timeline::Act::Cmd(crate::anim::Cmd::New));
+            draw(self, x);
+        }
+        self.time(crate::timeline::Act::Onion);
+        if !self.timeline.open {
+            self.time(crate::timeline::Act::Show);
+        }
+        self.test_frame();
+        // A warm glow round the sun, and its style window open.
+        if let Some(i) = find(self, "Sun") {
+            self.canvas.active = i;
+        }
+        let mut set = crate::style::Style::default();
+        let g = &mut set.fx[crate::style::GLOW];
+        (g.on, g.color, g.opacity, g.size, g.spread) = (true, [1.0, 0.80, 0.48], 0.9, 120.0, 0.15);
+        self.canvas.apply_style(Some(set), "Layer style");
+        self.fit_view();
+        self.run_view_anim();
+        // Windows fade in: let the clock run before each picture.
+        let settle = |app: &mut App| {
+            for _ in 0..25 {
+                app.test_frame();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            app.status.clear();
+            app.test_frame();
+        };
+        self.actions.push(Action::StyleDialog);
+        settle(self);
+        let shot = self.shot(&dir.join("screenshot-news.png"));
+        shot.err().unwrap_or_else(|| "ok".into())
     }
 }

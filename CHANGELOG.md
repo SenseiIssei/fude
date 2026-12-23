@@ -172,6 +172,11 @@
 - A long message in the status bar is cut to the room it has instead of running under the
   zoom and the picture size. The timeline's hint and frame label do the same, and the
   layer style dialog keeps its settings in a column of their own.
+- In a narrow window the timeline puts hold, range and speed on a second row instead of
+  cutting them off. The onion skin settings show their number fields with frames, in one
+  column.
+- While an animation plays, the status bar no longer keeps saying the frame of the last
+  command; when it stops it names the frame it stopped on.
 
 ## 0.2.0 (17 December 2026)
 
