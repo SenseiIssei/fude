@@ -301,6 +301,9 @@ pub struct UiState {
     /// Interface size while its slider is being dragged (applied when let go).
     pub scale_edit: Option<f32>,
     pub opts: OptionsFit,
+    /// Columns of the tool bar: more than one when a short window has no room for all
+    /// tools in one (0 is one).
+    pub tool_cols: usize,
     /// Keyboard: focus (and maybe open) a menu of the title bar, by index.
     pub menu_req: Option<(usize, bool)>,
     /// Keyboard: F6 moves the focus into this area (see `AREA_*`).
@@ -367,6 +370,9 @@ const TICK: &str = "\u{1}";
 pub fn key_event(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
 }
+
+/// Width of a tool bar button.
+const TOOL_W: f32 = 34.0;
 
 /// Height of the title bar, as in Visual Studio.
 pub const TITLE_H: f32 = 32.0;
@@ -544,7 +550,9 @@ impl App {
             let r = egui::Panel::top("options").frame(bar(t.chrome, 8, 4)).show(ui, |ui| self.options_bar(ui)).response.rect;
             self.ui.area_rects.push((AREA_OPTIONS, r));
             egui::Panel::bottom("status").frame(bar(t.chrome, 8, 1)).show(ui, |ui| self.status_bar(ui));
-            let r = egui::Panel::left("tools").resizable(false).exact_size(44.0).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui)).response.rect;
+            let cols = self.ui.tool_cols.max(1) as f32;
+            let w = 10.0 + cols * TOOL_W + (cols - 1.0) * 2.0;
+            let r = egui::Panel::left("tools").resizable(false).exact_size(w).frame(bar(t.chrome, 4, 6)).show(ui, |ui| self.toolbar(ui)).response.rect;
             self.ui.area_rects.push((AREA_TOOLS, r));
             if !self.ui.dock.hidden {
                 let w = egui::Panel::right("dock")
@@ -1450,17 +1458,55 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         let t = th();
+        // Tools in groups, a line between them; the first tool of a group is one of these.
+        let starts = |tool: &Tool| matches!(tool, Tool::Fill | Tool::Picker | Tool::RectSel | Tool::Text);
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (i, (tool, ..)) in TOOLS.iter().enumerate() {
+            if i == 0 || starts(tool) {
+                groups.push(Vec::new());
+            }
+            if let Some(g) = groups.last_mut() {
+                g.push(i);
+            }
+        }
+        // As many columns as a short window needs, at most three; past that it scrolls.
+        let row = |cols: usize| if cols > 1 { 30.0 } else { 32.0 } + 2.0;
+        let need = |cols: usize| groups.iter().map(|g| g.len().div_ceil(cols) as f32 * row(cols)).sum::<f32>() + (groups.len() - 1) as f32 * 7.0 + 44.0;
+        let avail = ui.available_height();
+        let cols = (1..=3).find(|&c| need(c) <= avail).unwrap_or(3);
+        if cols != self.ui.tool_cols.max(1) {
+            self.ui.tool_cols = cols;
+            ui.ctx().request_repaint();
+        }
         let left = ui.max_rect().min.x - 4.0;
-        ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if matches!(tool, Tool::Fill | Tool::Picker | Tool::RectSel | Tool::Text) {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            for (k, g) in groups.iter().enumerate() {
+                if k > 0 {
                     ui.add_space(3.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top() + 0.5, Stroke::new(1.0, t.line));
                     ui.add_space(4.0);
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 32.0), Sense::click());
+                for chunk in g.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for &i in chunk {
+                            self.tool_button(ui, i, cols, left, row(cols) - 2.0);
+                        }
+                    });
+                }
+            }
+            self.color_swatches(ui);
+        }));
+    }
+
+    /// One button of the tool bar.
+    fn tool_button(&mut self, ui: &mut Ui, i: usize, cols: usize, left: f32, h: f32) {
+        let t = th();
+        let (tool, name, keys) = &TOOLS[i];
+        {
+            {
+                let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_W, h), Sense::click());
                 let selected = self.tool == *tool;
                 let p = ui.painter();
                 let bg = if selected {
@@ -1474,7 +1520,9 @@ impl App {
                 };
                 p.rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
                 if selected {
-                    p.rect_filled(Rect::from_min_size(pos2(left, rect.min.y + 7.0), vec2(2.0, rect.height() - 14.0)), CornerRadius::same(1), t.accent);
+                    // At the panel's edge, or beside the button in a column further in.
+                    let x = if cols > 1 { rect.min.x - 2.0 } else { left };
+                    p.rect_filled(Rect::from_min_size(pos2(x, rect.min.y + 7.0), vec2(2.0, rect.height() - 14.0)), CornerRadius::same(1), t.accent);
                 }
                 let fg = if selected || resp.hovered() { t.text } else { t.text_dim };
                 theme::icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), Icon::Tool(*tool), fg);
@@ -1488,6 +1536,13 @@ impl App {
                 }
                 resp.tip(self.kt(name, crate::keys::Target::Tool(*tool), keys));
             }
+        }
+    }
+
+    /// Foreground and background colours under the tools.
+    fn color_swatches(&mut self, ui: &mut Ui) {
+        let t = th();
+        {
             ui.add_space(10.0);
             // Foreground / background colours.
             let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
@@ -1507,7 +1562,7 @@ impl App {
             }
             let tip = format!("{}\n{}", self.kt("Swap colours", crate::keys::Target::SwapColors, ""), self.kt("Black and white", crate::keys::Target::ResetColors, ""));
             resp.tip(tip);
-        });
+        }
     }
 
     /// The dock: up to three stacked tab groups. The last open group that holds a list

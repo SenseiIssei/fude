@@ -177,6 +177,11 @@
   column.
 - While an animation plays, the status bar no longer keeps saying the frame of the last
   command; when it stops it names the frame it stopped on.
+- The tool bar takes two or three columns when the window is too short for all tools in
+  one, so the colours under it stay in sight at 1100 x 700, also at 150 %.
+- Colour buttons in the fill, layer style and shape settings have a thin rim: black on the
+  dark theme and white on the light one no longer vanish.
+- Messages about file layers name the file instead of its whole path.
 
 ## 0.2.0 (17 December 2026)
 

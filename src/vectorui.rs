@@ -339,7 +339,7 @@ impl App {
         let mut v = old.clone();
         let color = |ui: &mut Ui, c: &mut [f32; 3]| {
             let mut b = c.map(|v| (v * 255.0).round() as u8);
-            if ui.add_enabled_ui(active.is_some(), |ui| ui.color_edit_button_srgb(&mut b)).inner.tip("New shapes take the foreground colour for the line and the background colour for the fill").changed() {
+            if ui.add_enabled_ui(active.is_some(), |ui| crate::theme::swatch_rim(ui.color_edit_button_srgb(&mut b))).inner.tip("New shapes take the foreground colour for the line and the background colour for the fill").changed() {
                 *c = b.map(|v| v as f32 / 255.0);
             }
         };
