@@ -26,12 +26,12 @@ impl App {
         self.fit_view();
     }
 
-    fn time(&mut self, a: Act) {
+    pub(super) fn time(&mut self, a: Act) {
         self.actions.push(Action::Time(a));
         self.test_frame();
     }
 
-    fn cmd(&mut self, c: Cmd) {
+    pub(super) fn cmd(&mut self, c: Cmd) {
         self.time(Act::Cmd(c));
     }
 
@@ -57,7 +57,7 @@ impl App {
     }
 
     /// Paints a square in its own place and colour.
-    fn mark(&mut self, n: u32) {
+    pub(super) fn mark(&mut self, n: u32) {
         let x = (n % 7) as f32 * 32.0 + 8.0;
         let y = (n / 7) as f32 * 32.0 + 8.0;
         self.fill_rect([x, y], [x + 24.0, y + 24.0], [0.9 - n as f32 * 0.05, 0.1 + n as f32 * 0.05, 0.4]);
@@ -281,7 +281,7 @@ impl App {
         );
     }
 
-    fn wait_export(&mut self) -> String {
+    pub(super) fn wait_export(&mut self) -> String {
         let t0 = Instant::now();
         self.status.clear();
         while !self.status.starts_with("Export") && t0.elapsed().as_secs() < 30 {
@@ -343,7 +343,7 @@ impl App {
         }
         self.canvas.anim_goto(&self.gpu, 2);
         let _ = std::fs::remove_dir_all(dir.join("walk"));
-        self.start_export(dir.join("walk.png"), Kind::Png, 100);
+        self.start_export(dir.join("walk.png"), Kind::Png, 100, None);
         let said = self.wait_export();
         let files = std::fs::read_dir(dir.join("walk")).map_or(0, |d| d.count());
         let good = wanted.iter().enumerate().filter(|(k, w)| image::open(dir.join(format!("walk/walk_{:04}.png", k + 1))).is_ok_and(|i| i.into_rgba8().as_raw() == *w)).count();
@@ -353,9 +353,9 @@ impl App {
             said.starts_with("Exported") && files == wanted.len() && good == files && back && !self.exporting() && matches!(self.dialog, crate::app::Dialog::None),
             &format!("animation: PNG sequence has every timeline frame, held ones too ({good} of {} right), the frame shown stays ({back})", wanted.len()),
         );
-        self.start_export(dir.join("walk.gif"), Kind::Gif, 100);
+        self.start_export(dir.join("walk.gif"), Kind::Gif, 100, None);
         let gif = self.wait_export();
-        self.start_export(dir.join("walk-apng.png"), Kind::Apng, 50);
+        self.start_export(dir.join("walk-apng.png"), Kind::Apng, 50, None);
         let apng = self.wait_export();
         let g = std::fs::read(dir.join("walk.gif")).unwrap_or_default();
         let a = std::fs::read(dir.join("walk-apng.png")).unwrap_or_default();
@@ -366,7 +366,7 @@ impl App {
             &format!("animation: GIF ({} bytes) and animated PNG at half size ({} bytes, {first:?}) are written", g.len(), a.len()),
         );
         // Esc in the middle.
-        self.start_export(dir.join("cancelled.gif"), Kind::Gif, 100);
+        self.start_export(dir.join("cancelled.gif"), Kind::Gif, 100, None);
         self.test_frame();
         let running = self.exporting();
         let _ = self.shot(&dir.join("export-running.png"));

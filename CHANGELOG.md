@@ -42,6 +42,10 @@
 - Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
   100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
   from before open as they did.
+- Time lapse (File menu, off by default): writes down the strokes and steps instead of
+  pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
+  paints everything again, squeezed into the length you choose, as GIF, animated PNG or
+  PNG sequence. Undo and redo are part of the film. Fude files keep the recording.
 
 ### Layers
 

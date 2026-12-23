@@ -150,7 +150,8 @@ pub fn paper_pixels(kind: u32, file: &str) -> Option<Vec<u8>> {
 /// Reads a picture from the tips folder as one byte per pixel at `size` x `size`.
 /// A tip keeps its proportions inside the square, a texture is stretched to fill it.
 fn load_gray(file: &str, size: u32, keep_aspect: bool) -> Option<Vec<u8>> {
-    if file.is_empty() || file.contains(['/', '\\']) {
+    // The name can come from a file of somebody else: nothing outside the folder of tips.
+    if file.is_empty() || file.contains(['/', '\\', ':']) {
         return None;
     }
     let img = image::open(tips_dir().join(file)).ok()?.to_luma8();

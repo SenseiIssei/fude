@@ -324,6 +324,7 @@ impl Canvas {
             l.seen_rev = l.rev;
             self.mark_dirty(was);
             self.mark_dirty(now);
+            self.lapse_turned(i);
             // A layer mask only lines up with a document sized layer.
             if self.layers[i].mask.is_some() {
                 self.ensure_full(gpu, i);
@@ -418,6 +419,7 @@ impl Canvas {
                     l.rev += 1;
                     self.ensure_full(gpu, i);
                     self.mark_all_dirty();
+                    self.lapse_turned(i);
                 }
                 _ => {}
             }

@@ -19,6 +19,7 @@ mod gif;
 mod gpu;
 mod io;
 mod keys;
+mod lapse;
 mod liquify;
 mod text;
 mod frame;

@@ -927,6 +927,7 @@ impl App {
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
             self.item(ui, "Export animation...", "", Action::ExportFrames);
+            ui.menu_button("Time lapse", |ui| self.lapse_menu(ui));
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
@@ -2509,6 +2510,10 @@ ui.add_space(4.0);
             } else {
                 ui.label(egui::RichText::new(s).size(theme::SMALL).color(t.text));
             }
+            if self.canvas.lapse_on() {
+                sep(ui);
+                ui.label(dim("Recording".into())).tip("The time lapse is being recorded. File, Time lapse stops or exports it");
+            }
             if let Some(h) = self.cursor_px() {
                 let d = self.view.screen_to_doc(h, self.doc_size());
                 sep(ui);
@@ -3538,9 +3543,9 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
-            Dialog::ExportFrames { kind, pct } => match modal(ctx, "exportframes", "Export animation", 340.0, |ui| self.export_body(ui, kind, pct)) {
+            Dialog::ExportFrames { kind, pct, secs } => match modal(ctx, "exportframes", if secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, kind, pct, secs)) {
                 Some(true) => {
-                    self.export_frames(*kind, *pct);
+                    self.export_frames(*kind, *pct, *secs);
                     keep = !self.exporting();
                 }
                 Some(false) => keep = false,

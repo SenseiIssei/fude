@@ -41,12 +41,17 @@ pub struct DocData {
 pub struct Extra {
     /// "ANIM"
     pub anim: Option<crate::anim::AnimData>,
+    /// "LAPS"
+    pub lapse: Option<crate::lapse::Saved>,
 }
 
 impl Extra {
     fn write(&self, out: &mut Vec<u8>) {
         if let Some(a) = &self.anim {
             block(out, b"ANIM", |out| a.write(out));
+        }
+        if let Some(l) = &self.lapse {
+            block(out, b"LAPS", |out| l.write(out));
         }
     }
 
@@ -57,6 +62,9 @@ impl Extra {
             let mut data = take_u32(&mut b).and_then(|n| take(&mut b, n as usize)).ok_or("file is truncated")?;
             if tag == b"ANIM" {
                 e.anim = Some(crate::anim::AnimData::read(&mut data, w, h, layers).ok_or("the animation is damaged")?);
+            } else if tag == b"LAPS" {
+                // The picture itself is fine without it.
+                e.lapse = crate::lapse::Saved::read(&mut data);
             }
         }
         Ok(e)
@@ -324,7 +332,7 @@ const PSD_KEYS: [&[u8; 4]; 27] = [
     b"lddg", b"fsub", b"hue ", b"sat ", b"colr", b"lum ", b"lbrn", b"lLit", b"vLit", b"pLit", b"hMix", b"fdiv",
     b"dkCl", b"lgCl", b"diss",
 ];
-const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
+pub(crate) const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
 
 enum Rec<'a> {
     Pixels(&'a LayerData),

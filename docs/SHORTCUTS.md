@@ -264,7 +264,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 ### Animation
 
 Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
-its timeline panel is active.
+its timeline panel is active. Recording and exporting the time lapse have no key in either
+set and can be given one in the shortcut editor.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|

@@ -12,6 +12,7 @@ use crate::gpu::Tex;
 mod anim;
 #[cfg(feature = "demo")]
 mod demo;
+mod lapse;
 mod parity;
 
 const W: u32 = 1600;
@@ -216,8 +217,13 @@ impl App {
         self.fit_view();
 
         // One part on its own, for working on it.
-        if std::env::var("FUDE_SELFTEST").is_ok_and(|v| v == "anim") {
-            self.animation(dir, &mut r, &mut check);
+        let part = std::env::var("FUDE_SELFTEST").unwrap_or_default();
+        if matches!(part.as_str(), "anim" | "lapse") {
+            if part == "anim" {
+                self.animation(dir, &mut r, &mut check);
+            } else {
+                self.time_lapse(dir, &mut r, &mut check);
+            }
             let _ = writeln!(r, "\n{} checks failed", fails);
             let _ = std::fs::write(dir.join("report.txt"), &r);
             return r;
@@ -1101,6 +1107,7 @@ impl App {
 
         self.parity_files(dir, &mut r, &mut check);
         self.animation(dir, &mut r, &mut check);
+        self.time_lapse(dir, &mut r, &mut check);
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);

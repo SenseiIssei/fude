@@ -290,7 +290,7 @@ pub enum Dialog {
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
     /// Animation export: what kind and the size in percent; shows progress once running.
-    ExportFrames { kind: crate::frames::Kind, pct: u32 },
+    ExportFrames { kind: crate::frames::Kind, pct: u32, secs: Option<u32> },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -310,6 +310,10 @@ pub enum Action {
     ExportOra,
     /// The animation as GIF, APNG or PNG files (frames.rs).
     ExportFrames,
+    /// Time lapse (lapse.rs): record on or off, export, throw away.
+    LapseRecord,
+    LapseExport,
+    LapseDelete,
     PlaceImage,
     Close,
     Undo,
@@ -598,13 +602,11 @@ pub struct App {
     pub text_font: usize,
     pub text_size: f32,
     pub text_align: u8,
-    /// Which tip and paper texture sit in video memory now, and whether they are used.
     /// Read the pen through Wintab (full pressure range) instead of Windows Ink.
     pub wintab: bool,
-    tip_loaded: Option<(u32, String)>,
-    tip_on: bool,
-    paper_loaded: Option<(u32, String)>,
-    paper_on: bool,
+    /// Which tip and paper texture sit in video memory now, and whether they are used.
+    pub(crate) tools_loaded: Option<crate::lapse::Tools>,
+    pub(crate) tools_on: [bool; 2],
 
     pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
@@ -907,10 +909,8 @@ impl App {
                 pen::set_wintab(on);
                 on
             },
-            tip_loaded: None,
-            tip_on: false,
-            paper_loaded: None,
-            paper_on: false,
+            tools_loaded: None,
+            tools_on: [false; 2],
             keymap,
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
@@ -1088,6 +1088,10 @@ impl App {
     pub fn tick(&mut self) -> bool {
         self.play_tick();
         self.export_tick();
+        // Steps made with the pen or in a panel; a slider being dragged is not finished.
+        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() {
+            self.lapse_poll();
+        }
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1389,36 +1393,17 @@ impl App {
     /// The stroke settings for a brush. Loads its tip and paper texture into video memory
     /// when they differ from the ones there (only when the brush changes).
     pub(crate) fn brush_style(&mut self, b: &Brush, erase: bool) -> StrokeStyle {
-        let tk = (b.tip, b.tip_file.clone());
-        if self.tip_loaded.as_ref() != Some(&tk) {
-            self.tip_on = match crate::tips::tip_pixels(b.tip, &b.tip_file) {
-                Some(px) => {
-                    self.gpu.write_rgba(&self.gpu.tip_tex.texture, 0, 0, gpu::TIP_SIZE, gpu::TIP_SIZE, &px, 1);
-                    true
-                }
-                None => false,
-            };
-            self.tip_loaded = Some(tk);
-        }
-        let pk = (b.texture, b.texture_file.clone());
-        if self.paper_loaded.as_ref() != Some(&pk) {
-            self.paper_on = match crate::tips::paper_pixels(b.texture, &b.texture_file) {
-                Some(px) => {
-                    self.gpu.write_rgba(&self.gpu.paper_tex.texture, 0, 0, gpu::PAPER_SIZE, gpu::PAPER_SIZE, &px, 1);
-                    true
-                }
-                None => false,
-            };
-            self.paper_loaded = Some(pk);
-        }
+        let t = crate::lapse::Tools { tip: b.tip, tip_file: b.tip_file.clone(), paper: b.texture, paper_file: b.texture_file.clone() };
+        let [tip, paper] = crate::frames::load_tools(&mut self.gpu, &mut self.tools_loaded, &mut self.tools_on, &t);
+        self.canvas.lapse_tools(|| t);
         StrokeStyle {
             color: self.color,
             opacity: b.opacity,
             erase,
             grain: b.grain,
             grain_scale: b.grain_scale,
-            tip: self.tip_on,
-            paper: self.paper_on,
+            tip,
+            paper,
             extra: crate::dynamics::Wants {
                 ceiling: b.opacity_pressure > 0.0,
                 colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
@@ -2684,6 +2669,7 @@ impl App {
         let actions = std::mem::take(&mut self.actions);
         for a in actions {
             self.run_action(a);
+            self.lapse_poll();
         }
     }
 
@@ -2934,6 +2920,7 @@ impl App {
                 }
             }
             Action::ExportFrames => self.export_dialog(),
+            Action::LapseRecord | Action::LapseExport | Action::LapseDelete => self.lapse_action(&a),
             Action::OpenReference => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
                     self.open_reference(&p);
@@ -3705,6 +3692,9 @@ impl App {
         if let Some(a) = doc.extra.anim {
             c.set_anim_data(&self.gpu, a);
         }
+        if let Some(l) = doc.extra.lapse {
+            c.set_lapse_data(l);
+        }
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
@@ -3858,7 +3848,8 @@ impl App {
                 }
             })
             .collect();
-        let extra = io::Extra { anim: self.canvas.anim_data() };
+        self.canvas.lapse_flush(&self.gpu, true);
+        let extra = io::Extra { anim: self.canvas.anim_data(), lapse: self.canvas.lapse_data() };
         io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, extra }
     }
 
