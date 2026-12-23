@@ -4,8 +4,10 @@
 
 mod abr;
 mod adjust;
+mod anim;
 mod clone;
 mod ora;
+mod pack;
 mod zip;
 mod dynamics;
 mod app;
@@ -20,6 +22,7 @@ mod frame;
 mod lat;
 mod theme;
 mod tips;
+mod timeline;
 mod pen;
 mod quickmask;
 mod selhist;
@@ -270,6 +273,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 if let Some(t) = app.compact_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.play_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.

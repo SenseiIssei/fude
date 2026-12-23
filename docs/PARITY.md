@@ -105,7 +105,7 @@ line are the P2 items.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Frame animation with timeline | yes | yes | no | P2 |
+| Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated | Done |
 | Onion skin | yes | yes | no | P2 |
 | Time lapse recording | no | yes (recorder) | no | P3 |
 

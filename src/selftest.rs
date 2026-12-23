@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
+mod anim;
 #[cfg(feature = "demo")]
 mod demo;
 mod parity;
@@ -213,6 +214,14 @@ impl App {
         check(&mut r, !self.home, "new canvas leaves the start screen");
         self.test_frame();
         self.fit_view();
+
+        // One part on its own, for working on it.
+        if std::env::var("FUDE_SELFTEST").is_ok_and(|v| v == "anim") {
+            self.animation(dir, &mut r, &mut check);
+            let _ = writeln!(r, "\n{} checks failed", fails);
+            let _ = std::fs::write(dir.join("report.txt"), &r);
+            return r;
+        }
 
         // Strokes with every brush preset, one per row.
         let presets = self.brushes.len();
@@ -1091,6 +1100,7 @@ impl App {
         );
 
         self.parity_files(dir, &mut r, &mut check);
+        self.animation(dir, &mut r, &mut check);
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
@@ -1523,6 +1533,10 @@ impl App {
                         self.test_frame();
                         n += 1;
                     }
+                    self.timeline.open = true;
+                    idle(self, &format!("{tag}-timeline"), &mut busy);
+                    self.timeline.open = false;
+                    n += 1;
                     let dock = self.ui.dock.encode();
                     for g in 0..3 {
                         for t in 0..self.ui.dock.groups[g].len() {

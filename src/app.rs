@@ -421,6 +421,8 @@ pub enum Action {
     /// Asks for a name and keeps the current layout under it.
     SaveWorkspaceDialog,
     DeleteWorkspace(String),
+    /// Timeline and animation (timeline.rs).
+    Time(crate::timeline::Act),
 }
 
 pub struct Thumb {
@@ -618,6 +620,7 @@ pub struct App {
     last_busy: Instant,
     title: String,
     needs_fit: bool,
+    pub timeline: crate::timeline::Timeline,
 }
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -921,6 +924,7 @@ impl App {
             last_busy: Instant::now(),
             title: String::new(),
             needs_fit: true,
+            timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
             settings,
             gpu,
         }
@@ -1076,6 +1080,7 @@ impl App {
 
     /// Advances the view animation. Returns true while it still runs.
     pub fn tick(&mut self) -> bool {
+        self.play_tick();
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1513,12 +1518,18 @@ impl App {
     }
 
     /// No drag is going on (pointer up, nothing being dragged on the canvas).
+    /// Space or R is held: a press moves the view.
+    pub(crate) fn view_keys_down(&self) -> bool {
+        self.space || self.rkey
+    }
+
     pub(crate) fn pointer_idle(&self) -> bool {
         matches!(self.drag, Drag::None)
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
         self.alt_tap = false;
+        self.play_yields_to_press(&p);
         let ppp = self.ppp();
         self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
@@ -2674,6 +2685,7 @@ impl App {
         if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
             return;
         }
+        self.play_yields_to(&a);
         // The start screen has no document: only what leads to one, or out.
         if self.home
             && !matches!(
@@ -2803,6 +2815,7 @@ impl App {
             return;
         }
         match a {
+            Action::Time(t) => self.time_act(t),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
                     self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
@@ -3534,6 +3547,7 @@ impl App {
 
     /// Swaps in another document. Layer thumbnails belong to the old one, so free them.
     fn replace_canvas(&mut self, c: Canvas) {
+        self.stop_playing();
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
@@ -4164,7 +4178,7 @@ impl App {
             }
         }
         // Navigator: the whole picture, redrawn after each change (not during a stroke).
-        let rev = self.canvas.revision;
+        let rev = self.canvas.revision.wrapping_add(self.canvas.anim.as_ref().map_or(0, |a| (a.frame as u64) << 32));
         if ids.last() == Some(&NAV_THUMB) && self.thumbs.get(&NAV_THUMB).is_none_or(|t| t.rev != rev.wrapping_add(1)) && stroke_layer.is_none() {
             let [nw, nh] = NAV_SIZE;
             if !self.thumbs.contains_key(&NAV_THUMB) {
@@ -4268,7 +4282,9 @@ impl App {
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
             self.canvas.render(&mut self.gpu, &mut enc);
-            self.update_thumbs(&mut enc);
+            if !self.playing() {
+                self.update_thumbs(&mut enc);
+            }
         }
         let bind = (!self.home).then(|| {
             let vu = self.view_uniform();

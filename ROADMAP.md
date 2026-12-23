@@ -61,7 +61,8 @@ Painting and files:
 - [ ] Colour management with ICC profiles, soft proofing
 - [ ] ORA and KRA, TIFF and WebP
 - [x] Second view of the same document
-- [ ] Frame animation with a timeline and onion skin
+- [x] Frame animation with a timeline
+- [ ] Onion skin
 
 ## Later
 

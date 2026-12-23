@@ -328,6 +328,8 @@ pub const AREA_MENU: usize = 1;
 pub const AREA_TOOLS: usize = 2;
 pub const AREA_OPTIONS: usize = 3;
 pub const AREA_DOCK: usize = 4;
+/// The timeline, after the dock's three groups.
+pub const AREA_TIMELINE: usize = 7;
 
 const OPT_SLIDER: f32 = 96.0;
 const OPT_MIN: f32 = 40.0;
@@ -544,6 +546,7 @@ impl App {
                     .width();
                 self.ui.dock.width = w;
             }
+            self.timeline_panel(ui);
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
         self.string_overlay(&ctx);
@@ -881,7 +884,7 @@ impl App {
 
     /// A menu entry. Its shortcut comes from the keymap when the action has a command
     /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
-    fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
+    pub(crate) fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
         let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
         // Segoe UI has no check mark glyph: a ticked entry gets one drawn in its margin.
         let (ticked, text) = match label.strip_prefix(TICK) {
@@ -1022,6 +1025,8 @@ impl App {
             } else {
                 self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
             }
+            ui.separator();
+            ui.menu_button("Animation", |ui| self.animation_menu(ui));
         }));
         self.menu_key(ui, "Layer", &r.response);
         let r = ui.menu_button("Select", |ui| tall_menu(ui, |ui| {
@@ -1105,6 +1110,7 @@ impl App {
                 }
             });
             self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
+            self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
             self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
             ui.separator();
             let light = theme::is_light();
