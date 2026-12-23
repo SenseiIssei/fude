@@ -342,7 +342,7 @@ its timeline panel is active.
 | Duplicate frame | - | - | F8 | F8 |
 | Delete frame | - | - | Shift+F7 | Shift+F7 |
 | Hold frame longer | - | - | F5 | F5 |
-| Hold frame shorter | - | - | Shift+F5 | Shift+F5 |
+| Hold frame shorter | - | - | Ctrl+F5 | Ctrl+F5 |
 | Move frame earlier | - | - | Ctrl+Shift+Left | Ctrl+Shift+Left |
 | Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
 | Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |

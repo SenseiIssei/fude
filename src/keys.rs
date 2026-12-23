@@ -258,7 +258,7 @@ pub fn commands() -> Vec<Cmd> {
         c("anim_dup", "Animation", "Duplicate frame", "F8", "=", t(Do::Cmd(Frame::Duplicate))),
         c("anim_delete", "Animation", "Delete frame", "Shift+F7", "=", t(Do::Cmd(Frame::Delete))),
         c("anim_longer", "Animation", "Hold frame longer", "F5", "=", t(Do::Cmd(Frame::Hold(true)))),
-        c("anim_shorter", "Animation", "Hold frame shorter", "Shift+F5", "=", t(Do::Cmd(Frame::Hold(false)))),
+        c("anim_shorter", "Animation", "Hold frame shorter", "Ctrl+F5", "=", t(Do::Cmd(Frame::Hold(false)))),
         c("anim_earlier", "Animation", "Move frame earlier", "Ctrl+Shift+Left", "=", t(Do::Cmd(Frame::Swap(false)))),
         c("anim_later", "Animation", "Move frame later", "Ctrl+Shift+Right", "=", t(Do::Cmd(Frame::Swap(true)))),
         c("anim_onion", "Animation", "Onion skin of the layer", "Shift+F9", "=", t(Do::Onion)),

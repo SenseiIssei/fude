@@ -52,7 +52,7 @@
 
 - Frame by frame animation with a timeline (F9, closed by default). New frame (F7) turns the
   active layer into an animated one; every other layer stays as it is. Duplicate (F8), delete
-  (Shift+F7), hold longer or shorter (F5, Shift+F5), move by dragging or with
+  (Shift+F7), hold longer or shorter (F5, Ctrl+F5), move by dragging or with
   Ctrl+Shift+Left / Right, frame rate, range, and K to play, in a loop or once. Left and
   Right step through the frames, Shift jumps between drawings. Every step can be undone.
   Only the frame shown is a picture in memory, the others wait packed. A picture without

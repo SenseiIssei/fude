@@ -150,16 +150,17 @@ impl App {
         self.test_frame();
     }
 
-    /// Lets a view animation run at ~120 Hz. Returns the number of steps and the time taken.
+    /// Runs a view animation in steps of 8 ms (~120 Hz), whatever else the machine does.
+    /// Returns the number of steps and the time they stand for.
     fn run_view_anim(&mut self) -> (usize, f32) {
-        let t0 = Instant::now();
+        const STEP: std::time::Duration = std::time::Duration::from_millis(8);
         let mut n = 0;
         while self.goal.is_some() && n < 500 {
-            std::thread::sleep(std::time::Duration::from_millis(8));
+            self.last_tick = Instant::now().checked_sub(STEP).unwrap_or(self.last_tick);
             self.tick();
             n += 1;
         }
-        (n, t0.elapsed().as_secs_f32() * 1000.0)
+        (n, n as f32 * STEP.as_secs_f32() * 1000.0)
     }
 
     fn comp_px(&mut self, x: i32, y: i32) -> [u8; 4] {

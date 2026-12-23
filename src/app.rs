@@ -570,7 +570,7 @@ pub struct App {
     pub ui: crate::ui::UiState,
     /// Animated view change in progress.
     pub goal: Option<ViewGoal>,
-    last_tick: Instant,
+    pub last_tick: Instant,
     /// Short on-canvas notice (zoom, rotation, brush size) and when it was shown.
     pub osd: Option<(String, Instant)>,
     /// Start screen instead of a document.
