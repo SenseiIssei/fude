@@ -217,6 +217,9 @@ fn adjusted(c: vec3<f32>) -> vec3<f32> {
             if (l > 0.0) { rgb = mix(rgb, vec3(1.0), l); } else { rgb = rgb * (1.0 + l); }
             return clamp(rgb, vec3(0.0), vec3(1.0));
         }
+        case 3: {
+            return set_lum(vec3(lut(c.r).r, lut(c.g).g, lut(c.b).b), lum(c));
+        }
         default: {
             return vec3(lut(c.r).r, lut(c.g).g, lut(c.b).b);
         }

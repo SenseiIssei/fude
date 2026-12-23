@@ -1349,7 +1349,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.
-pub const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "tif", "tiff"];
+pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "tif", "tiff", "webp"];
 
 pub fn is_tiff(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
@@ -1381,7 +1381,7 @@ pub struct Picture {
     pub color: Embedded,
 }
 
-/// Loads PNG/JPEG/TIFF.
+/// Loads PNG/JPEG/TIFF/WebP.
 pub fn import_image(path: &Path) -> Result<Picture, String> {
     if is_tiff(path) {
         let (w, h, mut rgba, icc, gray) = crate::tiff::load_with_profile(path)?;
@@ -1404,6 +1404,11 @@ pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::Imag
     premultiply(&mut rgba);
     color.apply_all(&mut rgba);
     Ok(Picture { w, h, rgba, color })
+}
+
+/// What `import_image` left aside in a file, for the status line.
+pub fn import_note(path: &Path) -> Option<&'static str> {
+    crate::tiff::note(path).or_else(|| crate::webp::note(path))
 }
 
 pub fn file_stem(p: &Path) -> String {

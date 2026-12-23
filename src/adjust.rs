@@ -21,15 +21,22 @@ pub enum Adjust {
     /// set (the first preset follows the foreground and background colours of that time).
     GradientMap { preset: u8, reverse: bool, stops: Vec<(f32, [f32; 3])> },
     BlackWhite,
+    /// Cyan to red, magenta to green, yellow to blue in percent, for shadows, midtones and
+    /// highlights in turn; `keep` puts the brightness back afterwards.
+    ColourBalance { v: [f32; 9], keep: bool },
+    /// Light through a coloured glass, density in percent.
+    PhotoFilter { color: [f32; 3], density: f32, keep: bool },
 }
 
 /// How the shader uses the table (`CompUniform::pad[0]`).
 pub const SHADE_CHANNELS: i32 = 0;
 pub const SHADE_LUMA: i32 = 1;
 pub const SHADE_HSL: i32 = 2;
+/// Per channel, then back to the brightness before.
+pub const SHADE_KEEP: i32 = 3;
 
 /// The kinds offered, in menu order.
-pub const KINDS: [&str; 8] = ["Levels", "Curves", "Hue / Saturation", "Brightness / Contrast", "Invert", "Posterize", "Gradient map", "Black and white"];
+pub const KINDS: [&str; 10] = ["Levels", "Curves", "Hue / Saturation", "Brightness / Contrast", "Invert", "Posterize", "Gradient map", "Black and white", "Colour balance", "Photo filter"];
 
 fn identity() -> [f32; 256] {
     std::array::from_fn(|i| i as f32 / 255.0)
@@ -56,7 +63,9 @@ impl Adjust {
             4 => Adjust::Invert,
             5 => Adjust::Posterize(6.0),
             6 => Adjust::GradientMap { preset: 0, reverse: false, stops: vec![(0.0, fg), (1.0, bg)] },
-            _ => Adjust::BlackWhite,
+            7 => Adjust::BlackWhite,
+            8 => Adjust::ColourBalance { v: [0.0; 9], keep: true },
+            _ => Adjust::PhotoFilter { color: crate::tint::filter_color(0), density: 25.0, keep: true },
         }
     }
 
@@ -70,6 +79,8 @@ impl Adjust {
             Adjust::Posterize(_) => 5,
             Adjust::GradientMap { .. } => 6,
             Adjust::BlackWhite => 7,
+            Adjust::ColourBalance { .. } => 8,
+            Adjust::PhotoFilter { .. } => 9,
         }
     }
 
@@ -86,6 +97,7 @@ impl Adjust {
         match self {
             Adjust::HueSat(_) => SHADE_HSL,
             Adjust::GradientMap { .. } | Adjust::BlackWhite => SHADE_LUMA,
+            Adjust::ColourBalance { keep: true, .. } | Adjust::PhotoFilter { keep: true, .. } => SHADE_KEEP,
             _ => SHADE_CHANNELS,
         }
     }
@@ -116,6 +128,8 @@ impl Adjust {
             Adjust::GradientMap { reverse, stops, .. } => raster::gradient_table(stops, *reverse),
             Adjust::BlackWhite => channel_lut(|v| v),
             Adjust::HueSat(_) => channel_lut(|v| v),
+            Adjust::ColourBalance { v, .. } => crate::tint::balance_table(v),
+            Adjust::PhotoFilter { color, density, .. } => crate::tint::filter_table(*color, *density),
         }
     }
 
@@ -144,6 +158,14 @@ impl Adjust {
                 }
             }
             Adjust::Invert | Adjust::BlackWhite => {}
+            Adjust::ColourBalance { v, keep } => {
+                out.push(*keep as u8);
+                v.iter().for_each(|&x| f(&mut out, x));
+            }
+            Adjust::PhotoFilter { color, density, keep } => {
+                out.push(*keep as u8);
+                color.iter().chain([density]).for_each(|&x| f(&mut out, x));
+            }
         }
         out
     }
@@ -176,6 +198,19 @@ impl Adjust {
                 Adjust::GradientMap { preset, reverse, stops }
             }
             7 => Adjust::BlackWhite,
+            8 => {
+                let keep = r.u8()? != 0;
+                let mut v = [0.0; 9];
+                for x in &mut v {
+                    *x = r.f()?.clamp(-100.0, 100.0);
+                }
+                Adjust::ColourBalance { v, keep }
+            }
+            9 => {
+                let keep = r.u8()? != 0;
+                let color = [r.f()?.clamp(0.0, 1.0), r.f()?.clamp(0.0, 1.0), r.f()?.clamp(0.0, 1.0)];
+                Adjust::PhotoFilter { color, density: r.f()?.clamp(0.0, 100.0), keep }
+            }
             _ => return None,
         };
         if let Adjust::Levels(v) = &a {
@@ -220,19 +255,21 @@ mod tests {
                 Adjust::Curves(c) => c[2].insert(1, [0.25, 0.6]),
                 Adjust::HueSat(v) => *v = [-40.0, 25.0, 10.0],
                 Adjust::Posterize(n) => *n = 4.0,
+                Adjust::ColourBalance { v, keep } => (v[4], *keep) = (-35.0, false),
+                Adjust::PhotoFilter { density, .. } => *density = 60.0,
                 _ => {}
             }
             assert_eq!(Adjust::decode(&a.encode()).as_ref(), Some(&a), "{}", a.name());
             assert_eq!(a.kind(), k);
             assert_eq!(a.table().len(), 1024);
         }
-        assert_eq!(Adjust::decode(&[9]), None);
+        assert_eq!(Adjust::decode(&[99]), None);
         assert_eq!(Adjust::decode(&[0, 1, 2]), None);
     }
 
     #[test]
     fn neutral_settings_change_nothing() {
-        for k in [0, 1, 3] {
+        for k in [0, 1, 3, 8] {
             let t = Adjust::new(k, [0.0; 3], [1.0; 3]).table();
             for i in 0..256 {
                 assert_eq!(&t[i * 4..i * 4 + 3], &[i as u8; 3], "{} at {i}", KINDS[k]);
