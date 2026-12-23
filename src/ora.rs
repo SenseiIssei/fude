@@ -64,7 +64,7 @@ fn ora_op(blend: u32) -> String {
 pub struct Notes(Vec<(String, usize)>);
 
 impl Notes {
-    fn add(&mut self, what: impl Into<String>) {
+    pub fn add(&mut self, what: impl Into<String>) {
         let what = what.into();
         match self.0.iter_mut().find(|(w, _)| *w == what) {
             Some((_, n)) => *n += 1,

@@ -115,15 +115,18 @@ line are the P2 items.
 |---|---|---|---|---|
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
-| Adjustment layers in PSD files | yes | partly | not yet: left out of the layers, the merged picture keeps their effect | P2 |
+| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out | Done |
+| Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
-| TIFF, WebP | yes | yes | no | P2 |
+| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
+| WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |
+| Custom shortcuts | yes | yes | yes, all 185 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |

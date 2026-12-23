@@ -11,6 +11,7 @@ use crate::gpu::Tex;
 
 #[cfg(feature = "demo")]
 mod demo;
+mod files;
 mod parity;
 
 const W: u32 = 1600;

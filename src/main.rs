@@ -4,8 +4,11 @@
 
 mod abr;
 mod adjust;
+mod blendkeys;
 mod clone;
 mod ora;
+mod psd_adjust;
+mod tiff;
 mod zip;
 mod dynamics;
 mod app;

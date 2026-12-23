@@ -923,6 +923,7 @@ impl App {
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
+            self.item(ui, "Export TIFF...", "", Action::ExportTiff);
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();

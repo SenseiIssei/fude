@@ -73,6 +73,7 @@ pub fn commands() -> Vec<Cmd> {
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
+        c("export_tiff", "File", "Export TIFF", "", "", Act(A::ExportTiff)),
         c("close", "File", "Close", "Ctrl+W", "=", Act(A::Close)),
         c("prefs", "File", "Preferences", "Ctrl+K", "=", Act(A::Preferences)),
         c("quit", "File", "Quit", "Ctrl+Q", "=", Act(A::Quit)),
@@ -220,6 +221,9 @@ pub fn commands() -> Vec<Cmd> {
         c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
         c("about", "Help", "About Fude", "", "=", Act(A::About)),
     ]
+    .into_iter()
+    .chain(crate::blendkeys::commands())
+    .collect()
 }
 
 /// Text for a key press, as shown in menus: "Ctrl+Shift+E", "F", "Delete".

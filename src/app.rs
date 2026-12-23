@@ -306,6 +306,7 @@ pub enum Action {
     ExportJpeg,
     ExportPsd,
     ExportOra,
+    ExportTiff,
     PlaceImage,
     Close,
     Undo,
@@ -330,6 +331,9 @@ pub enum Action {
     EditAdjust,
     CurvesDialog,
     ToggleClip,
+    /// Blend mode of the active layer, by index, and one step on or back in the menu.
+    Blend(u32),
+    BlendStep(bool),
     Copy,
     CopyMerged,
     Cut,
@@ -2845,6 +2849,8 @@ impl App {
                 }
                 _ => self.say("Select the area to crop to first"),
             },
+            Action::Blend(m) => self.set_layer_blend(m),
+            Action::BlendStep(next) => self.step_layer_blend(next),
             Action::ToggleClip => {
                 if self.canvas.active == 0 {
                     self.say("The bottom layer has nothing below to clip to");
@@ -2871,7 +2877,7 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg"])
+                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff"])
                     .add_filter("Fude", &["fude"])
                     .add_filter("Photoshop", &["psd"])
                     .add_filter("OpenRaster", &["ora"])
@@ -2901,11 +2907,12 @@ impl App {
                     self.save_to(p, false);
                 }
             }
-            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra => {
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff => {
                 let (ext, label) = match a {
                     Action::ExportPng => ("png", "PNG"),
                     Action::ExportJpeg => ("jpg", "JPEG"),
                     Action::ExportOra => ("ora", "OpenRaster"),
+                    Action::ExportTiff => ("tif", "TIFF"),
                     _ => ("psd", "Photoshop"),
                 };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -2914,12 +2921,12 @@ impl App {
                 }
             }
             Action::OpenReference => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.open_reference(&p);
                 }
             }
             Action::PlaceImage => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.place_image(p);
                 }
             }
@@ -3703,12 +3710,13 @@ impl App {
             }
         } else if ext == "psd" {
             match io::load_psd(&p) {
-                Ok(doc) => {
+                Ok((doc, notes)) => {
                     let n = doc.layers.len();
+                    let left = notes.text().map(|t| format!(". Left out: {t}")).unwrap_or_default();
                     self.load_doc(doc);
                     // Saving goes to a .fude file next to it, never over the PSD.
                     self.path = None;
-                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again", p.display()));
+                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
                 }
@@ -3732,7 +3740,8 @@ impl App {
                     self.canvas.upload_layer(&self.gpu, 0, &data);
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    self.say(format!("Opened {}", p.display()));
+                    let note = crate::tiff::note(&p).map(|n| format!(": {n}")).unwrap_or_default();
+                    self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
                 }
@@ -3885,6 +3894,7 @@ impl App {
                 ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
                 ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
                 ("jpg", _) => io::export_jpeg(&path, merged, w, h),
+                ("tif", _) => crate::tiff::export(&path, &merged, w, h),
                 _ => io::export_png(&path, merged, w, h),
             };
             let message = match &r {
