@@ -18,6 +18,7 @@ mod depth;
 mod files;
 mod fills;
 mod lapse;
+mod lapsefuzz;
 mod linked;
 mod parity;
 mod styles;

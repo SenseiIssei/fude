@@ -1,7 +1,9 @@
 # Keyboard shortcuts
 
-Every command in fude can be given keys under Preferences, Shortcuts, and every command is
-in the command palette (Ctrl+Shift+P or Ctrl+F). fude comes with two sets of keys:
+Every command listed here can be given keys under Preferences, Shortcuts, and is in the
+command palette (Ctrl+Shift+P, also Ctrl+F or, in the Krita set, Ctrl+Enter). A few switches
+are only in the menus and panels, for example the snapping options, the choice between a
+layer's mask and its pixels, and deleting a time lapse. fude comes with two sets of keys:
 
 - **Photoshop** (the default): Photoshop's key for each command; where Photoshop has none,
   Krita's; where neither has one, fude's own.
@@ -22,17 +24,21 @@ common command:
   freehand and polygon, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
   lasso fill in fude). Alt while drawing with the freehand lasso gives straight lines, as in
   Photoshop.
-- The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view) and
-  none for the text tool (T moves, as in Krita).
+- The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view).
+  Clone stamp, healing brush, dodge and burn, magic wand, path and text have none either:
+  Krita has none for them, or uses the key for something else (J is the ellipse select, O
+  raises the opacity, W is the tile mode, P the eyedropper, T moves).
 
 ## Keys fude keeps
 
 | Key | What it does |
 |---|---|
+| Wheel | Zoom toward the pointer |
 | Space + drag, middle mouse | Pan |
 | Ctrl+Space + drag | Zoom |
 | Shift+Space + drag, R + drag | Rotate view |
-| Alt + click | Pick a colour |
+| Alt + click | Pick a colour; with the clone stamp and healing brush, set the source |
+| Shift / Alt with a selection tool | Add to / take away from the selection |
 | Ctrl+Alt + drag | Brush size |
 | Shift + click | Straight line from the last stroke |
 | Right click | Pop-up palette |
@@ -66,6 +72,9 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export TIFF | - | - | - | - |
 | Export WebP | - | - | - | - |
 | Export for print (CMYK) | - | - | - | - |
+| Export animation | - | - | - | - |
+| Start or stop recording the time lapse | - | - | - | - |
+| Export time lapse | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
 | Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |
@@ -145,7 +154,7 @@ The blend mode of the active layer.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
-| Next blend mode | Shift+Plus | Alt+Shift+Plus | Shift+Plus | Alt+Shift+Plus |
+| Next blend mode | Shift+Plus | Alt+Shift+Plus | Shift+Plus, Shift+= | Alt+Shift+Plus, Alt+Shift+= |
 | Previous blend mode | Shift+- | Alt+Shift+- | Shift+- | Alt+Shift+- |
 | Normal | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N |
 | Dissolve | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I |
@@ -280,7 +289,7 @@ The blend mode of the active layer.
 | Eraser | E | E (eraser mode) | E | E |
 | Clone stamp | S | - (clone brush preset) | S | - |
 | Healing brush | J | - | J | - |
-| Dodge, burn, sponge | O, Shift+O cycles | - | O, again for the next | - |
+| Dodge, burn, sponge | O, Shift+O cycles | - | O (again for the next) | - |
 | Fill | G (shared with Gradient) | F | G | F |
 | Gradient | G, Shift+G cycles | G | Shift+G | G |
 | Eyedropper | I | P | I | P |
@@ -288,7 +297,7 @@ The blend mode of the active layer.
 | Rectangle select | M | Ctrl+R | M | Ctrl+R |
 | Ellipse select | M, Shift+M cycles | J | Shift+M | J |
 | Lasso | L | - | L | L |
-| Polygon lasso | L, Shift+L cycles | - | L twice | L twice |
+| Polygon lasso | L, Shift+L cycles | - | - (L twice) | - (L twice) |
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |
@@ -303,18 +312,6 @@ The blend mode of the active layer.
 |---|---|---|---|---|
 | Swap colours | X | X | X | X |
 | Black and white | D | D | D | D |
-
-### Brush
-
-| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
-|---|---|---|---|---|
-| Define brush tip from selection | - | - | - | - |
-| Define paper texture from selection | - | - | - | - |
-
-### Colour
-
-| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
-|---|---|---|---|---|
 | Save palette | - | - | - | - |
 | Import palette | - | - | - | - |
 
@@ -322,6 +319,8 @@ The blend mode of the active layer.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
+| Define brush tip from selection | - | - | - | - |
+| Define paper texture from selection | - | - | - | - |
 | Radial symmetry | - | - | - | - |
 | Move the symmetry centre | - | - | - | - |
 | Brush smaller | [ | [ | [ | [ |
@@ -344,8 +343,7 @@ The blend mode of the active layer.
 ### Animation
 
 Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
-its timeline panel is active. Recording and exporting the time lapse have no key in either
-set and can be given one in the shortcut editor.
+its timeline panel is active.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|

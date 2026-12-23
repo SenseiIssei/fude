@@ -30,21 +30,24 @@ pub const LIMIT: usize = 64 * 1024 * 1024;
 const BLOCK: usize = 1 << 20;
 
 // Kinds of events. Each is stored as kind, length, content.
-const SIZE: u8 = 1;
-const LAYERS: u8 = 2;
-const PIXELS: u8 = 3;
-const MASK: u8 = 4;
+pub(crate) const SIZE: u8 = 1;
+pub(crate) const LAYERS: u8 = 2;
+pub(crate) const PIXELS: u8 = 3;
+pub(crate) const MASK: u8 = 4;
 const SELECT: u8 = 5;
 const BRUSH: u8 = 6;
 const STROKE: u8 = 7;
 const SMUDGE: u8 = 8;
-const SWAP: u8 = 9;
+pub(crate) const SWAP: u8 = 9;
 const TONE: u8 = 10;
 const PROFILE: u8 = 11;
 
-fn is_stroke(kind: u8) -> bool {
+pub(crate) fn is_stroke(kind: u8) -> bool {
     matches!(kind, STROKE | SMUDGE | TONE)
 }
+
+/// A stroke with more dabs than this is not one (they would need a buffer over 128 MB).
+const MAX_DABS: usize = 3 << 20;
 
 /// Instead of a length: this part of the layer is as it was.
 const SAME: u32 = u32::MAX;
@@ -148,7 +151,12 @@ fn floats<const N: usize>(b: &mut &[u8]) -> Option<[f32; N]> {
     for v in &mut o {
         *v = f32::from_bits(take_u32(b)?);
     }
-    Some(o)
+    o.iter().all(|v| sane(*v)).then_some(o)
+}
+
+/// Whether a number can come from painting. Sums with it stay far inside what an i32 holds.
+fn sane(v: f32) -> bool {
+    v.abs() < 1e7
 }
 
 fn put_rect(out: &mut Vec<u8>, r: IRect) {
@@ -183,7 +191,7 @@ fn fields(s: &StampInstance) -> [u32; FIELDS] {
 
 /// Dabs, exactly: each number as its difference to the last dab's, sorted by byte, so the
 /// parts that hardly change stand together and pack to almost nothing.
-fn put_dabs(out: &mut Vec<u8>, dabs: &[StampInstance], seeds: bool) {
+pub(crate) fn put_dabs(out: &mut Vec<u8>, dabs: &[StampInstance], seeds: bool) {
     let n = dabs.len();
     let mut b = vec![0u8; n * FIELDS * 4];
     let mut last = [0u32; FIELDS];
@@ -203,18 +211,25 @@ fn put_dabs(out: &mut Vec<u8>, dabs: &[StampInstance], seeds: bool) {
     deflate(out, &b);
 }
 
-fn dabs(b: &mut &[u8], n: usize) -> Option<Vec<StampInstance>> {
-    let b = inflate(b, n.checked_mul(FIELDS * 4)?)?;
+pub(crate) fn dabs(b: &mut &[u8], n: usize) -> Option<Vec<StampInstance>> {
+    if n > MAX_DABS {
+        return None;
+    }
+    let b = inflate(b, n * FIELDS * 4)?;
     let mut last = [0u32; FIELDS];
+    let mut good = true;
     let one = |i: usize| {
         for (k, l) in last.iter_mut().enumerate() {
             let v = u32::from_le_bytes([0, 1, 2, 3].map(|p| b[(k * 4 + p) * n + i]));
             *l = l.wrapping_add(v);
         }
         let f = last.map(f32::from_bits);
+        good &= f.iter().all(|v| sane(*v)) && f[2] >= 0.0;
         StampInstance { pos: [f[0], f[1]], radius: f[2], angle: f[3], roundness: f[4], hardness: f[5], flow: f[6], opacity: f[7], seed: f[8] }
     };
-    Some((0..n).map(one).collect())
+    let all = (0..n).map(one).collect();
+    // One bad byte spoils every dab after it.
+    good.then_some(all)
 }
 
 fn put_style(out: &mut Vec<u8>, s: &StrokeStyle) {
@@ -698,7 +713,7 @@ impl Saved {
 }
 
 /// Kind and content of every event.
-fn events(blocks: &[Arc<[u8]>]) -> impl Iterator<Item = (u8, &[u8])> {
+pub(crate) fn events(blocks: &[Arc<[u8]>]) -> impl Iterator<Item = (u8, &[u8])> {
     blocks.iter().flat_map(|b| {
         let mut rest = &b[..];
         std::iter::from_fn(move || {
@@ -844,9 +859,11 @@ impl Replay {
         match kind {
             SIZE => {
                 let (w, h) = (take_u32(b)?, take_u32(b)?);
-                if w == 0 || h == 0 || w.max(h) > gpu.max_tex {
+                if w == 0 || h == 0 {
                     return None;
                 }
+                crate::guard::fits(w, h, gpu.max_tex).ok()?;
+                crate::guard::room(w as u64 * h as u64 * 16).ok()?;
                 let profile = c.profile.take();
                 *c = Canvas::new(gpu, w, h, None, Depth::U8);
                 c.profile = profile;
@@ -858,8 +875,12 @@ impl Replay {
                 let c = &mut self.canvas;
                 let r = rect(b, c.w, c.h)?;
                 let cel = Cel::read(b, c.w, c.h)?;
+                // Anything else has a texture of another size.
+                if !c.layers[i].pixels() {
+                    return None;
+                }
                 c.ensure_full(gpu, i);
-                let mut px = vec![0u8; (r.w() * r.h() * 4) as usize];
+                let mut px = vec![0u8; r.w() as usize * r.h() as usize * 4];
                 let mut small = Vec::new();
                 cel.unpack(&mut small);
                 let (cw, w) = (cel.rect.w() as usize * 4, r.w() as usize * 4);
@@ -956,6 +977,13 @@ impl Replay {
                 let n = take_u32(b)?;
                 let k = self.saved.iter().position(|s| s.0 == n)?;
                 let (_, op) = self.saved.swap_remove(k);
+                // The canvas can have another size than when the stroke was painted.
+                if let Op::Pixels { layer, x, y, tex, .. } = &op {
+                    let i = self.canvas.index_of(*layer)?;
+                    if !self.canvas.layers[i].pixels() && !matches!(&op, Op::Pixels { mask: true, .. }) || x + tex.w > self.canvas.w || y + tex.h > self.canvas.h {
+                        return None;
+                    }
+                }
                 let back = self.canvas.apply_op(gpu, op)?;
                 let left = self.swaps.iter_mut().find(|s| s.0 == n)?;
                 left.1 -= 1;
@@ -970,14 +998,25 @@ impl Replay {
 
     /// Makes the list of layers match: keeps the ones there are, adds and drops the others.
     fn layers(&mut self, gpu: &Gpu, b: &mut &[u8]) -> Option<()> {
-        let c = &mut self.canvas;
-        let mut old: Vec<Layer> = std::mem::take(&mut c.layers);
+        /// What the event says about one layer.
+        struct Told<'a> {
+            num: u32,
+            parent: u32,
+            opacity: f32,
+            blend: u32,
+            flags: u8,
+            adjust: Option<Adjust>,
+            look: &'a [u8],
+            fill: Option<Fill>,
+        }
+        // All of it is read before any layer is touched: a damaged event changes nothing.
+        let mut told = Vec::new();
         for _ in 0..take_u32(b)? {
             let (num, parent, [opacity], blend, flags) = (take_u32(b)?, take_u32(b)?, floats(b)?, take_u32(b)?, take(b, 1)?[0]);
             let len = take_u32(b)? as usize;
             let adjust = take(b, len)?;
-            let len2 = take_u32(b)? as usize;
-            let look = take(b, len2)?;
+            let len = take_u32(b)? as usize;
+            let look = take(b, len)?;
             let fill = match flags & 64 != 0 {
                 true => Some(take_u32(b)?).filter(|&n| n != SAME),
                 false => None,
@@ -986,28 +1025,37 @@ impl Replay {
                 Some(n) => Some(Fill::decode(take(b, n as usize)?)?),
                 None => None,
             };
-            let mut l = match old.iter().position(|l| l.id == num as u64) {
+            let adjust = if adjust.is_empty() { None } else { Some(Adjust::decode(adjust)?) };
+            told.push(Told { num, parent, opacity, blend, flags, adjust, look, fill });
+        }
+        let c = &mut self.canvas;
+        let mut old: Vec<Layer> = std::mem::take(&mut c.layers);
+        for t in told {
+            let flags = t.flags;
+            let mut l = match old.iter().position(|l| l.id == t.num as u64) {
                 Some(k) => old.swap_remove(k),
                 None if flags & 8 != 0 => c.create_group(gpu, ""),
-                None if fill.is_some() => c.create_fill(gpu, "", fill.clone()?),
-                None if len > 0 => c.create_adjust(gpu, "", Adjust::decode(adjust)?),
-                None => c.create_layer(gpu, "", None),
+                None => match (&t.fill, &t.adjust) {
+                    (Some(f), _) => c.create_fill(gpu, "", f.clone()),
+                    (None, Some(a)) => c.create_adjust(gpu, "", a.clone()),
+                    (None, None) => c.create_layer(gpu, "", None),
+                },
             };
-            if let (Some(a), true) = (&mut l.adjust, len > 0) {
-                **a = Adjust::decode(adjust)?;
-                gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &Depth::U8.pack(&a.table(Depth::U8)), 4);
+            if let (Some(now), Some(a)) = (&mut l.adjust, t.adjust) {
+                **now = a;
+                gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &Depth::U8.pack(&now.table(Depth::U8)), 4);
             }
-            (l.opacity, l.blend) = (opacity, blend.min(crate::io::LAST_BLEND));
+            (l.opacity, l.blend) = (t.opacity.clamp(0.0, 1.0), t.blend.min(crate::io::LAST_BLEND));
             (l.visible, l.lock_alpha, l.clip, l.mask_on) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 32 != 0);
             if (flags & 16 != 0) != l.mask.is_some() {
                 l.mask = (flags & 16 != 0).then(|| Tex::mask(&gpu.device, "layer mask", c.w, c.h));
             }
-            (l.id, l.parent) = (num as u64, parent as u64);
+            (l.id, l.parent) = (t.num as u64, t.parent as u64);
             c.layers.push(l);
-            if let Some(f) = fill {
-                c.set_fill(gpu, num as u64, f);
+            if let Some(f) = t.fill {
+                c.set_fill(gpu, t.num as u64, f);
             }
-            c.set_style(c.layers.len() - 1, if look.is_empty() { None } else { Style::decode(look) });
+            c.set_style(c.layers.len() - 1, if t.look.is_empty() { None } else { Style::decode(t.look) });
         }
         // A group sits above its layers, so a damaged file cannot make a circle.
         for i in 0..c.layers.len() {

@@ -22,7 +22,7 @@ Interface in a clean IDE style:
 
 - [x] One accent colour, 1 px lines, 4/8 px spacing, own line icons, dark and light theme
 - [x] Dock with tab groups that can be dragged, folded and hidden; the layout is kept
-- [x] Command palette (Ctrl+Shift+P) over every command, tool, filter and menu entry
+- [x] Command palette (Ctrl+Shift+P) over every command, tool and filter
 - [x] Status bar with size, colour space, memory, rotation and zoom
 - [x] Own title bar and window frame with menu, search and window buttons, keeping snap,
       resize and the Windows 11 shadow
@@ -36,49 +36,57 @@ Painting and files:
 - [x] Reference image in the dock, click to pick colours
 - [x] Pulled string stabiliser
 - [x] Lasso fill (enclose and fill)
-- [ ] Fixes from tablet and graphics card reports
 - [x] Clipping masks in exported PSD checked in other apps and fixed if needed
   (the file is right; Krita 5.3 does not read the clipping flag from any PSD)
 - [x] ZIP compressed PSD layers can be opened
 
-## 0.3: non-destructive editing and better brushes
+## 0.3: layers that stay editable, colour, files and animation
 
-- [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
-- [x] Adjustment layers and layer masks in PSD files
-- [x] Liquify
-- [x] ABR brush import
+Painting:
+
+- [x] ABR brush import, with dynamics, dual brush and textures
 - [x] Opacity from pressure, separate from flow
 - [x] Colour dynamics (hue and value jitter per dab)
 - [x] Wet colour mixing (paint picks up colour)
+- [x] Dual brush and texture modes
 - [x] Radial symmetry with 2 to 16 axes, centre can be moved
+- [x] Ellipse, curve and ruler assistants, wrap around mode
 - [x] Clone stamp and healing brush
-- [x] Polygonal lasso, quick mask
+- [x] Dodge, burn and sponge
+- [x] Liquify
+- [x] Polygonal lasso, quick mask, colour range selection
+- [x] Content aware fill with classic patch matching
+- [x] Second view of the same document
+- [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 
-## 0.4: layers, colour and files
+Layers:
 
+- [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
 - [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [x] Layer styles: stroke, drop shadow, glow, inner shadow, colour overlay
-- [x] Colour management with ICC profiles, soft proofing
-- [x] ORA and KRA, TIFF and WebP
-- [x] Second view of the same document
-- [x] Frame animation with a timeline
-- [x] Onion skin
-
-## Later
-
-- [ ] Linux and macOS
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
 - [x] Shape layers: lines, shapes and curves edited with the path tool
+
+Colour and files:
+
+- [x] Adjustment layers and layer masks in PSD files
+- [x] Colour management with ICC profiles, soft proofing
 - [x] 16 and 32 bit per channel
 - [x] CMYK export and import
-- [x] Ellipse, curve and ruler assistants, wrap around mode
-- [x] Dodge, burn and sponge
-- [x] Dual brush and texture modes, also from .abr files
-- [x] Colour range selection
-- [x] Content aware fill with classic patch matching
+- [x] ORA and KRA, TIFF and WebP
+
+Animation:
+
+- [x] Frame animation with a timeline, onion skin
+- [x] Export as GIF, animated PNG and PNG sequence
 - [x] Time lapse recording (replays the strokes, so it needs almost no memory)
-- [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
+
+## Later
+
+- [ ] Fixes from tablet and graphics card reports
+- [ ] PSD files with adjustment layers, styles and fills checked in Photoshop itself
+- [ ] Linux and macOS
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing
 - [ ] Translations

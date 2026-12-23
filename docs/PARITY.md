@@ -10,10 +10,13 @@ what painters working with a pen tablet miss first when they switch.
 - **Done**: fude has it.
 - **Not planned**: left out on purpose. fude has no AI features, not even with local models.
 
-Built first: fill that closes gaps, reference images, pulled string stabiliser, then lasso
-fill, then adjustment layers, liquify and ABR brush import. They touch line art and
-painting in every session and cost no memory until used. Every P1 item is done; next in
-line are the P2 items.
+Every P1 item is done, and Linux and macOS are what is left of P2. "Done" means the feature
+is there and in daily reach, not that every option of the other two programs is: what is
+missing stands in the row.
+
+There was no Photoshop at hand to try files in. What fude writes into PSD files follows
+Adobe's format description and reads back in fude the way it was; Photoshop itself has not
+opened adjustment layers, layer styles or fill layers from fude yet.
 
 ## Painting
 
@@ -30,7 +33,7 @@ line are the P2 items.
 | Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
 | Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | yes: smudge brushes with a paint load; the brush colour mixes with the paint it drags along and runs out along the stroke ("Wet Mix" preset) | Done |
 | Dual brush, texture per tip | yes | yes (masked brush) | yes: second tip with own size, hardness, spacing, scatter and mode, saved with the preset; the texture belongs to the first tip | Done |
-| Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
+| Brush presets, saved | yes | yes | yes, 16 brushes and 3 erasers, saved to a file | Done |
 | ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); from version 6 on also computed round brushes, size, angle, scatter, flow, opacity and colour dynamics, dual brush and texture with its pattern. Not taken over: fade and wheel control, roundness and flow jitter, flips, noise, wet edges, bristle and erodible tips | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
@@ -68,9 +71,9 @@ line are the P2 items.
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
-| Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels | Done |
-| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
-| Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels | Done |
+| Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels; every other format gets pixels | Done |
+| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups; OpenRaster gets the finished pixels | Done |
+| Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels, and smart objects in PSD files open as pixels | Done |
 | Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize. Not yet: dashes, joining shapes other than holes, SVG, text as shapes; other formats get their pixels | Done |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
 
@@ -97,7 +100,7 @@ line are the P2 items.
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
-| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
+| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every picture format (a GIF becomes sRGB), assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
 | 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animation only works in 8 bit documents | Done |
 | CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
@@ -108,7 +111,7 @@ line are the P2 items.
 | Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated; fill, file and shape layers stand still until rasterized | Done |
 | Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
 | Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
-| Time lapse recording | no | yes (recorder, keeps pictures) | yes, keeps the strokes and paints them again: GIF, animated PNG, PNG sequence | Done |
+| Time lapse recording | no | yes (recorder, keeps pictures) | yes, off until started: keeps the strokes, up to 64 MB, and paints them again as GIF, animated PNG or PNG sequence. No video | Done |
 
 ## Files and workflow
 
@@ -116,13 +119,13 @@ line are the P2 items.
 |---|---|---|---|---|
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8, 16 and 32 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
-| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out | Done |
+| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out. Not tried in Photoshop itself, whose formulas differ a little for some kinds | Done |
 | Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
-| OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
+| OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks, clipping, layer styles and fill layers baked into the pixels. OpenRaster has no adjustment layers: they are left out and named, only the flat picture in the file shows them | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
-| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK through its profile) and write (8 bit, lossless, transparency, CMYK for print) | Done |
+| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK through its profile; not JPEG or fax compressed, BigTIFF, Lab or YCbCr) and write (8 bit, lossless, transparency, CMYK for print) | Done |
 | WebP | yes | yes | yes, read lossy and lossless, write lossless with transparency; no lossy export, animated files open with their first frame | Done |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Histogram panel | yes | yes | yes: brightness, colours, each channel, mean, middle and clipped share, of the picture or the selection, from up to 512 x 512 evenly spaced pixels | Done |
@@ -140,7 +143,7 @@ line are the P2 items.
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
 | Windows Ink | yes | yes | yes | Done |
-| Wintab with full pressure range | yes | yes | yes, 8192 levels | Done |
+| Wintab with full pressure range | yes | yes | yes, every level the driver offers, often 8192 | Done |
 | Left handed mode without the driver | no | no | yes | Done |
 | Pen button actions | driver | yes | pan, eyedropper, eraser, rotate or pop-up palette | Done |
 | Eraser end of the pen | yes | yes | yes | Done |

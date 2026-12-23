@@ -227,7 +227,7 @@ impl Vector {
     }
 
     /// The edges of the filled area and of the line.
-    fn edges(&self) -> [Edges; 2] {
+    pub(crate) fn edges(&self) -> [Edges; 2] {
         let (mut fill, mut line) = (Edges::new(self.holes), Edges::new(false));
         let r = self.width * 0.5;
         for p in &self.paths {
@@ -258,29 +258,7 @@ impl Vector {
         let (w, h) = (r.w() as usize, r.h() as usize);
         e.iter_mut().for_each(|e| e.place(&r));
         let mut out = vec![0u8; w * h * 4];
-        let (fill, line) = (self.fill, self.line);
-        let band = |y0: usize, out: &mut [u8]| {
-            let mut scans = [Scan::new(&e[0], y0, w), Scan::new(&e[1], y0, w)];
-            for (k, row) in out.chunks_exact_mut(w * 4).enumerate() {
-                let any = scans.each_mut().map(|s| s.row(y0 + k));
-                if any == [false; 2] {
-                    continue;
-                }
-                let (f, l) = (&scans[0].cov, &scans[1].cov);
-                // Most pixels are covered like the one before: inside or outside.
-                let (mut was, mut now) = ((0.0, 0.0), [0; 4]);
-                for ((px, &lc), &fc) in row.as_chunks_mut::<4>().0.iter_mut().zip(l).zip(f) {
-                    if (lc, fc) != was {
-                        was = (lc, fc);
-                        let lc = lc.min(1.0);
-                        let fc = fc.min(1.0) * (1.0 - lc);
-                        let c = |k: usize| ((line[k] * lc + fill[k] * fc) * 255.0 + 0.5) as u8;
-                        now = [c(0), c(1), c(2), ((lc + fc) * 255.0 + 0.5) as u8];
-                    }
-                    *px = now;
-                }
-            }
-        };
+        let band = |y0: usize, out: &mut [u8]| self.rows(&e, [0, y0], w, out);
         // Small shapes on this thread, big ones on up to four.
         let n = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4)) };
         let rows = h.div_ceil(n);
@@ -296,6 +274,32 @@ impl Vector {
             }
         });
         Some((r, out))
+    }
+
+    /// Works out the pixels of a box `w` wide with its corner at `at`, `out` has room for
+    /// and holds nothing yet. The edges know their places already.
+    pub(crate) fn rows(&self, e: &[Edges; 2], at: [usize; 2], w: usize, out: &mut [u8]) {
+        let (fill, line) = (self.fill, self.line);
+        let mut scans = e.each_ref().map(|e| Scan::new(e, at, w));
+        for (k, row) in out.chunks_exact_mut(w * 4).enumerate() {
+            let any = scans.each_mut().map(|s| s.row(at[1] + k));
+            if any == [false; 2] {
+                continue;
+            }
+            let (f, l) = (&scans[0].cov, &scans[1].cov);
+            // Most pixels are covered like the one before: inside or outside.
+            let (mut was, mut now) = ((0.0, 0.0), [0; 4]);
+            for ((px, &lc), &fc) in row.as_chunks_mut::<4>().0.iter_mut().zip(l).zip(f) {
+                if (lc, fc) != was {
+                    was = (lc, fc);
+                    let lc = lc.min(1.0);
+                    let fc = fc.min(1.0) * (1.0 - lc);
+                    let c = |k: usize| ((line[k] * lc + fill[k] * fc) * 255.0 + 0.5) as u8;
+                    now = [c(0), c(1), c(2), ((lc + fc) * 255.0 + 0.5) as u8];
+                }
+                *px = now;
+            }
+        }
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) {
@@ -334,17 +338,17 @@ impl Vector {
 
 /// One straight edge going down, `dir` says which way it was drawn.
 #[derive(Clone, Copy)]
-struct Edge {
-    x: f32,
-    y0: f32,
-    y1: f32,
+pub(crate) struct Edge {
+    pub x: f32,
+    pub y0: f32,
+    pub y1: f32,
     /// How far x moves per pixel down.
-    dx: f32,
-    dir: i32,
+    pub dx: f32,
+    pub dir: i32,
 }
 
-struct Edges {
-    v: Vec<Edge>,
+pub(crate) struct Edges {
+    pub v: Vec<Edge>,
     even_odd: bool,
 }
 
@@ -462,7 +466,7 @@ impl Edges {
         self.polygon(&poly, true);
     }
 
-    fn bounds(&self) -> IRect {
+    pub fn bounds(&self) -> IRect {
         let (mut a, mut b) = ([f32::MAX; 2], [f32::MIN; 2]);
         for e in &self.v {
             let x1 = e.x + e.dx * (e.y1 - e.y0);
@@ -476,7 +480,7 @@ impl Edges {
     }
 
     /// Counts from the corner of `r` from now on, in order from top to bottom.
-    fn place(&mut self, r: &IRect) {
+    pub fn place(&mut self, r: &IRect) {
         let h = r.h() as f32;
         for e in &mut self.v {
             (e.x, e.y0, e.y1) = (e.x - r.x0 as f32, e.y0 - r.y0 as f32, e.y1 - r.y0 as f32);
@@ -492,6 +496,10 @@ const SUB: usize = 16;
 /// Goes through the edges row by row and works out how much of every pixel is covered.
 struct Scan<'a> {
     e: &'a Edges,
+    /// Where the row starts.
+    x0: f32,
+    /// Edges left of every row: they only turn the count.
+    left: Vec<Edge>,
     next: usize,
     live: Vec<Edge>,
     cross: Vec<(f32, i32)>,
@@ -499,37 +507,72 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    fn new(e: &'a Edges, y0: usize, w: usize) -> Self {
+    fn new(e: &'a Edges, [x0, y0]: [usize; 2], w: usize) -> Self {
         let next = e.v.partition_point(|e| e.y0 < y0 as f32);
-        let live = e.v[..next].iter().filter(|e| e.y1 > y0 as f32).copied().collect();
-        Self { e, next, live, cross: Vec::new(), cov: vec![0.0; w + 2] }
+        let mut s = Self { e, x0: x0 as f32, left: Vec::new(), next, live: Vec::new(), cross: Vec::new(), cov: vec![0.0; w + 2] };
+        e.v[..next].iter().filter(|e| e.y1 > y0 as f32).for_each(|e| s.add(*e));
+        s
+    }
+
+    /// Takes in an edge that begins; one right of every row changes nothing.
+    fn add(&mut self, e: Edge) {
+        let (a, b) = (e.x - self.x0, e.x + (e.y1 - e.y0) * e.dx - self.x0);
+        if a.max(b) <= 0.0 {
+            self.left.push(e);
+        } else if a.min(b) < (self.cov.len() - 2) as f32 {
+            self.live.push(e);
+        }
     }
 
     /// Fills `cov` for row `y`. False when nothing is there.
     fn row(&mut self, y: usize) -> bool {
         let (top, w) = (y as f32, self.cov.len() - 2);
         while let Some(e) = self.e.v.get(self.next).filter(|e| e.y0 < top + 1.0) {
-            self.live.push(*e);
+            self.add(*e);
             self.next += 1;
         }
         self.live.retain(|e| e.y1 > top);
+        self.left.retain(|e| e.y1 > top);
         self.cov.fill(0.0);
-        if self.live.is_empty() {
+        if self.live.is_empty() && self.left.is_empty() {
             return false;
         }
         const K: f32 = 1.0 / SUB as f32;
-        for k in 0..SUB {
-            let sy = top + (k as f32 + 0.5) * K;
+        let at = |k: usize| top + (k as f32 + 0.5) * K;
+        // The count at the row's start for every sub-line. Most edges go right through.
+        let (mut all, mut some) = (0, [0; SUB]);
+        for e in &self.left {
+            if e.y0 <= at(0) && at(SUB - 1) < e.y1 {
+                all += e.dir;
+            } else {
+                some.iter_mut().enumerate().filter(|(k, _)| e.y0 <= at(*k) && at(*k) < e.y1).for_each(|(_, n)| *n += e.dir);
+            }
+        }
+        for (k, some) in some.into_iter().enumerate() {
+            let sy = at(k);
             self.cross.clear();
-            self.cross.extend(self.live.iter().filter(|e| e.y0 <= sy && sy < e.y1).map(|e| (e.x + (sy - e.y0) * e.dx, e.dir)));
+            let mut wind = all + some;
+            if self.e.even_odd {
+                wind &= 1;
+            }
+            for e in self.live.iter().filter(|e| e.y0 <= sy && sy < e.y1) {
+                let x = e.x + (sy - e.y0) * e.dx - self.x0;
+                if x <= 0.0 {
+                    // Left of the row it only counts, in any order.
+                    wind = if self.e.even_odd { wind ^ 1 } else { wind + e.dir };
+                } else if x < w as f32 {
+                    self.cross.push((x, e.dir));
+                }
+            }
             self.cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut wind = 0;
+            if wind != 0 {
+                self.cov[0] += K;
+            }
             for &(x, dir) in &self.cross {
                 let was = wind != 0;
                 wind = if self.e.even_odd { wind ^ 1 } else { wind + dir };
                 if was != (wind != 0) {
                     // Everything right of x counts (or stops to): the sum below spreads it.
-                    let x = x.clamp(0.0, w as f32);
                     let i = x as usize;
                     let (s, f) = (if was { -K } else { K }, x - i as f32);
                     self.cov[i] += s * (1.0 - f);

@@ -457,6 +457,33 @@ mod tests {
         }
     }
 
+    /// docs/SHORTCUTS.md has a row for every command, with the keys of both sets, and no
+    /// row for a command that does not exist.
+    #[test]
+    fn the_shortcut_list_is_right() {
+        let doc = include_str!("../docs/SHORTCUTS.md");
+        let mut rows: HashMap<&str, (&str, &str)> = HashMap::new();
+        for l in doc.lines().filter(|l| l.starts_with("| ")) {
+            let c: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
+            if let [name, _, _, ps, krita] = c[..] {
+                if name != "Command" {
+                    assert!(rows.insert(name, (ps, krita)).is_none(), "{name} is listed twice");
+                }
+            }
+        }
+        for c in commands() {
+            let name = c.label.strip_prefix("Blend mode: ").unwrap_or(c.label);
+            let (ps, krita) = rows.remove(name).unwrap_or_else(|| panic!("{name} is missing"));
+            for (p, said) in [(Profile::Photoshop, ps), (Profile::Krita, krita)] {
+                let keys = split(c.default_for(p)).join(", ");
+                // A remark can follow in brackets.
+                let said = said.split(" (").next().unwrap_or(said);
+                assert_eq!(said, if keys.is_empty() { "-" } else { &keys }, "{name}, {p:?}");
+            }
+        }
+        assert!(rows.is_empty(), "no such commands: {:?}", rows.keys());
+    }
+
     #[test]
     fn krita_profile_follows_krita() {
         let k = |id: &str| commands().into_iter().find(|c| c.id == id).unwrap().default_for(Profile::Krita);

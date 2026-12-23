@@ -53,6 +53,7 @@ mod tint;
 mod tips;
 mod timeline;
 mod tone;
+mod patch;
 mod patchmatch;
 mod pen;
 mod quickmask;
