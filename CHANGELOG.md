@@ -93,8 +93,7 @@
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
 - TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
-  bit pictures in RGB, grey, palette and CMYK (without a colour profile), and TIFF pictures
-  can be reference images.
+  bit pictures in RGB, grey, palette and CMYK, and TIFF pictures can be reference images.
 - WebP opens (lossy and lossless) and exports without loss, with transparency. Of an animated
   file the first frame opens, and the status line says so.
 - PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
@@ -115,6 +114,9 @@
   View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
+- CMYK: File, Export for print (CMYK) writes the flat picture as TIFF or PSD in the inks of
+  a printer profile, which is stored in the file. CMYK files in both formats open through
+  their own profile and become sRGB; PSD files keep their layers. The document stays RGB.
 
 ### Fixed
 

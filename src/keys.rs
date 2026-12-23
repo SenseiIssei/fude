@@ -79,6 +79,7 @@ pub fn commands() -> Vec<Cmd> {
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
         c("export_tiff", "File", "Export TIFF", "", "", Act(A::ExportTiff)),
         c("export_webp", "File", "Export WebP", "", "", Act(A::ExportWebp)),
+        c("export_cmyk", "File", "Export for print (CMYK)", "", "", Act(A::Color(crate::color::Cmd::Press))),
         c("close", "File", "Close", "Ctrl+W", "=", Act(A::Close)),
         c("prefs", "File", "Preferences", "Ctrl+K", "=", Act(A::Preferences)),
         c("quit", "File", "Quit", "Ctrl+Q", "=", Act(A::Quit)),

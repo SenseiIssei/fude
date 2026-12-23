@@ -68,7 +68,8 @@ Painting and files:
 
 - [ ] Linux and macOS
 - [ ] Fill layers, vector layers, file layers
-- [ ] 16 and 32 bit per channel, CMYK
+- [ ] 16 and 32 bit per channel
+- [x] CMYK export and import
 - [x] Ellipse, curve and ruler assistants, wrap around mode
 - [x] Dodge, burn and sponge
 - [x] Dual brush and texture modes, also from .abr files

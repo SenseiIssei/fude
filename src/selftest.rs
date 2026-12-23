@@ -1543,6 +1543,7 @@ impl App {
                 ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
                 ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),
                 ("proof-setup", Some(A::Color(crate::color::Cmd::ProofSetup))),
+                ("export-cmyk", Some(A::Color(crate::color::Cmd::Press))),
                 ("shortcuts", Some(A::Shortcuts)),
                 ("about", Some(A::About)),
                 ("save-workspace", Some(A::SaveWorkspaceDialog)),

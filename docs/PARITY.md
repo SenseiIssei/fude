@@ -99,7 +99,7 @@ line are the P2 items.
 | Text | yes | yes | yes, including Japanese | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert, matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
 | 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
-| CMYK | yes | yes | no | P3 |
+| CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
 ## Animation
 
@@ -122,7 +122,7 @@ line are the P2 items.
 | PNG, JPEG export | yes | yes | yes | Done |
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
-| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
+| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK through its profile) and write (8 bit, lossless, transparency, CMYK for print) | Done |
 | WebP | yes | yes | yes, read lossy and lossless, write lossless with transparency; no lossy export, animated files open with their first frame | Done |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Histogram panel | yes | yes | yes: brightness, colours, each channel, mean, middle and clipped share, of the picture or the selection, from up to 512 x 512 evenly spaced pixels | Done |

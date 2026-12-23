@@ -168,6 +168,68 @@ impl App {
         self.display.plain();
     }
 
+    /// CMYK files for the same press: the ink in them, and opened again they look like the proof.
+    fn press_checks(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        // Colour, ink (LittleCMS), what the press makes of it (as in the proof).
+        const PATCH: [([u8; 3], [u8; 4], [u8; 3]); 3] = [
+            ([200, 100, 50], [29, 183, 214, 4], [209, 98, 54]),
+            ([128, 128, 128], [63, 53, 50, 88], [140, 134, 129]),
+            ([255, 255, 255], [2, 4, 5, 0], [255, 250, 247]),
+        ];
+        let file = Path::new("C:/Windows/System32/spool/drivers/color/RSWOP.icm");
+        if !file.exists() {
+            check(r, true, "CMYK export skipped: Windows' RSWOP.icm is not here");
+            return;
+        }
+        for (psd, name) in [(false, "press.tif"), (true, "press.psd")] {
+            // The third patch is a hole in the picture: paper.
+            self.new_document(240, 160, None);
+            self.canvas.active = 0;
+            for (i, p) in PATCH[..2].iter().enumerate() {
+                let x = i as f32 * 80.0;
+                self.fill_rect([x, 0.0], [x + 80.0, 160.0], p.0.map(|v| v as f32 / 255.0));
+            }
+            self.test_frame();
+            self.color_cmd(super::super::color::Cmd::Press);
+            if let Dialog::Press(d) = &mut self.dialog {
+                d.pick.load_file(file);
+                d.psd = psd;
+            }
+            self.test_frame();
+            let chosen = match &mut self.dialog {
+                Dialog::Press(d) => d.pick.chosen().flatten(),
+                _ => None,
+            };
+            self.dialog = Dialog::None;
+            let Some(profile) = chosen else {
+                check(r, false, "the CMYK export dialog takes a press profile");
+                continue;
+            };
+            let path = dir.join(name);
+            let _ = std::fs::remove_file(&path);
+            let t0 = std::time::Instant::now();
+            self.export_press(path.clone(), crate::cmyk::Press { profile, intent: Intent::Relative, bpc: true }, psd);
+            let done = self.save_rx.recv_timeout(std::time::Duration::from_secs(20)).map(|m| m.message).unwrap_or_default();
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let mut ink = Vec::new();
+            if !psd {
+                let _ = crate::tiff::Tiff::open(&path).and_then(|mut t| t.decode(|_, y, row| if y == 80 { ink = row.to_vec() }));
+            }
+            let ink: Vec<[u8; 4]> = [0, 1, 2].iter().filter_map(|i| ink.get((40 + i * 80) * 4..)?.first_chunk().copied()).collect();
+            let inked = psd || ink.len() == 3 && ink.iter().zip(PATCH).all(|(a, p)| a.iter().zip(p.1).all(|(a, b)| a.abs_diff(b) <= 2));
+            self.open_path(path);
+            self.test_frame();
+            self.canvas.active = 0;
+            let look = [0, 1, 2].map(|i| self.layer_px(40 + 80 * i, 80));
+            let ok = look.iter().zip(PATCH).all(|(a, p)| near(*a, p.2, 4));
+            check(
+                r,
+                done.starts_with("Exported") && inked && ok && self.canvas.profile.is_none(),
+                &format!("{name}: SWOP ink {ink:?} as LittleCMS, opened again it looks like the proof {look:?} ({ms:.0} ms, {done})"),
+            );
+        }
+    }
+
     fn color_doc(&mut self, profile: usize) {
         self.new_document(240, 160, Some(FROM.map(|v| v as f32 / 255.0)));
         self.canvas.profile = icc::builtin(profile);
@@ -271,6 +333,7 @@ impl App {
 
         self.display_checks(r, check);
         self.proof_checks(dir, r, check);
+        self.press_checks(dir, r, check);
 
         // ---- Speed: a 4K layer with soft paint.
         let (w, h) = (3840u32, 2160u32);

@@ -65,6 +65,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export OpenRaster ORA | - | - | - | - |
 | Export TIFF | - | - | - | - |
 | Export WebP | - | - | - | - |
+| Export for print (CMYK) | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
 | Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |
