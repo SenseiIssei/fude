@@ -13,7 +13,8 @@ use egui::Ui;
 use crate::app::{Action, App, Dialog, SaveResult};
 use crate::gif::{Gif, bounds};
 use crate::gpu::{self, Gpu};
-use crate::io::{encode_png, file_stem, unpremultiply, write_atomic_with};
+use crate::icc::{self, DocProfile, Intent, Transform};
+use crate::io::{encode_png, encode_png_in, file_stem, unpremultiply, write_atomic_with};
 use crate::lapse::{Replay, Tools};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -32,7 +33,7 @@ impl Kind {
 }
 
 /// How the file gets written.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Spec {
     pub kind: Kind,
     /// Size of the result.
@@ -40,11 +41,14 @@ pub struct Spec {
     pub h: u32,
     pub fps: u32,
     pub looped: bool,
+    /// What the file's colours mean. PNG files say so; a GIF cannot and is always sRGB.
+    pub profile: DocProfile,
 }
 
 enum Msg {
-    /// Premultiplied pixels of the whole picture, its size, and how many frames it stays.
-    Frame(Vec<u8>, [u32; 2], u32),
+    /// Premultiplied pixels of the whole picture, its size, what its colours mean, and how
+    /// many frames it stays.
+    Frame(Vec<u8>, [u32; 2], DocProfile, u32),
     End,
 }
 
@@ -71,7 +75,7 @@ enum Source {
 /// Animated PNG: ordinary PNG data with frame headers around it.
 struct Apng<'a> {
     out: &'a mut BufWriter<File>,
-    spec: Spec,
+    spec: &'a Spec,
     seq: u32,
     frames: u32,
     base: Vec<u8>,
@@ -130,7 +134,7 @@ impl Apng<'_> {
         let [x0, y0, x1, y1] = if first { [0, 0, w, h] } else { bounds(w, h, |i| px[i * 4..i * 4 + 4] != self.base[i * 4..i * 4 + 4]).unwrap_or([0, 0, 1, 1]) };
         let (fw, fh) = (x1 - x0, y1 - y0);
         let png = if first {
-            encode_png(&px, w, h)
+            encode_png_in(&px, w, h, &self.spec.profile)
         } else {
             let mut part = Vec::with_capacity((fw * fh * 4) as usize);
             for y in y0..y1 {
@@ -145,6 +149,9 @@ impl Apng<'_> {
             let head = chunks(&png).find(|c| c.0 == b"IHDR").ok_or_else(|| io::Error::other("no PNG header"))?;
             chunk(self.out, b"IHDR", &[head.1])?;
             self.actl()?;
+            for c in chunks(&png).filter(|c| c.0 == b"iCCP") {
+                chunk(self.out, b"iCCP", &[c.1])?;
+            }
         }
         let mut f = Vec::with_capacity(26);
         for v in [self.seq, fw, fh, x0, y0] {
@@ -201,13 +208,24 @@ fn fit(px: Vec<u8>, from: [u32; 2], to: [u32; 2]) -> Option<Vec<u8>> {
 }
 
 /// Takes frames until the end; an error when the other side gave up.
-fn each(rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn(), mut f: impl FnMut(Vec<u8>, u32) -> io::Result<()>) -> io::Result<()> {
+fn each(rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn(), mut f: impl FnMut(Vec<u8>, u32) -> io::Result<()>) -> io::Result<()> {
+    // Pictures come in the document's colours, in a time lapse also in those it had before.
+    let mut turn: Option<(DocProfile, Transform)> = None;
     loop {
         match rx.recv() {
-            Ok(Msg::Frame(mut px, from, n)) => {
+            Ok(Msg::Frame(mut px, from, profile, n)) => {
                 wake();
                 if from != [spec.w, spec.h] {
                     px = fit(px, from, [spec.w, spec.h]).ok_or_else(|| io::Error::other("frame has the wrong size"))?;
+                }
+                if profile != spec.profile {
+                    if turn.as_ref().is_none_or(|t| t.0 != profile) {
+                        let t = Transform::new(&icc::or_srgb(&profile), &icc::or_srgb(&spec.profile), Intent::Relative, true).map_err(io::Error::other)?;
+                        turn = Some((profile, t));
+                    }
+                    if let Some((_, t)) = &turn {
+                        t.premul8(&mut px);
+                    }
                 }
                 unpremultiply(&mut px);
                 f(px, n)?;
@@ -219,7 +237,7 @@ fn each(rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn(), mut f: impl FnMut(Vec<u
 }
 
 /// Writes a sequence into a new folder named after `path`; returns the folder.
-fn sequence(path: &Path, rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn()) -> Result<PathBuf, String> {
+fn sequence(path: &Path, rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn()) -> Result<PathBuf, String> {
     let name = file_stem(path);
     // Never into a folder that is there already: its files are not ours.
     let dir = (1..)
@@ -230,7 +248,7 @@ fn sequence(path: &Path, rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn()) -> Res
     let mut n = 0u32;
     let file = |k: u32| dir.join(format!("{name}_{k:04}.png"));
     let r = each(rx, spec, wake, |px, ticks| {
-        let png = encode_png(&px, spec.w, spec.h).map_err(io::Error::other)?;
+        let png = encode_png_in(&px, spec.w, spec.h, &spec.profile).map_err(io::Error::other)?;
         for _ in 0..ticks {
             n += 1;
             std::fs::write(file(n), &png)?;
@@ -250,7 +268,7 @@ fn sequence(path: &Path, rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn()) -> Res
 }
 
 /// The writing side. Returns what was written.
-fn write(path: &Path, rx: &Receiver<Msg>, spec: Spec, wake: &dyn Fn()) -> Result<PathBuf, String> {
+fn write(path: &Path, rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn()) -> Result<PathBuf, String> {
     match spec.kind {
         Kind::Png => return sequence(path, rx, spec, wake),
         Kind::Gif => write_atomic_with(path, |out| {
@@ -302,6 +320,7 @@ impl App {
             self.say("Too large for a GIF");
             return;
         }
+        let profile = if kind == Kind::Gif { None } else { self.canvas.profile.clone() };
         if let Some(secs) = secs {
             self.canvas.lapse_flush(&self.gpu, true);
             let Some(data) = self.canvas.lapse_data() else {
@@ -311,7 +330,7 @@ impl App {
             // GIF times are hundredths of a second: 20 a second is exact.
             let fps = if kind == Kind::Gif { 20 } else { 24 };
             let replay = Box::new(Replay::new(&self.gpu, data));
-            let tx = self.spawn_writer(path, Spec { kind, w, h, fps, looped: true });
+            let tx = self.spawn_writer(path, Spec { kind, w, h, fps, looped: true, profile });
             self.frame_export = Some(Export { tx, held: None, source: Source::Lapse(replay, fps * 2), next: 0, len: (secs.max(1) * fps) as usize });
             self.dialog = Dialog::ExportFrames { kind, pct, secs: Some(secs) };
             self.window.request_redraw();
@@ -329,7 +348,7 @@ impl App {
                 _ => list.push((f, 1)),
             }
         }
-        let tx = self.spawn_writer(path, Spec { kind, w, h, fps: a.fps, looped: a.looped });
+        let tx = self.spawn_writer(path, Spec { kind, w, h, fps: a.fps, looped: a.looped, profile });
         self.frame_export = Some(Export { tx, held: None, next: 0, len: list.len(), source: Source::Timeline { list, back: a.frame } });
         self.dialog = Dialog::ExportFrames { kind, pct, secs };
         self.window.request_redraw();
@@ -340,7 +359,7 @@ impl App {
         let done = self.save_tx.clone();
         let window = self.window.clone();
         let _ = std::thread::Builder::new().name("frames".into()).spawn(move || {
-            let message = match write(&path, &rx, spec, &|| window.request_redraw()) {
+            let message = match write(&path, &rx, &spec, &|| window.request_redraw()) {
                 Ok(p) => format!("Exported {}", p.display()),
                 Err(e) if e == "cancelled" => "Export cancelled".into(),
                 Err(e) => format!("Export failed: {e}"),
@@ -368,7 +387,7 @@ impl App {
                         let (f, n) = list[e.next];
                         e.next += 1;
                         self.canvas.anim_goto(&self.gpu, f);
-                        Msg::Frame(self.canvas.read_composite(&mut self.gpu), [self.canvas.w, self.canvas.h], n)
+                        Msg::Frame(self.canvas.read_composite(&mut self.gpu), [self.canvas.w, self.canvas.h], self.canvas.profile.clone(), n)
                     }
                     Source::Lapse(r, hold) => {
                         // Many strokes may fall into one frame: a little at a time, so the
@@ -383,7 +402,7 @@ impl App {
                         }
                         e.next += 1;
                         let n = if e.next == e.len { *hold } else { 1 };
-                        Msg::Frame(r.canvas.read_composite(&mut self.gpu), [r.canvas.w, r.canvas.h], n)
+                        Msg::Frame(r.canvas.read_composite(&mut self.gpu), [r.canvas.w, r.canvas.h], r.canvas.profile.clone(), n)
                     }
                 },
             };
@@ -532,18 +551,18 @@ mod tests {
     #[test]
     fn apng_holds_every_frame() {
         let path = std::env::temp_dir().join(format!("fude-apng-{}.png", std::process::id()));
-        let spec = Spec { kind: Kind::Apng, w: 8, h: 6, fps: 24, looped: true };
+        let spec = Spec { kind: Kind::Apng, w: 8, h: 6, fps: 24, looped: true, profile: None };
         let (tx, rx) = sync_channel(8);
         let frame = |n: usize| (0..48).flat_map(|i| if i == n { [9, 8, 7, 255] } else { [200, 100, 50, 255] }).collect::<Vec<u8>>();
         for n in [0, 1, 1, 9] {
-            tx.send(Msg::Frame(frame(n), [8, 6], 2)).unwrap();
+            tx.send(Msg::Frame(frame(n), [8, 6], None, 2)).unwrap();
         }
         tx.send(Msg::End).unwrap();
-        write(&path, &rx, spec, &|| {}).unwrap();
+        write(&path, &rx, &spec, &|| {}).unwrap();
         let b = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let tags: Vec<String> = chunks(&b).map(|c| String::from_utf8_lossy(c.0).into_owned()).collect();
-        assert_eq!(tags, ["IHDR", "acTL", "fcTL", "IDAT", "fcTL", "fdAT", "fcTL", "fdAT", "IEND"]);
+        assert_eq!(tags, ["IHDR", "acTL", "iCCP", "fcTL", "IDAT", "fcTL", "fdAT", "fcTL", "fdAT", "IEND"]);
         let actl = chunks(&b).nth(1).unwrap().1.to_vec();
         assert_eq!(actl, [0, 0, 0, 3, 0, 0, 0, 0]);
         let f: Vec<Vec<u8>> = chunks(&b).filter(|c| c.0 == b"fcTL").map(|c| c.1.to_vec()).collect();
@@ -553,6 +572,40 @@ mod tests {
         // Still an ordinary PNG for programs that know nothing of frames.
         let first = image::load_from_memory_with_format(&b, image::ImageFormat::Png).unwrap().into_rgba8();
         assert_eq!(first.into_raw(), frame(0));
+    }
+
+    /// 200, 100, 50 in sRGB is 177, 100, 56 in Adobe RGB (LittleCMS).
+    #[test]
+    fn colours_keep_their_meaning() {
+        let dir = std::env::temp_dir().join(format!("fude-frames-icc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let adobe = icc::builtin(2);
+        let run = |kind: Kind, px: [u8; 4], from: DocProfile, to: DocProfile| {
+            let path = dir.join("a.png");
+            let (tx, rx) = sync_channel(4);
+            tx.send(Msg::Frame(px.repeat(4), [2, 2], from, 1)).unwrap();
+            tx.send(Msg::End).unwrap();
+            write(&path, &rx, &Spec { kind, w: 2, h: 2, fps: 12, looped: true, profile: to }, &|| {}).unwrap()
+        };
+        // PNG files keep the numbers and carry the profile.
+        for kind in [Kind::Apng, Kind::Png] {
+            let mut p = run(kind, [177, 100, 56, 255], adobe.clone(), adobe.clone());
+            if kind == Kind::Png {
+                p = p.join("a_0001.png");
+            }
+            let pic = crate::io::import_image(&p).unwrap();
+            assert_eq!(pic.color.profile, adobe, "{kind:?}");
+            assert_eq!(image::open(&p).unwrap().into_rgba8().as_raw()[..4], [177, 100, 56, 255], "{kind:?}");
+            let _ = std::fs::remove_dir_all(p.parent().filter(|d| *d != dir).unwrap_or(&p));
+        }
+        let near = |a: &[u8], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+        // A time lapse from before the document was converted.
+        let p = run(Kind::Apng, [200, 100, 50, 255], None, adobe.clone());
+        assert!(near(&image::open(&p).unwrap().into_rgba8().as_raw()[..3], [177, 100, 56]));
+        // A GIF has no profile: its colour table is sRGB.
+        let b = std::fs::read(run(Kind::Gif, [177, 100, 56, 255], adobe, None)).unwrap();
+        assert!(b.windows(3).any(|w| near(w, [200, 100, 50])) && !b.windows(3).any(|w| w == [177, 100, 56]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -567,10 +620,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fude-seq-{}", std::process::id()));
         for kind in [Kind::Png, Kind::Gif] {
             let (tx, rx) = sync_channel(4);
-            tx.send(Msg::Frame(vec![255; 16], [2, 2], 3)).unwrap();
+            tx.send(Msg::Frame(vec![255; 16], [2, 2], None, 3)).unwrap();
             drop(tx);
             std::fs::create_dir_all(&dir).unwrap();
-            let r = write(&dir.join("walk.png"), &rx, Spec { kind, w: 2, h: 2, fps: 12, looped: false }, &|| {});
+            let r = write(&dir.join("walk.png"), &rx, &Spec { kind, w: 2, h: 2, fps: 12, looped: false, profile: None }, &|| {});
             assert_eq!(r, Err("cancelled".into()));
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }
