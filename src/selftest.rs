@@ -1002,13 +1002,23 @@ impl App {
         check(&mut r, !self.is_dirty(), "document clean after save");
 
         // Exports
-        for (ext, a) in [("png", "png"), ("psd", "psd"), ("jpg", "jpg")] {
+        let merged_ref = self.canvas.read_composite(&mut self.gpu);
+        let mut ora_left = None;
+        let mut ora_ms = 0.0;
+        for (ext, a) in [("png", "png"), ("psd", "psd"), ("jpg", "jpg"), ("ora", "ora")] {
             let p = dir.join(format!("export.{ext}"));
             let _ = std::fs::remove_file(&p);
             let merged = self.canvas.read_composite(&mut self.gpu);
             let res = match a {
                 "png" => crate::io::export_png(&p, merged, self.canvas.w, self.canvas.h),
                 "jpg" => crate::io::export_jpeg(&p, merged, self.canvas.w, self.canvas.h),
+                "ora" => {
+                    let doc = self.collect_doc();
+                    let t0 = Instant::now();
+                    let r = crate::ora::export_ora(&p, &doc, merged).map(|n| ora_left = n.text());
+                    ora_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    r
+                }
                 _ => {
                     let doc = self.collect_doc();
                     crate::io::export_psd(&p, &doc, merged)
@@ -1060,6 +1070,24 @@ impl App {
             &mut r,
             !self.home && (self.canvas.w, self.canvas.h) == (2400, 1500) && pixel_layers > 3 && self.canvas.layers.iter().any(|l| l.group) && self.path.is_none(),
             &format!("PSD opens with its layers and groups ({} layers, {psd_ms:.0} ms), saving will not overwrite it", self.canvas.layers.len()),
+        );
+
+        // The exported OpenRaster file opens as the same picture.
+        let t0 = Instant::now();
+        self.actions.push(Action::OpenPath(dir.join("export.ora")));
+        self.test_frame();
+        let open_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let back = self.canvas.read_composite(&mut self.gpu);
+        let off = back.len() == merged_ref.len() && back.chunks_exact(4).zip(merged_ref.chunks_exact(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| (*x as i32 - *y as i32).abs() > 3)).count() == 0;
+        let ora_kb = std::fs::metadata(dir.join("export.ora")).map(|m| m.len() / 1024).unwrap_or(0);
+        check(
+            &mut r,
+            off && self.canvas.layers.iter().any(|l| l.group) && self.path.is_none(),
+            &format!(
+                "OpenRaster: written in {ora_ms:.0} ms ({ora_kb} KB), opens in {open_ms:.0} ms ({} layers) as the same picture; left out: {}",
+                self.canvas.layers.len(),
+                ora_left.unwrap_or_else(|| "nothing".into())
+            ),
         );
 
         self.parity_files(dir, &mut r, &mut check);

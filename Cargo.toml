@@ -22,6 +22,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # Already in the build through png; inflates ZIP compressed PSD layers.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 pollster = "1.0"
+# Already in the build through png; checksums for ZIP entries (OpenRaster files).
+crc32fast = "1.5"
 rfd = "0.18"
 wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 winit = "0.30"

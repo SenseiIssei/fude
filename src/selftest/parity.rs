@@ -15,6 +15,101 @@ impl App {
         self.shortcuts(r, check);
     }
 
+    /// Every blend mode against a reference worked out here on the CPU, two colour pairs
+    /// each; dissolve by how many pixels it lets through at half opacity.
+    fn blend_modes(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let pairs = [([0.2, 0.5, 0.8], [0.9, 0.3, 0.6]), ([0.7, 0.6, 0.1], [0.25, 0.75, 0.4])];
+        let mut bad = Vec::new();
+        let mut worst = 0;
+        for (b, s) in pairs {
+            self.new_document(64, 64, Some(b));
+            self.test_frame();
+            self.actions.push(Action::NewLayer);
+            self.test_frame();
+            self.fill_rect([0.0, 0.0], [64.0, 64.0], s);
+            let i = self.canvas.active;
+            // The inputs as the layers hold them.
+            let px = |c: Option<[f32; 4]>| c.map(|c| [c[0], c[1], c[2]]).unwrap_or_default();
+            let s = px(self.canvas.pick(&mut self.gpu, 10, 10, false));
+            self.canvas.layers[i].visible = false;
+            self.canvas.mark_all_dirty();
+            let b = px(self.canvas.pick(&mut self.gpu, 10, 10, true));
+            self.canvas.layers[i].visible = true;
+            for m in 0..crate::canvas::BLEND_NAMES.len() as u32 {
+                if m == 26 {
+                    continue;
+                }
+                self.canvas.layers[i].blend = m;
+                self.canvas.mark_all_dirty();
+                let got = px(self.canvas.pick(&mut self.gpu, 10, 10, true)).map(|v| (v * 255.0).round() as i32);
+                let want = blend_ref(m, b, s).map(|v| (v * 255.0).round() as i32);
+                let d = (0..3).map(|k| (got[k] - want[k]).abs()).max().unwrap_or(0);
+                worst = worst.max(d);
+                if d > 2 {
+                    bad.push(format!("{} {got:?} want {want:?}", crate::canvas::BLEND_NAMES[m as usize]));
+                }
+            }
+        }
+        // Dissolve at half opacity: about half the pixels show the top colour, the rest the
+        // bottom, nothing in between.
+        let i = self.canvas.active;
+        self.canvas.layers[i].blend = 26;
+        self.canvas.layers[i].opacity = 0.5;
+        self.canvas.mark_all_dirty();
+        let px = self.canvas.read_composite(&mut self.gpu);
+        let top = [64u8, 191, 102];
+        let (mut on, mut mixed) = (0, 0);
+        for p in px.chunks_exact(4) {
+            if p[..3].iter().zip(top).all(|(a, b)| (*a as i32 - b as i32).abs() <= 2) {
+                on += 1;
+            } else if p[..3].iter().zip([179u8, 153, 26]).any(|(a, b)| (*a as i32 - b as i32).abs() > 2) {
+                mixed += 1;
+            }
+        }
+        let share = on as f32 / (px.len() / 4) as f32;
+        check(
+            r,
+            bad.is_empty() && (0.4..0.6).contains(&share) && mixed == 0,
+            &format!(
+                "{} blend modes match the reference within {worst}/255 for two colour pairs {bad:?}; dissolve at 50% shows {:.0}% of pixels, {mixed} in between",
+                crate::canvas::BLEND_NAMES.len(),
+                share * 100.0
+            ),
+        );
+    }
+
+    /// A Krita file with every blend mode in a group: fude's picture against Krita's own
+    /// render of it. Dissolve is left out of the comparison, its noise differs.
+    fn krita_file(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        self.open_path(dir.join("krita-modes.kra"));
+        self.test_frame();
+        let got = self.canvas.read_composite(&mut self.gpu);
+        let want = image::open(dir.join("krita-modes.png")).map(|i| i.into_rgba8().into_raw()).unwrap_or_default();
+        let mut bad = Vec::new();
+        let mut worst = 0;
+        if got.len() == want.len() {
+            let mut got = got;
+            crate::io::unpremultiply(&mut got);
+            for (i, (a, b)) in got.chunks_exact(4).zip(want.chunks_exact(4)).enumerate() {
+                let (x, y) = (i % 40, i / 40);
+                if (33..36).contains(&x) && (10..13).contains(&y) {
+                    continue;
+                }
+                let d = a.iter().zip(b).map(|(p, q)| (*p as i32 - *q as i32).abs()).max().unwrap_or(0);
+                worst = worst.max(d);
+                if d > 3 && bad.len() < 6 {
+                    bad.push(format!("({x},{y}) {a:?} vs {b:?}"));
+                }
+            }
+        }
+        check(
+            r,
+            got_len_ok(&want, self.canvas.w, self.canvas.h) && bad.is_empty() && self.canvas.layers.len() == 29,
+            &format!("Krita file with all 27 blend modes in a group looks as Krita renders it (within {worst}/255) {bad:?}"),
+        );
+    }
+
     /// An Alt+click with the current tool.
     fn alt_click(&mut self, d: [f32; 2]) {
         self.set_test_mods(false, true);
@@ -861,6 +956,8 @@ impl App {
         self.abr_import(dir, r, check);
         self.brush_dynamics(dir, r, check);
         self.clone_heal(dir, r, check);
+        self.blend_modes(r, check);
+        self.krita_file(r, check);
     }
 }
 
@@ -924,4 +1021,77 @@ fn zip_psd(w: u32, h: u32, chans: &[(i16, &[u8], bool)]) -> Vec<u8> {
     be16(&mut f, 0);
     f.extend(std::iter::repeat_n(255u8, (w * h * 3) as usize));
     f
+}
+
+/// Blend mode formulas on the CPU, for checking the shader.
+fn blend_ref(m: u32, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let clip = |c: [f32; 3]| {
+        let l = lum(c);
+        let n = c[0].min(c[1]).min(c[2]);
+        let x = c[0].max(c[1]).max(c[2]);
+        let mut o = c;
+        if n < 0.0 {
+            o = o.map(|v| l + (v - l) * l / (l - n));
+        }
+        if x > 1.0 {
+            o = o.map(|v| l + (v - l) * (1.0 - l) / (x - l));
+        }
+        o
+    };
+    let set_lum = |c: [f32; 3], l: f32| {
+        let d = l - lum(c);
+        clip(c.map(|v| v + d))
+    };
+    let sat = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+    let set_sat = |c: [f32; 3], s: f32| {
+        let n = c[0].min(c[1]).min(c[2]);
+        let x = c[0].max(c[1]).max(c[2]);
+        if x <= n { [0.0; 3] } else { c.map(|v| (v - n) * s / (x - n)) }
+    };
+    match m {
+        14 => return set_lum(set_sat(s, sat(b)), lum(b)),
+        15 => return set_lum(set_sat(b, sat(s)), lum(b)),
+        16 => return set_lum(s, lum(b)),
+        17 => return set_lum(b, lum(s)),
+        24 => return if lum(s) < lum(b) { s } else { b },
+        25 => return if lum(s) > lum(b) { s } else { b },
+        _ => {}
+    }
+    let ch = |b: f32, s: f32| -> f32 {
+        match m {
+            1 => b * s,
+            2 => b + s - b * s,
+            3 => if b <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+            4 => b.min(s),
+            5 => b.max(s),
+            6 => if s >= 1.0 { 1.0 } else { (b / (1.0 - s)).min(1.0) },
+            7 => if s <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / s).min(1.0) },
+            8 => if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) },
+            9 => {
+                if s <= 0.5 {
+                    b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+            }
+            10 => (b - s).abs(),
+            11 => b + s - 2.0 * b * s,
+            12 => (b + s).min(1.0),
+            13 => (b - s).max(0.0),
+            18 => (b + s - 1.0).max(0.0),
+            19 => (b + 2.0 * s - 1.0).clamp(0.0, 1.0),
+            20 => if s <= 0.5 { (1.0 - (1.0 - b) / (2.0 * s)).max(0.0) } else { (b / (2.0 * (1.0 - s))).min(1.0) },
+            21 => if s <= 0.5 { b.min(2.0 * s) } else { b.max(2.0 * s - 1.0) },
+            22 => if b + s >= 1.0 { 1.0 } else { 0.0 },
+            23 => if s <= 0.0 { 1.0 } else { (b / s).min(1.0) },
+            _ => s,
+        }
+    };
+    [ch(b[0], s[0]), ch(b[1], s[1]), ch(b[2], s[2])]
+}
+
+fn got_len_ok(want: &[u8], w: u32, h: u32) -> bool {
+    want.len() == (w * h * 4) as usize && w == 40 && h == 30
 }

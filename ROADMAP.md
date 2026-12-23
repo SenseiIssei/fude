@@ -56,7 +56,7 @@ Painting and files:
 
 ## 0.4: layers, colour and files
 
-- [ ] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
+- [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [ ] Layer styles: stroke, drop shadow, glow
 - [ ] Colour management with ICC profiles, soft proofing
 - [ ] ORA and KRA, TIFF and WebP

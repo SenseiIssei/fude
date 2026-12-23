@@ -716,6 +716,7 @@ dependencies = [
  "ab_glyph",
  "arboard",
  "bytemuck",
+ "crc32fast",
  "egui",
  "egui-wgpu",
  "egui-winit",

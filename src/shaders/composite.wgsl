@@ -82,8 +82,79 @@ fn blend_ch(mode: u32, b: f32, s: f32) -> f32 {
         case 11u: { return b + s - 2.0 * b * s; }
         case 12u: { return min(1.0, b + s); }
         case 13u: { return max(0.0, b - s); }
+        case 18u: { return max(0.0, b + s - 1.0); } // linear burn
+        case 19u: { return clamp(b + 2.0 * s - 1.0, 0.0, 1.0); } // linear light
+        case 20u: { // vivid light: burn below the middle, dodge above
+            if (s <= 0.5) {
+                if (b >= 1.0) { return 1.0; }
+                if (s <= 0.0) { return 0.0; }
+                return max(0.0, 1.0 - (1.0 - b) / (2.0 * s));
+            }
+            if (s >= 1.0) { return select(0.0, 1.0, b > 0.0); }
+            return min(1.0, b / (2.0 * (1.0 - s)));
+        }
+        case 21u: { // pin light
+            if (s <= 0.5) { return min(b, 2.0 * s); }
+            return max(b, 2.0 * s - 1.0);
+        }
+        case 22u: { return select(0.0, 1.0, b + s >= 1.0); } // hard mix
+        case 23u: { // divide
+            if (s <= 0.0) { return select(0.0, 1.0, b > 0.0); }
+            return min(1.0, b / s);
+        }
         default: { return s; }
     }
+}
+
+// Hue, saturation, colour and luminosity as in the W3C compositing spec (what Photoshop
+// and Krita's svg modes do).
+fn lum(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+fn clip_color(c: vec3<f32>) -> vec3<f32> {
+    let l = lum(c);
+    let n = min(c.r, min(c.g, c.b));
+    let x = max(c.r, max(c.g, c.b));
+    var o = c;
+    if (n < 0.0) { o = l + (o - l) * l / max(l - n, 1e-6); }
+    if (x > 1.0) { o = l + (o - l) * (1.0 - l) / max(x - l, 1e-6); }
+    return o;
+}
+
+fn set_lum(c: vec3<f32>, l: f32) -> vec3<f32> {
+    return clip_color(c + (l - lum(c)));
+}
+
+fn sat(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let n = min(c.r, min(c.g, c.b));
+    let x = max(c.r, max(c.g, c.b));
+    if (x <= n) { return vec3(0.0); }
+    return (c - n) * s / (x - n);
+}
+
+fn blend_rgb(mode: u32, b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+    switch mode {
+        case 14u: { return set_lum(set_sat(s, sat(b)), lum(b)); } // hue
+        case 15u: { return set_lum(set_sat(b, sat(s)), lum(b)); } // saturation
+        case 16u: { return set_lum(s, lum(b)); } // colour
+        case 17u: { return set_lum(b, lum(s)); } // luminosity
+        case 24u: { return select(b, s, lum(s) < lum(b)); } // darker colour
+        case 25u: { return select(b, s, lum(s) > lum(b)); } // lighter colour
+        default: { return vec3(blend_ch(mode, b.r, s.r), blend_ch(mode, b.g, s.g), blend_ch(mode, b.b, s.b)); }
+    }
+}
+
+// Dissolve: a fixed random threshold per pixel, so partly covered pixels turn fully on or off.
+fn dissolve(p: vec2<i32>, a: f32) -> f32 {
+    var h = u32(p.x) * 0x9E3779B1u ^ u32(p.y) * 0x85EBCA77u;
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = h ^ (h >> 12u);
+    return select(0.0, 1.0, f32(h & 0xFFFFu) / 65536.0 < a);
 }
 
 fn rgb2hsl(c: vec3<f32>) -> vec3<f32> {
@@ -232,28 +303,30 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (adjust) {
         // Changes the colour below and keeps its coverage.
-        let k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        var k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        if (u.mode == 26u) { k = dissolve(p, k); }
         if (below.a <= 0.0 || k <= 0.0) {
             return below;
         }
         let cb = unpremul(below);
         var cs = adjusted(cb);
-        if (u.mode != 0u) {
-            cs = vec3(blend_ch(u.mode, cb.r, cs.r), blend_ch(u.mode, cb.g, cs.g), blend_ch(u.mode, cb.b, cs.b));
+        if (u.mode != 0u && u.mode != 26u) {
+            cs = blend_rgb(u.mode, cb, cs);
         }
         return vec4(mix(cb, cs, k) * below.a, below.a);
     }
     l = l * mv * ca;
-    let as_ = l.a * u.layer_opacity;
+    var as_ = l.a * u.layer_opacity;
+    if (u.mode == 26u) { as_ = dissolve(p, as_); }
     if (as_ <= 0.0) {
         return below;
     }
     let cs = unpremul(l);
     let ab = below.a;
     var cr = cs;
-    if (u.mode != 0u && ab > 0.0) {
+    if (u.mode != 0u && u.mode != 26u && ab > 0.0) {
         let cb = unpremul(below);
-        let bl = vec3(blend_ch(u.mode, cb.r, cs.r), blend_ch(u.mode, cb.g, cs.g), blend_ch(u.mode, cb.b, cs.b));
+        let bl = blend_rgb(u.mode, cb, cs);
         cr = (1.0 - ab) * cs + ab * bl;
     }
     let co = as_ * cr + below.rgb * (1.0 - as_);
