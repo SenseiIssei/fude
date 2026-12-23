@@ -192,6 +192,12 @@ impl Canvas {
         Op::Assist { list: std::mem::replace(&mut self.assists, list) }
     }
 
+    /// Moves the assistants along with a picture that gets another size or is turned.
+    pub(crate) fn map_assists(&mut self, f: &dyn Fn([f32; 2]) -> [f32; 2]) -> Option<Op> {
+        let new = self.assists.iter().map(|a| Assist { kind: a.kind, p: a.p.map(f) }).collect::<Vec<_>>();
+        (!new.is_empty()).then(|| self.assist_swap(new))
+    }
+
     fn assist_step(&mut self, label: &'static str, before: Vec<Assist>) {
         if before != self.assists {
             self.push_history(label, vec![Op::Assist { list: before }]);

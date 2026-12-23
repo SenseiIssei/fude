@@ -1343,9 +1343,13 @@ impl Canvas {
             ops.extend(self.scale_fills(gpu, k));
         }
         let (kx, ky) = (w as f32 / ow as f32, h as f32 / oh as f32);
+        if let Some([dx, dy]) = offset {
+            ops.extend(self.shift_fills(gpu, [dx as f32, dy as f32]));
+        }
+        ops.extend(self.map_assists(&|p| offset.map_or([p[0] * kx, p[1] * ky], |o| [p[0] + o[0] as f32, p[1] + o[1] as f32])));
         ops.extend(match offset {
-            Some([dx, dy]) => self.map_sources(gpu, |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
-            None => self.map_sources(gpu, |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
+            Some([dx, dy]) => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
+            None => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
         });
         self.push_history(label, ops);
     }
@@ -1421,7 +1425,7 @@ impl Canvas {
         self.set_size(gpu, nw as u32, nh as u32);
         ops.push(Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks });
         ops.extend(frames);
-        ops.extend(self.turn_fills(gpu, how));
+        ops.extend(self.turn_fills(gpu, how, ow as f32, oh as f32));
         let (fw, fh) = (ow as f32, oh as f32);
         let turn = |p: [f32; 2]| match how {
             1 => [fh - p[1], p[0]],
@@ -1430,7 +1434,8 @@ impl Canvas {
             4 => [fw - p[0], p[1]],
             _ => [p[0], fh - p[1]],
         };
-        ops.extend(self.map_sources(gpu, |_| true, &turn, None));
+        ops.extend(self.map_sources(gpu, IRect::full(ow as u32, oh as u32), |_| true, &turn, None));
+        ops.extend(self.map_assists(&turn));
         self.push_history(label, ops);
     }
 
@@ -2899,7 +2904,7 @@ impl Canvas {
         }
         drop(tmp);
         let ids: Vec<u64> = (self.block_start(top)..=top).map(|j| self.layers[j].id).collect();
-        snaps.extend(self.map_sources(gpu, |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
+        snaps.extend(self.map_sources(gpu, self.full(), |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
         self.push_history(label, snaps);
     }
 

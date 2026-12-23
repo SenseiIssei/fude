@@ -251,10 +251,9 @@ impl<'a> Bytes<'a> {
     }
 }
 
-/// Whether shifting by whole pixels keeps everything: nothing was or gets cut off.
-fn whole(a: &IRect, b: &IRect, doc: &IRect) -> bool {
-    let inside = |r: &IRect| r.x0 >= doc.x0 && r.y0 >= doc.y0 && r.x1 <= doc.x1 && r.y1 <= doc.y1;
-    inside(a) && inside(b)
+/// Whether nothing of `r` is cut off by the document.
+fn inside(r: &IRect, doc: &IRect) -> bool {
+    r.x0 >= doc.x0 && r.y0 >= doc.y0 && r.x1 <= doc.x1 && r.y1 <= doc.y1
 }
 
 impl Canvas {
@@ -363,9 +362,9 @@ impl Canvas {
     }
 
     /// Moves the sources of the layers `which` along with their pixels. Returns what
-    /// undoes it. `k`: None when the pixels moved by whole pixels, so they stay good as
+    /// undoes it. `was`: the document before its size changed. `k`: None when the pixels moved by whole pixels, so they stay good as
     /// long as nothing was cut off; otherwise how much bigger everything got.
-    pub(crate) fn map_sources(&mut self, gpu: &Gpu, which: impl Fn(u64) -> bool, f: &dyn Fn([f32; 2]) -> [f32; 2], k: Option<f32>) -> Vec<Op> {
+    pub(crate) fn map_sources(&mut self, gpu: &Gpu, was: IRect, which: impl Fn(u64) -> bool, f: &dyn Fn([f32; 2]) -> [f32; 2], k: Option<f32>) -> Vec<Op> {
         let doc = self.full();
         let mut ops = Vec::new();
         for i in 0..self.layers.len() {
@@ -373,7 +372,7 @@ impl Canvas {
             let Some(s) = l.source.as_mut().filter(|_| which(l.id)) else { continue };
             let old = s.clone();
             s.map(f, k.unwrap_or(1.0));
-            let good = k.is_none() && whole(&old.bounds(), &s.bounds(), &doc);
+            let good = k.is_none() && inside(&old.bounds(), &was) && inside(&s.bounds(), &doc);
             ops.push(Op::Source { id: l.id, source: Some(old), tex: None });
             match &mut **s {
                 _ if good => {}
@@ -406,7 +405,7 @@ impl Canvas {
         let id = self.layers[i].id;
         let old = self.swap_pixels(gpu, i, (tex, [0, 0]));
         let (fw, fh) = (w as f32, h as f32);
-        let mut ops = self.map_sources(gpu, |l| l == id, &|p| if across { [fw - p[0], p[1]] } else { [p[0], fh - p[1]] }, None);
+        let mut ops = self.map_sources(gpu, self.full(), |l| l == id, &|p| if across { [fw - p[0], p[1]] } else { [p[0], fh - p[1]] }, None);
         if let Some(Op::Source { tex, .. }) = ops.first_mut() {
             *tex = Some(old);
         }
