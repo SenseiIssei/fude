@@ -58,19 +58,22 @@ Every pen sample goes straight into the frame: from the input event to the finis
   <img src="docs/readme/features-light.svg" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
 </picture>
 
-- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, dual brushes, paper textures with nine modes, scatter and jitter, your own tip images, a stabiliser and a pulled string stabiliser, and a mirror mode.
-- **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser or rotate.
-- **Layers** with groups, 27 blend modes, opacity, alpha lock, clipping masks and layer masks.
+- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, dry paint, spray, smudge, blender and wet mixing. Tip shapes, dual brushes, paper textures with nine modes, scatter, size, angle and colour jitter, opacity and flow from pressure, your own tip images, a stabiliser and a pulled string stabiliser. Photoshop brushes (`.abr`) can be imported with their dynamics, dual brush and texture.
+- **Symmetry and guides**: mirror and radial symmetry with up to 16 axes, tile mode for seamless textures, perspective guides, and rulers, ellipses and curves that strokes follow.
+- **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser, rotate or the pop-up palette.
+- **Layers** with groups, all 27 of Photoshop's blend modes, opacity, alpha lock, clipping masks and layer masks.
 - **Adjustment layers** that change nothing for good: levels, curves, hue and saturation, brightness and contrast, invert, posterize, gradient map, black and white, colour balance and photo filter, each with its own mask.
-- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, lasso, magic wand, clone stamp, healing brush, dodge, burn and sponge, content-aware fill and patch without AI, selection by colour range, grow, shrink and feather, free transform, perspective, warp and liquify, text (Japanese included), guides, vanishing point snapping, a navigator and a reference image panel that picks colours on click.
-- **Filters and adjustments**: gaussian and motion blur, noise, unsharp mask, pixelate, gradient map, levels, curves, hue and saturation, colour balance, photo filter, and a histogram panel.
+- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, freehand and polygonal lasso, magic wand, quick mask, clone stamp, healing brush, dodge, burn and sponge, content-aware fill and patch without AI, selection by colour range, grow, shrink and feather, free transform, perspective, warp and liquify, text (Japanese included), a navigator, a second view of the same picture and a reference image panel that picks colours on click.
+- **Filters and adjustments**: gaussian and motion blur, noise, sharpen, unsharp mask, pixelate, gradient map, levels, curves, hue and saturation, colour balance, photo filter, and a histogram panel.
 - **Fill, file and shape layers**: colours, gradients and patterns worked out while drawing, pictures that follow their file on disk, and lines, shapes and curves that stay editable with the path tool. All of them stay editable and can be rasterized.
 - **Layer styles**: stroke, drop shadow, inner shadow, outer and inner glow, colour overlay, live while you paint.
-- **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, masks, adjustment layers, RLE and ZIP compressed layers), OpenRaster in and out, Krita files in, TIFF and WebP in and out, PNG and JPEG export, image import, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
-- **A calm workspace**: dark and light theme that follows Windows, docked panels you can rearrange, saved workspaces, a focus mode, interface size from 100 to 200 % and a command palette (Ctrl+Shift+P) that finds every command.
-- **Shortcuts like Photoshop or Krita**: every command (more than 130) can be bound, with a Photoshop set (default) and a Krita set. All of them are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
+- **Animation**: frame by frame on a timeline, with holds, onion skin and playback, exported as GIF, animated PNG or a PNG sequence. A **time lapse** keeps the strokes instead of pictures of the screen and paints them again as a film.
+- **Colour management**: ICC profiles in documents and files, assign and convert, display through the monitor's own profile, soft proof with gamut warning, and CMYK files for a printer profile.
+- **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, masks, adjustment layers, layer styles, colour and gradient fills, RLE and ZIP compressed layers), OpenRaster (`.ora`) in and out, Krita files (`.kra`) in, PNG, JPEG, TIFF and lossless WebP in and out, CMYK as TIFF and PSD, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
+- **A calm workspace**: dark and light theme that follows Windows, docked panels you can rearrange, saved workspaces, a focus mode, interface size from 100 to 200 % and a command palette (Ctrl+Shift+P) that searches all commands.
+- **Shortcuts like Photoshop or Krita**: every command (more than 240) can be bound, with a Photoshop set (default) and a Krita set. All of them are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 - **Smooth view**: zoom toward the pointer, rotate and mirror the canvas, a right-click palette for brushes and colours.
-- **Undo** for everything, with a history panel.
+- **Undo** for every change to the picture, its layers, selection and frames, with a history panel.
 
 <p align="center">
   <img src="docs/screenshot.png" alt="fude in its dark theme with the Mount Fuji demo painting: menus and search in the title bar, tools on the left, colour, brushes and layers docked on the right" width="100%">
@@ -111,9 +114,12 @@ Known limits:
 - Windows only for now.
 - The exe is not signed yet, so SmartScreen may ask once before the first start.
 - Krita does not read the clipping flag of PSD files, so clipping masks from fude show up there as normal layers. fude writes them as the PSD format describes.
-- Adjustment layers in PSD files follow Photoshop's file format description, but have not been checked in Photoshop itself. Krita 5.3 shows them without effect, and Photoshop's own formulas differ a little for some of them (brightness / contrast, hue / saturation), so colours there can be slightly different.
-- TIFF files with JPEG or fax compression, BigTIFF and Lab colour do not open.
-- Files saved by fude 0.2 cannot be opened by fude 0.1.
+- Adjustment layers, layer styles and fill layers in PSD files follow Photoshop's file format description, but have not been checked in Photoshop itself. Krita 5.3 shows adjustment layers without effect, and Photoshop's own formulas differ a little for some of them (brightness / contrast, hue / saturation), so colours there can be slightly different.
+- Pattern fills, fills with a mask, file layers and shape layers stay editable only in `.fude` files, other formats get their pixels. Smart objects in PSD files open as pixels. OpenRaster has no adjustment layers, so they are left out there, and fude says so.
+- A document is always RGB: CMYK files become sRGB when they open, and CMYK is written as one flat picture.
+- Animations and time lapses cannot be exported as video, only as GIF, animated PNG or PNG files. A layer mask is the same for every frame.
+- TIFF files with JPEG or fax compression, BigTIFF, Lab and YCbCr colour do not open. WebP is written without loss only.
+- A version of fude opens the `.fude` files of every older one, but not the other way round: files saved now do not open in 0.2.
 
 ## Support
 

@@ -64,11 +64,11 @@
   and after shine through below the layer, each side with its own number and tint, fainter
   the further away they are. On or off per layer. Export, colour picker and fill see only
   the picture itself.
-- Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
-  100 %. Only one frame is in memory at a time. PNG files carry the document's colour
-  profile, a GIF is turned into sRGB. Fude files keep the whole timeline; files from before
-  open as they did.
-- Time lapse (File menu, off by default): writes down the strokes and steps instead of
+- Export animation (File, Export, Animation): GIF, animated PNG or a folder of PNG files, at
+  any size up to 100 %. Only one frame is in memory at a time. PNG files carry the document's
+  colour profile, a GIF is turned into sRGB. Fude files keep the whole timeline; files from
+  before open as they did.
+- Time lapse (File, Time lapse, off by default): writes down the strokes and steps instead of
   pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
   paints everything again, squeezed into the length you choose, as GIF, animated PNG or
   PNG sequence. Undo and redo are part of the film, and so are fill, file and shape layers.
@@ -83,19 +83,20 @@
 - Shortcuts for the blend modes: Shift+Alt with Photoshop's letters (M is multiply, S is
   screen), Shift+Plus and Shift+Minus for the next and previous one. The Krita set steps with
   Shift+Alt+Plus and Minus, as Krita does. Every mode is in the command palette too.
-- Layer styles (Layer menu, or double click a layer in the panel): stroke, drop shadow, outer
-  and inner glow, inner shadow and colour overlay. They follow the paint while you draw, the
-  pixels stay as they are, and they can be hidden, copied to another layer, cleared or
-  turned into pixels. Photoshop files keep them in both directions; bevel, satin and
-  gradient or pattern effects are named when a file is opened. Only layers with a style take
-  memory for it, and only as much as their paint and the effect cover.
+- Layer styles (Layer, Layer style, or double click a layer beside its name): stroke, drop
+  shadow, outer and inner glow, inner shadow and colour overlay. They follow the paint while
+  you draw, the pixels stay as they are, and they can be hidden, copied to another layer,
+  cleared or turned into pixels. Photoshop files keep them in both directions; bevel, satin
+  and gradient or pattern effects are named when a file is opened. Only layers with a style
+  take memory for it, and only as much as their paint and the effect cover.
 - Fill layers (Layer menu and the half circle in the Layers panel): a colour, a gradient
   (linear, radial, angle, reflected, diamond, up to 16 stops with opacity) or a repeating
   pattern, with ten built in patterns, a picture file, or a pattern defined from the selection
-  (Edit, Define pattern). Double click changes the settings, painting on one paints its mask,
-  and they can be rasterized. They are worked out while drawing: a colour takes 4 bytes, a
-  gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour and gradient
-  fills stay fill layers in Photoshop files, in both directions, as long as they have no mask.
+  (Define pattern in the command palette). Double click changes the settings, painting on one
+  paints its mask, and they can be rasterized. They are worked out while drawing: a colour
+  takes 4 bytes, a gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour
+  and gradient fills stay fill layers in Photoshop files, in both directions, as long as they
+  have no mask.
 - File layers (File, Place image as file layer): a layer that shows a picture file and
   follows it. When another program saves the file, the layer changes by itself; Windows
   reports the change, nothing is polled. Scaling, turning, perspective and warp always start
@@ -117,7 +118,8 @@
 
 - OpenRaster (.ora) opens and exports: layers, groups, all blend modes, opacity and
   visibility, so pictures move between fude, Krita, MyPaint and GIMP. Masks and clipping
-  are baked into the layer's pixels on export, so the picture looks the same.
+  are baked into the layer's pixels on export, and so are layer styles and fill layers.
+  Adjustment layers have no place in the format: they are left out, and fude says so.
 - Krita files (.kra) open with their layers, groups, blend modes, opacity and transparency
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
@@ -127,8 +129,11 @@
   file the first frame opens, and the status line says so.
 - PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
   saturation, brightness / contrast, invert, posterize, gradient map, black and white, colour
-  balance and photo filter. Threshold and colorize open as gradient maps. What fude does not have is named in the
-  status line.
+  balance and photo filter. Threshold and colorize open as gradient maps. What fude does
+  not have is named in the status line. Written by Adobe's format description and not yet
+  tried in Photoshop itself.
+- The `.fude` format is now version 5. Older files open as before; files saved by this
+  version do not open in 0.2.
 - Colour profiles: PNG, JPEG, WebP, PSD, OpenRaster, Krita and .fude files keep their ICC
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
   use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
@@ -140,19 +145,31 @@
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
   off.
-- Soft proof: View, Soft proof, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
-  Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+- Soft proof: View, Soft proof, Proof colours (Ctrl+Y) shows the picture as a printer would
+  print it, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
 - CMYK: File, Export, For print (CMYK) writes the flat picture as TIFF or PSD in the inks of
   a printer profile, which is stored in the file. CMYK files in both formats open through
   their own profile and become sRGB; PSD files keep their layers. The document stays RGB.
 
+### Interface
+
+- Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
+  Symmetry, Guides and assistants, Panels (workspaces, tool windows, dock, timeline) and
+  Theme, and fits a window 700 pixels high. Mirror and radial symmetry share one
+  Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
+- A long message in the status bar is cut to the room it has instead of running under the
+  zoom and the picture size.
+- The tool bar takes two or three columns when the window is too short for all tools in
+  one, so the colours under it stay in sight at 1100 x 700, also at 150 %.
+
 ### Fixed
 
 - Damaged and cut off files (.fude, PSD, OpenRaster, Krita, TIFF, WebP, PNG, brushes,
   palettes, colour profiles) are refused with a message. A size that cannot be true no
-  longer makes fude ask for gigabytes of memory.
+  longer makes fude ask for gigabytes of memory. A damaged time lapse plays without the
+  steps that are broken.
 - Opening a picture smaller than 16 x 16 pixels, or a document with a side over 16384
   pixels, closed the program. Small ones open now, too large ones are refused.
 - .fude files with layers over 512 MB (about 11600 x 11600 pixels) open again.
@@ -164,27 +181,6 @@
   on the canvas, as needed.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
-- The smudge brush on the quick mask said the layer was hidden; it now says which tools
-  paint a mask.
-- Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
-  Symmetry, Guides and assistants, Panels (workspaces, tool windows, dock, timeline) and
-  Theme, and fits a window 700 pixels high. Mirror and radial symmetry share one
-  Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
-- A long message in the status bar is cut to the room it has instead of running under the
-  zoom and the picture size. The timeline's hint and frame label do the same, and the
-  layer style dialog keeps its settings in a column of their own.
-- In a narrow window the timeline puts hold, range and speed on a second row instead of
-  cutting them off. The onion skin settings show their number fields with frames, in one
-  column.
-- While an animation plays, the status bar no longer keeps saying the frame of the last
-  command; when it stops it names the frame it stopped on.
-- The tool bar takes two or three columns when the window is too short for all tools in
-  one, so the colours under it stay in sight at 1100 x 700, also at 150 %.
-- Colour buttons in the fill, layer style and shape settings have a thin rim: black on the
-  dark theme and white on the light one no longer vanish.
-- Messages about file layers name the file instead of its whole path.
-- The boxes of the effects that are off in the layer style window have a lighter rim on
-  the dark theme.
 
 ## 0.2.0 (17 December 2026)
 
