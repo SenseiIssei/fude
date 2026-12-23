@@ -110,6 +110,7 @@
   curve, a click on the end of an open path goes on drawing. Width, colours, pointed or round
   corners and holes are in the options bar. Free transform, picture size and flips move the
   points, so edges stay sharp. A layer holds pixels only as large as its shape.
+  Dragging a point draws only the strips that change, so large shapes follow the pen.
 - Free transform averages more pixels when it makes something much smaller, so fine detail
   no longer flickers. Undoing an image size change after idle layers were shrunk in memory
   puts every layer back where it was.

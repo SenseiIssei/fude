@@ -16,6 +16,10 @@ struct Before {
     source: Option<Box<Source>>,
     /// Its pixels, once the first new ones replaced them.
     tex: Option<(Tex, [i32; 2])>,
+    /// The shape the layer's pixels show, once it is not `source` any more.
+    shown: Option<Vector>,
+    /// Those pixels were changed bit by bit, not drawn as a whole.
+    rough: bool,
 }
 
 #[derive(Default)]
@@ -78,7 +82,7 @@ impl App {
         (self.vec_id() == Some(id) && !path.closed && !path.pts.is_empty()).then_some(p)
     }
 
-    fn vec_sel(&self) -> Option<(usize, usize)> {
+    pub(crate) fn vec_sel(&self) -> Option<(usize, usize)> {
         let (id, p, i) = self.vector.sel.filter(|_| self.tool == Tool::Path)?;
         self.canvas.active_vector()?.paths.get(p)?.pts.get(i)?;
         (self.vec_id() == Some(id)).then_some((p, i))
@@ -91,7 +95,7 @@ impl App {
             self.vec_settle("Edit shape");
         }
         let old = self.canvas.layers[self.canvas.active].source.replace(Box::new(Source::Vector(v)));
-        self.vector.before.get_or_insert(Before { id, source: old, tex: None });
+        self.vector.before.get_or_insert(Before { id, source: old, tex: None, shown: None, rough: false });
         self.vector.due = true;
         self.window.request_redraw();
     }
@@ -103,7 +107,21 @@ impl App {
         }
         let Some(b) = &mut self.vector.before else { return };
         let Some(i) = self.canvas.index_of(b.id) else { return };
-        let old = self.canvas.redraw_vector(&self.gpu, i);
+        let Some(Source::Vector(now)) = self.canvas.layers[i].source.as_deref() else { return };
+        if b.shown.as_ref() == Some(now) {
+            return;
+        }
+        let now = now.clone();
+        let was = match (&b.shown, b.source.as_deref()) {
+            (Some(v), _) | (None, Some(Source::Vector(v))) => Some(v).filter(|v| v.same_paint(&now)),
+            _ => None,
+        };
+        let old = match was {
+            Some(v) => self.canvas.patch_vector(&self.gpu, i, v, b.tex.is_some()),
+            None => self.canvas.redraw_vector(&self.gpu, i),
+        };
+        b.rough = was.is_some();
+        b.shown = Some(now);
         if b.tex.is_none() {
             b.tex = old;
         }
@@ -113,7 +131,16 @@ impl App {
     pub(crate) fn vec_settle(&mut self, label: &'static str) {
         self.tend_vector();
         let Some(b) = self.vector.before.take() else { return };
-        if self.canvas.index_of(b.id).is_some_and(|i| self.canvas.layers[i].source != b.source) {
+        let Some(i) = self.canvas.index_of(b.id) else { return };
+        if self.canvas.layers[i].source == b.source {
+            // Back where it was, so the pixels from before are right too.
+            if let Some(t) = b.tex {
+                self.canvas.swap_pixels(&self.gpu, i, t);
+            }
+        } else {
+            if b.rough {
+                self.canvas.redraw_vector(&self.gpu, i);
+            }
             self.canvas.push_history(label, vec![Op::Source { id: b.id, source: b.source, tex: b.tex }]);
         }
     }
