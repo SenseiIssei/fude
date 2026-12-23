@@ -14,6 +14,7 @@ mod anim;
 mod demo;
 mod brushes;
 mod color;
+mod depth;
 mod files;
 mod fills;
 mod lapse;
@@ -46,6 +47,18 @@ static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_part(n: u8) {
     PART.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs the whole test in documents of another depth (`--depth 16`): every tool then goes
+/// through that depth's pipelines.
+static DEPTH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(8);
+
+pub fn set_depth(bits: u8) {
+    DEPTH.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn depth() -> crate::depth::Depth {
+    crate::depth::Depth::from_bits(DEPTH.load(std::sync::atomic::Ordering::Relaxed) as u32).unwrap_or_default()
 }
 
 fn part(n: u8) -> bool {
@@ -264,9 +277,23 @@ impl App {
         }
         if part(5) {
             self.color_checks(dir, &mut r, &mut check);
+            self.depth_checks(dir, &mut r, &mut check);
         }
         if part(6) {
+            // Deep documents have none and say why, so the rest of this part is in 8 bit.
+            let d = depth();
+            if d != crate::depth::Depth::U8 {
+                self.new_document(64, 64, None);
+                let n = self.canvas.layers.len();
+                for (c, name) in [(crate::anim::Cmd::New, "New frame"), (crate::anim::Cmd::Animate, "Animate layer")] {
+                    self.cmd(c);
+                    let ok = !self.canvas.animated() && self.canvas.layers.len() == n && self.status_text().contains("8 bit");
+                    check(&mut r, ok, &format!("{name} in a {} document says why not ({})", d.name(), self.status_text()));
+                }
+                set_depth(8);
+            }
             self.animation(dir, &mut r, &mut check);
+            set_depth(d.bits() as u8);
         }
         if part(7) {
             self.time_lapse(dir, &mut r, &mut check);
@@ -1093,6 +1120,7 @@ impl App {
                 }
                 _ => {
                     let doc = self.collect_doc();
+                    let merged = self.canvas.read_composite_raw(&mut self.gpu);
                     crate::io::export_psd(&p, &doc, merged)
                 }
             };
@@ -1763,7 +1791,7 @@ impl App {
         }
 
         // ---- Dialogs in the house style.
-        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) };
+        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, depth: crate::depth::Depth::U8, prof: Box::new(crate::color::Picker::new(&None, false)) };
         settle(self);
         let _ = self.shot(&dir.join("new-canvas.png"));
         self.dialog = crate::app::Dialog::None;

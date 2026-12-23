@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::adjust::Adjust;
 use crate::canvas::IRect;
+use crate::depth::Depth;
 use crate::fill::{Fill, Tile};
 use crate::io::{DocData, Extra, LayerData};
 use crate::source::{FileLayer, Source};
@@ -261,7 +262,15 @@ fn doc() -> DocData {
     // Two events of the time lapse: a kind, the length, the content.
     let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
     let lapse = crate::lapse::Saved { blocks: vec![events[..].into()], on: true, nums: (1..=layers.len() as u32).collect(), layers: 20 };
-    DocData { w: W, h: H, active: 1, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse) } }
+    DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse) } }
+}
+
+/// The same with more bits, which leaves the animation out.
+fn deep_doc(d: Depth) -> DocData {
+    let mut doc = doc();
+    doc.extra.anim = None;
+    doc.convert(d);
+    doc
 }
 
 /// The same with pixels in the fill layers: the program works them out before it writes
@@ -287,10 +296,10 @@ fn use_doc(d: DocData) {
     for l in &d.layers {
         assert!(l.opacity.is_finite(), "opacity");
         assert!((l.blend as usize) < crate::canvas::BLEND_NAMES.len());
-        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() || l.extra.fill.is_some() { 0 } else { px * 4 }, "pixels");
+        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() || l.extra.fill.is_some() { 0 } else { px * d.depth.bytes() }, "pixels");
         assert!(l.mask.as_ref().is_none_or(|m| m.len() == px), "mask");
         if let Some(f) = &l.extra.fill {
-            let (w, h, t) = f.table(16384);
+            let (w, h, t) = f.table(16384, Depth::U8);
             assert_eq!(t.len(), w as usize * h as usize * 4);
         }
         match &l.extra.source {
@@ -303,7 +312,7 @@ fn use_doc(d: DocData) {
             None => {}
         }
         if let Some(a) = &l.adjust {
-            assert_eq!(a.table().len(), 1024);
+            assert_eq!(a.table(d.depth).len(), 1024);
             assert!(a.hsl().iter().all(|v| v.is_finite()));
         }
     }
@@ -341,6 +350,12 @@ fn fude() {
             }
         }
     });
+    let deep = |d| written("fude", |p| crate::io::save_fude(p, &deep_doc(d)).unwrap());
+    run("fude", vec![deep(Depth::U16), deep(Depth::F32)], 200, 700, LIMIT, |b| {
+        if let Ok((d, _)) = crate::io::parse_fude(b) {
+            use_doc(d)
+        }
+    });
     // The blocks once more on their own: here every field of them is hit.
     for l in doc().layers.into_iter().filter(|l| l.extra.fill.is_some() || l.extra.source.is_some() || l.extra.style.is_some()) {
         run("blocks", vec![(l.name.clone(), l.extra.encode())], 300, 600, LIMIT, |b| {
@@ -369,6 +384,8 @@ fn psd() {
         }
     };
     run("psd", vec![own, ("16 bit ZIP".into(), deep)], 300, 1500, LIMIT, read);
+    let layered = |d| written("psd", |p| crate::io::export_psd(p, &deep_doc(d), Depth::U8.converted(pixels(3), d)).unwrap());
+    run("psd", vec![layered(Depth::U16), layered(Depth::F32)], 200, 700, LIMIT, read);
     run("psd", vec![ink("psd")], 100, 300, LIMIT, read);
 }
 
@@ -432,8 +449,8 @@ fn kra() {
 
 fn flat(b: &[u8]) {
     let r = image::ImageReader::new(Cursor::new(b)).with_guessed_format().unwrap();
-    if let Ok(pic) = crate::io::decode_picture(r) {
-        assert_eq!(pic.rgba.len(), pic.w as usize * pic.h as usize * 4);
+    if let Ok(pic) = crate::io::decode_picture(r, true) {
+        assert_eq!(pic.rgba.len(), pic.w as usize * pic.h as usize * pic.depth.bytes());
     }
 }
 
@@ -455,6 +472,8 @@ fn webp_png_jpeg() {
     run("webp", testdata("webp", "webp"), 150, 500, 700 << 20, flat);
     let p3 = crate::icc::builtin(1);
     run("png", vec![written("png", |p| crate::io::export_png(p, pixels(3), W, H, &p3).unwrap())], 60, 200, LIMIT, flat);
+    let fine = |p: &Path| crate::io::export_png16(p, Depth::U8.converted(pixels(3), Depth::U16), Depth::U16, W, H, &p3).unwrap();
+    run("png", vec![written("png", fine)], 60, 200, LIMIT, flat);
     run("jpg", vec![written("jpg", |p| crate::io::export_jpeg(p, pixels(3), W, H, &p3).unwrap())], 60, 200, 700 << 20, flat);
 }
 
@@ -521,10 +540,21 @@ fn claimed_sizes() {
         assert!(used < LIMIT, "{what} took {} MB: {e}", used >> 20);
     };
     let side = 16384u32;
-    let (_, mut f) = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
-    f[8..12].copy_from_slice(&side.to_le_bytes());
-    f[12..16].copy_from_slice(&side.to_le_bytes());
-    peak("fude", &|| crate::io::parse_fude(&f).err());
+    for d in [Depth::U8, Depth::U16, Depth::F32] {
+        let whole = if d == Depth::U8 { doc() } else { deep_doc(d) };
+        let (_, mut f) = written("fude", |p| crate::io::save_fude(p, &whole).unwrap());
+        f[8..12].copy_from_slice(&side.to_le_bytes());
+        f[12..16].copy_from_slice(&side.to_le_bytes());
+        peak("fude", &|| crate::io::parse_fude(&f).err());
+        let (_, mut f) = written("psd", |p| crate::io::export_psd(p, &whole, Depth::U8.converted(pixels(3), d)).unwrap());
+        f[14..18].copy_from_slice(&side.to_be_bytes());
+        f[18..22].copy_from_slice(&side.to_be_bytes());
+        peak("psd", &|| crate::io::parse_psd(&f).err());
+    }
+    let mut f = crate::io::tests::deep_psd();
+    f[14..18].copy_from_slice(&side.to_be_bytes());
+    f[18..22].copy_from_slice(&side.to_be_bytes());
+    peak("psd", &|| crate::io::parse_psd(&f).err());
     let mut f = crate::io::tests::deep_psd();
     f[14..18].copy_from_slice(&side.to_be_bytes());
     f[18..22].copy_from_slice(&side.to_be_bytes());

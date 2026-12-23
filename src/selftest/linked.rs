@@ -69,7 +69,7 @@ impl App {
         let exact = |shown: &[u8], x0: usize, y0: usize| (0..h0 as usize).all(|y| shown[((y0 + y) * 400 + x0) * 4..][..w0 as usize * 4] == data[y * w0 as usize * 4..][..w0 as usize * 4]);
         check(
             r,
-            none && exact(&shown, 140, 110) && at == [140, 110] && bytes == 120 * 80 * 4,
+            none && exact(&shown, 140, 110) && at == [140, 110] && bytes == 120 * 80 * self.canvas.depth.bytes() as u64,
             &format!("a file layer shows its picture pixel for pixel in the middle and holds only that ({bytes} bytes)"),
         );
 

@@ -6,6 +6,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::depth::Depth;
 use crate::icc::{self, in_parallel, DocProfile, Intent, Profile, Space, Transform};
 
 /// Turns premultiplied RGBA into ink amounts (0 none, 255 full) in place, on white paper.
@@ -46,8 +47,19 @@ impl Ink {
         }
     }
 
-    /// Four ink amounts become RGB with `alpha`, in place.
-    pub fn to_rgb(&self, px: &mut [u8], alpha: u8) {
+    /// Four ink amounts become RGB with `alpha` (1 is full), in place.
+    pub fn to_rgb(&self, d: Depth, px: &mut [u8], alpha: f32) {
+        if d != Depth::U8 {
+            return d.map(px, |c| {
+                let c = if self.inverted { c.map(|v| 1.0 - v) } else { c }.map(|v| v.clamp(0.0, 1.0));
+                let o = match &self.t {
+                    Some(t) => t.color(c),
+                    None => [0, 1, 2, 3].map(|k| (1.0 - c[k]) * (1.0 - c[3])),
+                };
+                [o[0], o[1], o[2], alpha]
+            });
+        }
+        let alpha = (alpha * 255.0 + 0.5) as u8;
         in_parallel(px, 4, |px| {
             let mut last = None;
             for p in px.chunks_exact_mut(4) {
@@ -180,7 +192,7 @@ mod tests {
     fn formula_without_a_profile() {
         let ink = Ink::new(None, true);
         let mut px = vec![255, 255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 0, 255, 127, 0, 255];
-        ink.to_rgb(&mut px, 9);
+        ink.to_rgb(Depth::U8, &mut px, 9.0 / 255.0);
         assert_eq!(px, [255, 255, 255, 9, 0, 255, 255, 9, 0, 0, 0, 9, 255, 127, 0, 9]);
         assert!(ink.note().contains("without"));
     }

@@ -5,6 +5,7 @@ use std::io::{Cursor, Read, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::cmyk::Ink;
+use crate::depth::Depth;
 use crate::guard;
 use crate::icc::{self, DocProfile, Embedded};
 use crate::ora::Notes;
@@ -22,7 +23,7 @@ pub struct LayerData {
     pub open: bool,
     /// Position of the group this layer is in (always above it), None at the top level.
     pub parent: Option<usize>,
-    /// Premultiplied RGBA, w * h * 4. Empty for a group.
+    /// Premultiplied RGBA in the document's depth. Empty for a group.
     pub rgba: Vec<u8>,
     /// Layer mask, one byte per pixel (w * h), white shows the layer.
     pub mask: Option<Vec<u8>>,
@@ -38,6 +39,7 @@ pub struct DocData {
     pub w: u32,
     pub h: u32,
     pub active: usize,
+    pub depth: Depth,
     /// Bottom to top.
     pub layers: Vec<LayerData>,
     /// What the colours mean, None is sRGB.
@@ -45,6 +47,16 @@ pub struct DocData {
     /// Something the reader has to say about the colours.
     pub note: Option<&'static str>,
     pub extra: Extra,
+}
+
+impl DocData {
+    /// Takes every layer to another depth, one at a time.
+    pub fn convert(&mut self, to: Depth) {
+        for l in &mut self.layers {
+            l.rgba = self.depth.converted(std::mem::take(&mut l.rgba), to);
+        }
+        self.depth = to;
+    }
 }
 
 /// What only Fude files hold. Each part is a block of its own after the layers: a tag of
@@ -108,7 +120,9 @@ const MAGIC: &[u8; 4] = b"FUDE";
 /// (length 0 when the layer has no mask).
 /// 4 added adjustment layers: flag bit 4, then their settings where the PNG would be.
 /// 5 added a list of tagged blocks at the end of each layer (extras.rs), its length first.
-const VERSION: u32 = 5;
+/// 6 is written for documents of more than 8 bits only: the bits per channel follow the
+/// header. 16 bit layers are 16 bit PNGs, float layers four packed channels (planes.rs).
+const VERSION: u32 = 6;
 const NO_PARENT: u32 = u32::MAX;
 /// After the layers a file can end with extra blocks: a four letter tag, the length and
 /// the data. Readers skip the tags they do not know, so these need no new version.
@@ -116,16 +130,24 @@ const NO_PARENT: u32 = u32::MAX;
 const TAG_PROFILE: &[u8; 4] = b"ICCP";
 
 pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
-    png_with(rgba, w, h, Vec::new())
+    png_with(rgba, w, h, Depth::U8, Vec::new())
 }
 
 /// A PNG that says what its colours mean.
 pub(crate) fn encode_png_in(rgba: &[u8], w: u32, h: u32, profile: &DocProfile) -> Result<Vec<u8>, String> {
-    png_with(rgba, w, h, icc::or_srgb(profile).bytes.clone())
+    png_with(rgba, w, h, Depth::U8, icc::or_srgb(profile).bytes.clone())
 }
 
-fn png_with(rgba: &[u8], w: u32, h: u32, icc: Vec<u8>) -> Result<Vec<u8>, String> {
+/// The encoders of the image crate end the program when a picture is not as long as its
+/// size and `n` bytes per pixel say, so everything that writes one asks here first.
+pub(crate) fn whole(px: &[u8], w: u32, h: u32, n: usize) -> Result<(), String> {
+    let want = w as u64 * h as u64 * n as u64;
+    if px.len() as u64 == want { Ok(()) } else { Err(format!("a {w} x {h} picture has {} bytes instead of {want}", px.len())) }
+}
+
+fn png_with(rgba: &[u8], w: u32, h: u32, d: Depth, icc: Vec<u8>) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
+    whole(rgba, w, h, if d == Depth::U16 { 8 } else { 4 })?;
     let mut out = Vec::new();
     let mut enc = image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
@@ -135,12 +157,14 @@ fn png_with(rgba: &[u8], w: u32, h: u32, icc: Vec<u8>) -> Result<Vec<u8>, String
     if !icc.is_empty() {
         enc.set_icc_profile(icc).map_err(|e| e.to_string())?;
     }
-    enc.write_image(rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
+    let kind = if d == Depth::U16 { image::ExtendedColorType::Rgba16 } else { image::ExtendedColorType::Rgba8 };
+    enc.write_image(rgba, w, h, kind).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
 fn encode_gray_png(px: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
+    whole(px, w, h, 1)?;
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
@@ -181,8 +205,12 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
 pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), String> {
     let mut out = Vec::with_capacity(1 << 20);
     out.extend_from_slice(MAGIC);
-    for v in [VERSION, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
+    let version = if doc.depth == Depth::U8 { 5 } else { VERSION };
+    for v in [version, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
         out.extend_from_slice(&v.to_le_bytes());
+    }
+    if version >= 6 {
+        out.extend_from_slice(&doc.depth.bits().to_le_bytes());
     }
     for l in &doc.layers {
         let name = l.name.as_bytes();
@@ -212,9 +240,19 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
             out.extend_from_slice(&0u32.to_le_bytes());
         } else {
             // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
-            let png = encode_png(&l.rgba, doc.w, doc.h)?;
-            out.extend_from_slice(&(png.len() as u32).to_le_bytes());
-            out.extend_from_slice(&png);
+            if doc.depth == Depth::F32 {
+                let ch = crate::planes::pack(doc.depth, &l.rgba, doc.w as usize, &[]);
+                let n: usize = ch.iter().map(|c| 4 + c.len()).sum();
+                out.extend_from_slice(&u32::try_from(n).map_err(|_| "a layer is too big for the file")?.to_le_bytes());
+                for c in ch {
+                    out.extend_from_slice(&(c.len() as u32).to_le_bytes());
+                    out.extend_from_slice(&c);
+                }
+            } else {
+                let png = png_with(&l.rgba, doc.w, doc.h, doc.depth, Vec::new())?;
+                out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+                out.extend_from_slice(&png);
+            }
         }
         out.push(l.mask_on as u8);
         match &l.mask {
@@ -269,10 +307,11 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
     let n = rd_u32(&mut c)? as usize;
     let active = rd_u32(&mut c)? as usize;
     // Layers are held against their own length; a group or adjustment takes no pixels.
-    guard::document(w, h, u64::MAX)?;
+    guard::document(w, h, Depth::U8, u64::MAX)?;
     if n > 1000 {
         return Err("file header is damaged".into());
     }
+    let depth = if version >= 6 { Depth::from_bits(rd_u32(&mut c)?).ok_or("file header is damaged")? } else { Depth::U8 };
     let mut layers = Vec::with_capacity(n);
     for _ in 0..n {
         let len = rd_u32(&mut c)? as usize;
@@ -307,7 +346,15 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             let start = c.position() as usize;
             let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
             c.set_position(end as u64);
-            guard::png(&bytes[start..end], w, h)?.into_rgba8().into_raw()
+            if depth == Depth::F32 {
+                read_float_layer(&bytes[start..end], w as usize, h as usize)?
+            } else {
+                let (_, _, d, px) = read_pixels(guard::png_reader(&bytes[start..end], w, h)?, true)?;
+                if d != depth {
+                    return Err("layer depth does not match the document".into());
+                }
+                px
+            }
         };
         let (mut mask, mut mask_on) = (None, true);
         if version >= 3 && !group {
@@ -359,7 +406,58 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
         at += 8 + len;
     }
     let ext = bytes[(c.position() as usize).min(bytes.len())..].to_vec();
-    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: damaged.or(color.note), extra }, ext))
+    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), depth, layers, profile: color.profile, note: damaged.or(color.note), extra }, ext))
+}
+
+/// The four packed channels of a float layer in a .fude file.
+fn read_float_layer(mut b: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
+    use crate::pack::{take, take_u32};
+    let bytes = w as u64 * h as u64 * 16;
+    guard::packed(bytes, b.len() as u64)?;
+    guard::room(bytes)?;
+    let mut px = vec![0u8; bytes as usize];
+    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc: 4, w, h, step: 16 };
+    let (mut scratch, mut parts) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        parts.push(take_u32(&mut b).and_then(|n| take(&mut b, n as usize)).ok_or("file is truncated")?);
+    }
+    for (ch, data) in parts.into_iter().enumerate() {
+        inflate_plane(true, data, &pl, &mut px, &[ch], &mut scratch).map_err(|_| "a layer is damaged")?;
+    }
+    Ok(px)
+}
+
+/// Decodes a picture to RGBA that is not premultiplied. With `deep` one that has 16 bits
+/// keeps them.
+fn read_pixels(dec: impl image::ImageDecoder, deep: bool) -> Result<(u32, u32, Depth, Vec<u8>), String> {
+    use image::ColorType as C;
+    let (w, h) = dec.dimensions();
+    let n = match dec.color_type() {
+        C::L16 => 1,
+        C::La16 => 2,
+        C::Rgb16 => 3,
+        C::Rgba16 => 4,
+        _ => 0,
+    };
+    if !deep || n == 0 {
+        let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
+        return Ok((w, h, Depth::U8, img.into_rgba8().into_raw()));
+    }
+    let mut px = vec![0u8; usize::try_from(dec.total_bytes()).map_err(|e| e.to_string())?];
+    dec.read_image(&mut px).map_err(|e| e.to_string())?;
+    if n < 4 {
+        let mut out = Vec::with_capacity(px.len() / n * 4);
+        for p in px.chunks_exact(n * 2) {
+            let grey = [p[0], p[1]];
+            match n {
+                3 => out.extend_from_slice(p),
+                _ => (0..3).for_each(|_| out.extend_from_slice(&grey)),
+            }
+            out.extend_from_slice(if n == 2 { &p[2..4] } else { &[255, 255] });
+        }
+        px = out;
+    }
+    Ok((w, h, Depth::U16, px))
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
@@ -389,8 +487,15 @@ pub fn export_png(path: &Path, mut rgba: Vec<u8>, w: u32, h: u32, profile: &DocP
     write_atomic(path, &encode_png_in(&rgba, w, h, profile)?)
 }
 
+/// A picture of more than 8 bits as a 16 bit PNG. Float colours beyond white become white.
+pub fn export_png16(path: &Path, px: Vec<u8>, d: Depth, w: u32, h: u32, profile: &DocProfile) -> Result<(), String> {
+    let px = d.straight16(px);
+    write_atomic(path, &png_with(&px, w, h, Depth::U16, icc::or_srgb(profile).bytes.clone())?)
+}
+
 pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32, profile: &DocProfile) -> Result<(), String> {
     use image::ImageEncoder;
+    whole(&rgba, w, h, 4)?;
     // Premultiplied over white is simply rgb + (1 - a) * 255.
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for px in rgba.chunks_exact(4) {
@@ -498,8 +603,10 @@ pub(crate) fn rle_rows(rgba: &[u8], w: usize, ch: usize, row: &mut Vec<u8>, coun
     }
 }
 
-/// Layered Photoshop file, 8 bit RGB, RLE compressed like Photoshop's own files. Only the
-/// compressed channels are held in memory, the file is written through a buffer.
+/// Layered Photoshop file, RGB, packed like Photoshop's own files: RLE for 8 bit, ZIP with
+/// prediction for more. A 32 bit file holds light, as Photoshop expects it. Only the packed
+/// channels are held in memory, the file is written through a buffer.
+/// `merged`: the flattened picture in the document's depth.
 pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(), String> {
     let (w, h) = (doc.w, doc.h);
     if w > 30000 || h > 30000 {
@@ -507,6 +614,12 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     }
     let be16 = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_be_bytes());
     let be32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_be_bytes());
+    let d = doc.depth;
+    let light = if d == Depth::F32 { Some(crate::planes::ToLight::new(&doc.profile)?) } else { None };
+    let bare = |px: &mut [u8]| match &light {
+        Some(l) => l.apply(px),
+        None => d.unpremultiply(px),
+    };
 
     // Pixel layers first, so the records can carry each channel's length.
     let recs = psd_records(&doc.layers);
@@ -514,7 +627,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     let mut blobs: Vec<Vec<(i16, Vec<u8>)>> = Vec::new();
     for rec in &recs {
         let Rec::Pixels(l) = rec else { continue };
-        let mask = l.mask.as_ref().map(|m| (-2i16, mask_channel(m, w as usize)));
+        let mask = l.mask.as_ref().map(|m| (-2i16, if d == Depth::U8 { mask_channel(m, w as usize) } else { crate::planes::pack_mask(d, m, w as usize, &[0, 3]) }));
         if l.adjust.is_some() {
             // No pixels: four empty channels, as Photoshop writes them.
             blobs.push([-1i16, 0, 1, 2].map(|id| (id, vec![0; 2])).into_iter().chain(mask).collect());
@@ -522,7 +635,12 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         }
         buf.clear();
         buf.extend_from_slice(&l.rgba);
-        unpremultiply(&mut buf);
+        bare(&mut buf);
+        if d != Depth::U8 {
+            let [r, g, b, a] = crate::planes::pack(d, &buf, w as usize, &[0, 3]);
+            blobs.push([(-1i16, a), (0, r), (1, g), (2, b)].into_iter().chain(mask).collect());
+            continue;
+        }
         let chans = [(-1i16, 3usize), (0, 0), (1, 1), (2, 2)].map(|(id, ch)| {
             counts.clear();
             let mut data = Vec::new();
@@ -544,11 +662,11 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     be16(&mut out, 4);
     be32(&mut out, h);
     be32(&mut out, w);
-    be16(&mut out, 8);
+    be16(&mut out, d.bits() as u16);
     be16(&mut out, 3);
     be32(&mut out, 0); // colour mode data
     // Image resources: only the colour profile, with an empty name.
-    let icc = icc::or_srgb(&doc.profile);
+    let icc = light.as_ref().map_or_else(|| icc::or_srgb(&doc.profile), |l| l.profile.clone());
     let n = icc.bytes.len();
     be32(&mut out, (12 + n + n % 2) as u32);
     out.extend_from_slice(b"8BIM");
@@ -649,21 +767,32 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         info.extend_from_slice(&block);
     }
     let blob_len: usize = blobs.iter().flatten().map(|b| b.1.len()).sum::<usize>() + 8 * (recs.len() - blobs.len());
-    let pad = (info.len() + blob_len) % 2;
+    let deep = d != Depth::U8;
+    let pad = (info.len() + blob_len).next_multiple_of(if deep { 4 } else { 2 }) - info.len() - blob_len;
     let section = info.len() + blob_len + pad;
-    if section as u64 + 8 > u32::MAX as u64 {
+    if section as u64 + 20 > u32::MAX as u64 {
         return Err("the picture is too big for a PSD file".into());
     }
-    be32(&mut out, section as u32 + 8);
+    if deep {
+        // The usual place stays empty, the layers are in a block behind it.
+        be32(&mut out, section as u32 + 20);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(if d == Depth::U16 { b"8BIMLr16" } else { b"8BIMLr32" });
+    } else {
+        be32(&mut out, section as u32 + 8);
+    }
     be32(&mut out, section as u32);
 
     // The flattened image at the end: all row counts first, then all rows.
-    unpremultiply(&mut merged);
-    let (mut mcounts, mut mdata) = (Vec::with_capacity(8 * h as usize), Vec::new());
-    for ch in [0usize, 1, 2, 3] {
-        rle_rows(&merged, w as usize, ch, &mut row, &mut mcounts, &mut mdata);
+    // More than 8 bits hardly pack that way and stay as they are.
+    bare(&mut merged);
+    let (mut mcounts, mut mdata) = (Vec::new(), Vec::new());
+    if !deep {
+        for ch in [0usize, 1, 2, 3] {
+            rle_rows(&merged, w as usize, ch, &mut row, &mut mcounts, &mut mdata);
+        }
+        merged = Vec::new();
     }
-    drop(merged);
 
     write_atomic_with(path, |f| {
         f.write_all(&out)?;
@@ -679,7 +808,11 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
                 _ => f.write_all(&[0; 8])?,
             }
         }
-        f.write_all(&[0; 1][..pad])?;
+        f.write_all(&[0; 3][..pad])?;
+        if deep {
+            f.write_all(&[0, 0])?;
+            return crate::planes::write_raw(f, d, &merged, w as usize);
+        }
         f.write_all(&[0; 4])?; // global layer mask
         f.write_all(&[0, 1])?;
         f.write_all(&mcounts)?;
@@ -874,11 +1007,12 @@ struct Place {
     top: i64,
     lw: usize,
     lh: usize,
-    /// Bytes per sample, 1 or 2.
+    /// Bytes per sample: 1, 2, or 4 for float.
     bpc: usize,
     w: usize,
     h: usize,
-    /// Bytes per pixel of the target: 4 for a layer, 1 for a mask.
+    /// Bytes per pixel of the target: 1 for a mask, otherwise four samples as fine as the
+    /// file's.
     step: usize,
 }
 
@@ -888,7 +1022,7 @@ impl Place {
         (cy >= 0 && cy < self.h as i64).then_some(cy as usize)
     }
 
-    /// Writes one decoded row into every byte offset of `offs` inside the target pixels,
+    /// Writes one decoded row into every channel of `offs` inside the target pixels,
     /// clipped to the canvas.
     fn store_row(&self, y: usize, row: &[u8], dst: &mut [u8], offs: &[usize]) {
         let Some(cy) = self.row_on_canvas(y) else { return };
@@ -901,21 +1035,23 @@ impl Place {
         let sx0 = (x0 as i64 - self.left) as usize;
         let n = x1 - x0;
         let line = &mut dst[(cy * self.w + x0) * self.step..(cy * self.w + x1) * self.step];
-        if self.bpc == 1 {
-            let Some(src) = row.get(sx0..sx0 + n) else { return };
-            for (px, &v) in line.chunks_exact_mut(self.step).zip(src) {
+        let Some(src) = row.get(sx0 * self.bpc..(sx0 + n) * self.bpc) else { return };
+        fn fill<const S: usize, const T: usize>(line: &mut [u8], step: usize, src: &[u8], offs: &[usize], f: impl Fn([u8; S]) -> [u8; T]) {
+            for (px, s) in line.chunks_exact_mut(step).zip(src.as_chunks::<S>().0) {
+                let v = f(*s);
                 for &o in offs {
-                    px[o] = v;
+                    px[o * T..(o + 1) * T].copy_from_slice(&v);
                 }
             }
-        } else {
-            let Some(src) = row.get(sx0 * 2..(sx0 + n) * 2) else { return };
-            for (px, s) in line.chunks_exact_mut(self.step).zip(src.chunks_exact(2)) {
-                let v = ((u16::from_be_bytes([s[0], s[1]]) as u32 * 255 + 32767) / 65535) as u8;
-                for &o in offs {
-                    px[o] = v;
-                }
-            }
+        }
+        // What is not a number becomes nothing.
+        let float = |s| Some(f32::from_be_bytes(s)).filter(|v| v.is_finite()).unwrap_or(0.0);
+        match (self.bpc, self.step) {
+            (1, _) => fill(line, self.step, src, offs, |s: [u8; 1]| s),
+            (2, 1) => fill(line, 1, src, offs, |s| [((u16::from_be_bytes(s) as u32 * 255 + 32767) / 65535) as u8]),
+            (2, _) => fill(line, self.step, src, offs, |s| u16::from_be_bytes(s).to_ne_bytes()),
+            (_, 1) => fill(line, 1, src, offs, |s| [(float(s) * 255.0 + 0.5) as u8]),
+            _ => fill(line, self.step, src, offs, |s| float(s).to_ne_bytes()),
         }
     }
 }
@@ -993,6 +1129,7 @@ fn inflate_plane(delta: bool, data: &[u8], pl: &Place, dst: &mut [u8], offs: &[u
     scratch.resize(rb, 0);
     let mut st = InflateState::new_boxed(DataFormat::Zlib);
     let mut input = data;
+    let mut tmp = Vec::new();
     for y in 0..pl.lh {
         let mut filled = 0;
         while filled < rb {
@@ -1008,30 +1145,14 @@ fn inflate_plane(delta: bool, data: &[u8], pl: &Place, dst: &mut [u8], offs: &[u
             }
         }
         if delta {
-            undo_prediction(scratch, pl.bpc);
+            crate::planes::unpredict(scratch, &mut tmp, pl.bpc);
         }
         pl.store_row(y, scratch, dst, offs);
     }
     Ok(())
 }
 
-/// Undoes Photoshop's ZIP prediction on one row: each sample adds the one before it,
-/// bytes for 8 bit, big-endian words for 16 bit.
-fn undo_prediction(row: &mut [u8], bpc: usize) {
-    if bpc == 2 {
-        let mut prev = 0u16;
-        for s in row.chunks_exact_mut(2) {
-            prev = prev.wrapping_add(u16::from_be_bytes([s[0], s[1]]));
-            s.copy_from_slice(&prev.to_be_bytes());
-        }
-    } else {
-        for i in 1..row.len() {
-            row[i] = row[i].wrapping_add(row[i - 1]);
-        }
-    }
-}
-
-/// Byte offsets inside an RGBA pixel that a channel id fills.
+/// The channels of an RGBA pixel that a channel id fills
 /// (`colours` of them: 1 grey, 3 RGB, 4 ink).
 fn channel_offsets(id: i16, colours: usize) -> &'static [usize] {
     match (id, colours) {
@@ -1046,7 +1167,7 @@ fn channel_offsets(id: i16, colours: usize) -> &'static [usize] {
 }
 
 /// The layer info block: normally right at the start of the layer and mask section, for
-/// 16 bit Photoshop files inside an "Lr16" tagged block after the global mask.
+/// Photoshop's 16 and 32 bit files inside an "Lr16" or "Lr32" block after the global mask.
 fn find_layer_info(lm: &[u8]) -> Option<&[u8]> {
     let mut r = Rd::new(lm);
     let li_len = r.u32().ok()? as usize;
@@ -1065,7 +1186,7 @@ fn find_layer_info(lm: &[u8]) -> Option<&[u8]> {
         let key = r.key().ok()?;
         let len = r.u32().ok()? as usize;
         let d = r.take(len.min(r.left())).ok()?;
-        if matches!(&key, b"Layr" | b"Lr16") && d.len() >= 2 {
+        if matches!(&key, b"Layr" | b"Lr16" | b"Lr32") && d.len() >= 2 {
             return Some(d);
         }
         r.skip_block_pad();
@@ -1084,7 +1205,8 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
     }
     let recs = (0..n).map(|_| parse_psd_record(&mut r, colours != 3)).collect::<Result<Vec<_>, _>>()?;
     let pixel_layers = recs.iter().filter(|rc| !matches!(rc.section, 1..=3)).count();
-    if pixel_layers as u64 * (w * h * 4) as u64 > 16 << 30 {
+    let d = depth_of(bpc);
+    if pixel_layers as u64 * (w * h * d.bytes()) as u64 > 16 << 30 {
         return Err("PSD is too large to open".into());
     }
     layers.reserve(recs.len());
@@ -1142,7 +1264,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
         if !(0..=300_000).contains(&lw) || !(0..=300_000).contains(&lh) {
             return Err("PSD layer bounds are damaged".into());
         }
-        let pl = Place { left: rec.left as i64, top: rec.top as i64, lw: lw as usize, lh: lh as usize, bpc, w, h, step: 4 };
+        let pl = Place { left: rec.left as i64, top: rec.top as i64, lw: lw as usize, lh: lh as usize, bpc, w, h, step: d.bytes() };
         let adjust = match &rec.adjust {
             Some(Found::Yes(a, note)) => {
                 note.iter().for_each(|n| notes.add(*n));
@@ -1161,9 +1283,9 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             None => None,
         };
         if adjust.is_none() {
-            guard::room(w as u64 * h as u64 * 4)?;
+            guard::room(w as u64 * h as u64 * d.bytes() as u64)?;
         }
-        let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * 4 }];
+        let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * d.bytes() }];
         let mut has_alpha = adjust.is_some();
         let mut mask = None;
         let mut chans = rec.chans.iter().map(|&(id, len)| Ok((id, r.take(len)?))).collect::<Result<Vec<_>, String>>()?;
@@ -1172,7 +1294,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
         let colour_end = chans.iter().position(|c| c.0 == -1).unwrap_or(chans.len());
         for i in 0..=chans.len() {
             if let Some(ink) = ink.filter(|_| i == colour_end) {
-                ink.to_rgb(&mut rgba, 0);
+                ink.to_rgb(d, &mut rgba, 0.0);
             }
             let Some(&(id, data)) = chans.get(i) else { break };
             if let (-2, Some(m)) = (id, &rec.mask) {
@@ -1195,13 +1317,11 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             let x1 = (pl.left + pl.lw as i64).clamp(0, w as i64) as usize;
             for y in 0..pl.lh {
                 if let Some(cy) = pl.row_on_canvas(y) {
-                    for px in rgba[(cy * w + x0) * 4..(cy * w + x1) * 4].chunks_exact_mut(4) {
-                        px[3] = 255;
-                    }
+                    d.set_alpha(&mut rgba[(cy * w + x0) * d.bytes()..(cy * w + x1) * d.bytes()]);
                 }
             }
         }
-        premultiply(&mut rgba);
+        d.premultiply(&mut rgba);
         let idx = layers.len();
         layers.push(LayerData {
             mask,
@@ -1246,6 +1366,11 @@ fn read_psd_mask(data: &[u8], m: &PsdMask, bpc: usize, w: usize, h: usize, scrat
     Ok(out)
 }
 
+/// The depth of a document made from a file with `bpc` bytes per sample.
+fn depth_of(bpc: usize) -> Depth {
+    Depth::from_bits(bpc as u32 * 8).unwrap_or_default()
+}
+
 /// The flattened image at the end of the file as one layer.
 fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, alpha: bool, bpc: usize, w: usize, h: usize) -> Result<LayerData, String> {
     let mut r = Rd::new(data);
@@ -1258,9 +1383,10 @@ fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, al
     if used < colour {
         return Err("PSD merged image has too few channels".into());
     }
-    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h, step: 4 };
-    guard::room(w as u64 * h as u64 * 4)?;
-    let mut rgba = vec![0u8; w * h * 4];
+    let d = depth_of(bpc);
+    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h, step: d.bytes() };
+    guard::room(w as u64 * h as u64 * d.bytes() as u64)?;
+    let mut rgba = vec![0u8; w * h * d.bytes()];
     let counts = if comp == 1 { r.take(nch * h * 2)? } else { &[][..] };
     let mut scratch = Vec::new();
     for ch in 0..used {
@@ -1272,7 +1398,7 @@ fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, al
         };
         let offs = if ch == colour { &[3usize][..] } else { channel_offsets(ch as i16, colour) };
         if let Some(ink) = ink.filter(|_| ch == colour) {
-            ink.to_rgb(&mut rgba, 0);
+            ink.to_rgb(d, &mut rgba, 0.0);
         }
         decode_plane(comp, c, body, &pl, &mut rgba, offs, &mut scratch)?;
         if comp == 1 {
@@ -1281,14 +1407,12 @@ fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, al
         }
     }
     if let Some(ink) = ink.filter(|_| used == colour) {
-        ink.to_rgb(&mut rgba, 0);
+        ink.to_rgb(d, &mut rgba, 0.0);
     }
     if used == colour {
-        for px in rgba.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
+        d.set_alpha(&mut rgba);
     }
-    premultiply(&mut rgba);
+    d.premultiply(&mut rgba);
     Ok(LayerData {
         mask: None,
         mask_on: true,
@@ -1307,8 +1431,8 @@ fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, al
     })
 }
 
-/// Opens a Photoshop file: 8 or 16 bit RGB, CMYK (turned into sRGB) or Grayscale, raw or RLE channels, layers with
-/// groups. Without layers the flattened image becomes a single "Background" layer.
+/// Opens a Photoshop file: 8, 16 or 32 bit RGB, CMYK (turned into sRGB) or Grayscale,
+/// layers with groups. The document gets the file's depth. Without layers the flattened image becomes a single "Background" layer.
 /// The notes say which of the file's layers and settings fude does not have.
 pub fn load_psd(path: &Path) -> Result<(DocData, Notes), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -1331,12 +1455,13 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let w = r.u32()?;
     let depth = r.u16()?;
     let mode = r.u16()?;
-    guard::document(w, h, b.len() as u64)?;
     let bpc = match depth {
         8 => 1,
         16 => 2,
-        d => return Err(format!("{d} bit PSD files are not supported, only 8 and 16 bit")),
+        32 => 4,
+        d => return Err(format!("{d} bit PSD files are not supported, only 8, 16 and 32 bit")),
     };
+    guard::document(w, h, depth_of(bpc), b.len() as u64)?;
     let colours = match mode {
         3 => 3,
         1 => 1,
@@ -1349,7 +1474,8 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let res = r.u32()? as usize;
     let res = r.take(res)?;
     let icc = psd_profile(res).map(|p| p.to_vec());
-    let (color, ink) = if colours == 4 {
+    let named = icc.is_some();
+    let (mut color, ink) = if colours == 4 {
         let ink = Ink::new(icc, true);
         (Embedded { note: Some(ink.note()), ..Default::default() }, Some(ink))
     } else {
@@ -1370,9 +1496,16 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     }
     let active = layers.iter().rposition(|l| !l.group).unwrap_or(0);
     for l in &mut layers {
-        color.apply(&mut l.rgba);
+        color.apply(depth_of(bpc), &mut l.rgba);
     }
-    Ok((DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
+    // 32 bit files hold light. Painting needs a curve.
+    if let Some((p, light)) = crate::planes::from_light(&color.profile, named).filter(|_| bpc == 4 && color.gray.is_none()) {
+        for l in &mut layers {
+            crate::planes::curve(&light, &mut l.rgba);
+        }
+        color.profile = p;
+    }
+    Ok((DocData { w: w as u32, h: h as u32, active, depth: depth_of(bpc), layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.
@@ -1404,40 +1537,49 @@ fn psd_profile(res: &[u8]) -> Option<&[u8]> {
 pub struct Picture {
     pub w: u32,
     pub h: u32,
+    pub depth: Depth,
     pub rgba: Vec<u8>,
     pub color: Embedded,
 }
 
-/// Loads PNG/JPEG/TIFF/WebP.
+impl Picture {
+    /// The pixels as a document of this depth and profile needs them. The conversion of
+    /// the colours happens at the finer of the two depths.
+    pub fn fit(self, to: Depth, profile: &DocProfile) -> Vec<u8> {
+        let fine = if to.bits() > self.depth.bits() { to } else { self.depth };
+        let mut px = self.depth.converted(self.rgba, fine);
+        let _ = icc::convert_pixels(&mut px, fine, &self.color.profile, profile);
+        fine.converted(px, to)
+    }
+}
+
+/// Loads PNG/JPEG/TIFF/WebP. A PNG with 16 bits keeps them.
 pub fn import_image(path: &Path) -> Result<Picture, String> {
     if is_tiff(path) {
         let (w, h, mut rgba, icc, gray) = crate::tiff::load_with_profile(path)?;
         let mut color = Embedded::read(icc, gray);
-        color.apply_all(&mut rgba);
-        return Ok(Picture { w, h, rgba, color });
+        color.apply_all(Depth::U8, &mut rgba);
+        return Ok(Picture { w, h, depth: Depth::U8, rgba, color });
     }
-    decode_picture(image::ImageReader::open(path).map_err(|e| e.to_string())?)
+    decode_picture(image::ImageReader::open(path).map_err(|e| e.to_string())?, true)
 }
 
-pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>) -> Result<Picture, String> {
+pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>, deep: bool) -> Result<Picture, String> {
     use image::ImageDecoder;
     let format = r.format().ok_or("this kind of picture is not known")?;
     let mut file = r.into_inner();
     let len = file.seek(SeekFrom::End(0)).and_then(|n| file.rewind().map(|_| n)).map_err(|e| e.to_string())?;
     let mut dec = image::ImageReader::with_format(file, format).into_decoder().map_err(|e| e.to_string())?;
-    let (w, h) = dec.dimensions();
     // JPEG and WebP can hold a plain picture in next to nothing, up to a point that is fine.
     if dec.total_bytes() > 512 << 20 {
         guard::packed(dec.total_bytes(), len)?;
     }
-    guard::room(dec.total_bytes() + w as u64 * h as u64 * 4)?;
+    guard::room(guard::unpacked(&dec, deep))?;
     let mut color = Embedded::read(dec.icc_profile().ok().flatten(), !dec.color_type().has_color());
-    let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?.into_rgba8();
-    let (w, h) = img.dimensions();
-    let mut rgba = img.into_raw();
-    premultiply(&mut rgba);
-    color.apply_all(&mut rgba);
-    Ok(Picture { w, h, rgba, color })
+    let (w, h, depth, mut rgba) = read_pixels(dec, deep)?;
+    depth.premultiply(&mut rgba);
+    color.apply_all(depth, &mut rgba);
+    Ok(Picture { w, h, depth, rgba, color })
 }
 
 /// What `import_image` left aside in a file, for the status line.
@@ -1494,6 +1636,102 @@ pub(crate) mod tests {
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fude_psd_{}_{name}.psd", std::process::id()))
+    }
+
+    /// Pixels of another depth, or too few of them, are an error and leave no file behind.
+    #[test]
+    fn wrong_lengths_are_errors() {
+        let (w, h) = (10u32, 9u32);
+        let path = temp("fude-wrong-length");
+        for n in [16, 8, 3] {
+            let px = vec![255u8; (w * h) as usize * n];
+            let said = encode_png(&px, w, h).unwrap_err();
+            assert!(said.contains("instead of 360"), "{said}");
+            assert!(encode_png_in(&px, w, h, &None).is_err() && encode_gray_png(&px, w, h).is_err());
+            assert!(export_png(&path, px.clone(), w, h, &None).is_err());
+            assert!(export_jpeg(&path, px.clone(), w, h, &None).is_err());
+            assert!(crate::webp::export(&path, px.clone(), w, h, &None).is_err());
+            assert!(n == 8 || png_with(&px, w, h, Depth::U16, Vec::new()).is_err());
+            assert!(!path.exists());
+        }
+        assert!(encode_png(&[9; 360], w, h).is_ok() && encode_gray_png(&[9; 90], w, h).is_ok());
+    }
+
+    /// A file as fude wrote it at this version of the format.
+    fn old_fude(version: u32, doc: &DocData) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        for v in [version, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        let part = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        };
+        for l in &doc.layers {
+            part(&mut out, l.name.as_bytes());
+            out.extend_from_slice(&l.opacity.to_le_bytes());
+            out.extend_from_slice(&l.blend.to_le_bytes());
+            out.extend_from_slice(&[l.visible as u8, l.lock_alpha as u8]);
+            if version == 1 {
+                out.extend_from_slice(&[0, 0]);
+            } else {
+                out.extend_from_slice(&[l.clip as u8, l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2]);
+                out.extend_from_slice(&l.parent.map_or(NO_PARENT, |p| p as u32).to_le_bytes());
+            }
+            match &l.adjust {
+                _ if l.group => part(&mut out, &[]),
+                Some(a) => part(&mut out, &a.encode()),
+                None => part(&mut out, &encode_png(&l.rgba, doc.w, doc.h).unwrap()),
+            }
+            if version >= 3 && !l.group {
+                out.push(l.mask_on as u8);
+                part(&mut out, &l.mask.as_ref().map_or(Vec::new(), |m| encode_gray_png(m, doc.w, doc.h).unwrap()));
+            }
+            if version >= 5 {
+                part(&mut out, &l.extra.encode());
+            }
+        }
+        out
+    }
+
+    /// Every version of the format there has been still opens, in 8 bit and pixel for pixel.
+    #[test]
+    fn older_fude_files_open() {
+        let (w, h) = (6u32, 4u32);
+        for version in 1..=5 {
+            let mut a = layer("Below", 0.5, 2, true, false, None, pattern(w, h, 1));
+            a.lock_alpha = true;
+            let mut layers = vec![a, layer("Top", 1.0, 0, false, version > 1, (version > 1).then_some(2), pattern(w, h, 2))];
+            if version > 1 {
+                layers.push(group("Group", 0.7, 0, true, false, None));
+            }
+            if version > 2 {
+                layers[1].mask = Some((0..w * h).map(|i| (i * 10) as u8).collect());
+                layers[1].mask_on = false;
+            }
+            if version > 3 {
+                layers.push(LayerData { adjust: Some(crate::adjust::Adjust::Levels([9.0, 200.0, 1.5, 0.0, 255.0])), ..layer("Levels", 1.0, 0, true, false, None, Vec::new()) });
+            }
+            if version > 4 {
+                layers[0].extra.style = Some(Default::default());
+            }
+            let doc = DocData { w, h, active: 1, layers, ..Default::default() };
+            let file = old_fude(version, &doc);
+            let (back, _) = parse_fude(&file).unwrap_or_else(|e| panic!("version {version}: {e}"));
+            assert_eq!((back.w, back.h, back.active, back.depth, back.layers.len()), (w, h, 1, Depth::U8, doc.layers.len()), "version {version}");
+            for (l, was) in back.layers.iter().zip(&doc.layers) {
+                assert_eq!((&l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip), (&was.name, was.opacity, was.blend, was.visible, was.lock_alpha, was.clip), "version {version}");
+                assert_eq!((l.group, l.parent, &l.mask, l.mask_on), (was.group, was.parent, &was.mask, was.mask_on), "version {version}");
+                assert!(l.rgba == was.rgba && l.adjust == was.adjust && l.extra.style.is_some() == was.extra.style.is_some(), "version {version}");
+            }
+            // Version 5 is what an 8 bit document is still written as.
+            if version == 5 {
+                let path = temp("fude-v5.fude");
+                save_fude(&path, &doc).unwrap();
+                assert!(std::fs::read(&path).unwrap() == file);
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     #[test]
@@ -1868,11 +2106,12 @@ pub(crate) mod tests {
         assert_eq!(doc.layers[0].name, "zip");
         assert_eq!(doc.layers[0].rgba, want);
 
-        // 16 bit with prediction on words.
+        // 16 bit with prediction on words: every bit stays.
+        let ne = |v: &[u16]| v.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>();
         let w16 = |v: &[u16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
         let full = w16(&[0xffff, 0xffff]);
-        let red = w16(&[0x0000, 0x8080]);
-        let rest = w16(&[0xffff, 0x0101]);
+        let red = w16(&[0x0000, 0x8012]);
+        let rest = w16(&[0xffff, 0x0304]);
         let chans = vec![
             (-1, zip_channel(&[&full], true, 2)),
             (0, zip_channel(&[&red], true, 2)),
@@ -1880,7 +2119,8 @@ pub(crate) mod tests {
             (2, zip_channel(&[&rest], false, 2)),
         ];
         let doc = parse_psd(&one_layer_psd(2, 1, 16, &chans)).unwrap().0;
-        assert_eq!(doc.layers[0].rgba, [0, 255, 255, 255, 128, 1, 1, 255]);
+        assert!(doc.depth == Depth::U16);
+        assert_eq!(doc.layers[0].rgba, ne(&[0, 0xffff, 0xffff, 0xffff, 0x8012, 0x0304, 0x0304, 0xffff]));
 
         // Cut short: an error, not a panic.
         let mut cut = chans.clone();
@@ -1918,9 +2158,11 @@ pub(crate) mod tests {
         header(&mut f, 1, 2, 1, 16, 1);
         be32(&mut f, 0);
         be16(&mut f, 0);
-        f.extend_from_slice(&[0xff, 0xff, 0x80, 0x00]);
+        f.extend_from_slice(&[0xff, 0xff, 0x80, 0x12]);
         let doc = parse_psd(&f).unwrap().0;
-        assert_eq!(doc.layers[0].rgba, [255, 255, 255, 255, 128, 128, 128, 255]);
+        assert!(doc.depth == Depth::U16);
+        let want: Vec<u8> = [[0xffffu16; 4], [0x8012, 0x8012, 0x8012, 0xffff]].concat().iter().flat_map(|v| v.to_ne_bytes()).collect();
+        assert_eq!(doc.layers[0].rgba, want);
     }
 
     /// Two CMYK layers put together by hand, without a profile: the plain formula, with and

@@ -30,6 +30,8 @@ mod brush;
 mod canvas;
 mod cmyk;
 mod color;
+mod depth;
+mod planes;
 mod display;
 mod frames;
 #[cfg(test)]
@@ -116,6 +118,7 @@ fn parse_args() -> Args {
             Some("--selftest") => a.selftest = it.next().map(Into::into),
             // Only one part of the self test (1 to 6); the parts can run at the same time.
             Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
+            Some("--depth") => selftest::set_depth(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(8)),
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),

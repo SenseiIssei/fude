@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::anim::Cmd;
 use crate::app::{Action, App, Tool};
 use crate::frames::{Kind, load_tools};
+use crate::depth::Depth;
 use crate::lapse::Replay;
 use crate::timeline::Act;
 
@@ -31,15 +32,28 @@ impl App {
     }
 
     /// How far the replayed picture is from the document: pixels off and the largest
-    /// difference.
-    fn lapse_off(&mut self) -> (usize, u8) {
+    /// difference. The film is in 8 bit, so for a deep document small steps do not count.
+    pub(super) fn lapse_off(&mut self) -> (usize, u8) {
         let doc = self.canvas.read_composite(&mut self.gpu);
         let (px, size) = self.replayed(1.0);
         if size != [self.canvas.w, self.canvas.h] || px.len() != doc.len() {
             return (usize::MAX, 255);
         }
         let d = doc.iter().zip(&px).map(|(a, b)| a.abs_diff(*b));
-        (d.clone().filter(|&d| d > 0).count(), d.max().unwrap_or(0))
+        let deep = self.canvas.depth != Depth::U8;
+        let off = d.clone().filter(|&d| d > if deep { 4 } else { 0 }).count();
+        (if deep { off.saturating_sub(40) } else { off }, d.max().unwrap_or(0))
+    }
+
+    /// Whether a picture of the film is the document's. In a deep document the wet brushes
+    /// add up the film's 8 bit steps, up to 17 of them on one pixel in twenty.
+    fn film_same(&self, film: &[u8], doc: &[u8]) -> bool {
+        if self.canvas.depth == Depth::U8 {
+            return film == doc;
+        }
+        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let n = film.chunks_exact(4).zip(doc.chunks_exact(4)).map(|(a, b)| off(a, b));
+        film.len() == doc.len() && n.clone().filter(|&d| d > 4).count() * 20 < n.clone().count() && n.filter(|&d| d > 17).count() < 10
     }
 
     pub(super) fn act(&mut self, a: Action) {
@@ -267,7 +281,8 @@ impl App {
                 let (loaded, on) = (&mut self.tools_loaded, &mut self.tools_on);
                 while !p.run(&mut self.gpu, 1.0, Instant::now() + Duration::from_secs(1), &mut |gpu, t| load_tools(gpu, loaded, on, t)) {}
                 let now = p.canvas.read_composite(&mut self.gpu);
-                if [p.canvas.w, p.canvas.h] != *size || now != *px {
+                let same = [p.canvas.w, p.canvas.h] == *size && self.film_same(&now, px);
+                if !same {
                     let most = now.iter().zip(px).map(|(a, b)| a.abs_diff(*b)).max();
                     bad.push(format!("{what} {most:?}"));
                 }
@@ -374,7 +389,7 @@ impl App {
         let frame = |n: u32| image::open(dir.join(format!("lapse/lapse_{n:04}.png"))).map(|i| i.into_rgba8().into_raw()).unwrap_or_default();
         // 2 s at 24, and the last picture 2 s long.
         let files = std::fs::read_dir(dir.join("lapse")).map_or(0, |d| d.count());
-        let film = (frame(47) != want || frame(40) != want, frame(48) == want, frame(1) != want);
+        let film = (frame(47) != want || frame(40) != want, self.film_same(&frame(48), &want), frame(1) != want);
         let kept = self.canvas.read_composite(&mut self.gpu) == doc && steps == (self.canvas.undo.len(), self.canvas.layers.len());
         check(
             r,

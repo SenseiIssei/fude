@@ -478,7 +478,7 @@ mod tests {
             assert_eq!(back(&a), a);
         }
         let a = Adjust::GradientMap { preset: 3, reverse: true, stops: vec![(0.0, [0.1, 0.2, 0.3]), (0.4, [1.0, 0.0, 0.5]), (1.0, [0.9, 0.8, 0.7])] };
-        assert!(a.table().iter().zip(back(&a).table()).all(|(x, y)| x.abs_diff(y) <= 1));
+        assert!(a.table_8().iter().zip(back(&a).table_8()).all(|(x, y)| x.abs_diff(y) <= 1));
     }
 
     #[test]
@@ -499,8 +499,8 @@ mod tests {
         }
         let Some(Found::Yes(a @ Adjust::Curves(_), None)) = decode(b"levl", &d, false, None) else { panic!() };
         let id: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
-        let want = crate::raster::pack_lut(&crate::raster::levels_table([10.0, 240.0, 1.2, 0.0, 255.0]), [&crate::raster::levels_table([30.0, 200.0, 0.6, 20.0, 220.0]), &id, &id]);
-        let off = a.table().iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        let want = crate::depth::Depth::U8.pack(&crate::raster::pack_lut(&crate::raster::levels_table([10.0, 240.0, 1.2, 0.0, 255.0]), [&crate::raster::levels_table([30.0, 200.0, 0.6, 20.0, 220.0]), &id, &id], false));
+        let off = a.table_8().iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(off <= 4, "off by {off}");
     }
 
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn threshold_and_damage() {
         let Some(Found::Yes(a, Some(_))) = decode(b"thrs", &[0, 128, 0, 0], false, None) else { panic!() };
-        let t = a.table();
+        let t = a.table_8();
         assert_eq!((t[127 * 4], t[128 * 4]), (0, 255));
         for k in 0..crate::adjust::KINDS.len() {
             let (key, d) = encode(&Adjust::new(k, [0.0; 3], [1.0; 3]));

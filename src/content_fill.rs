@@ -10,6 +10,7 @@ use egui::{Align2, Context, Painter, Pos2, Shape, Stroke, Ui};
 
 use crate::app::{App, Dialog};
 use crate::canvas::{Canvas, IRect};
+use crate::depth::Depth;
 use crate::gpu::Gpu;
 use crate::patchmatch::{self, Fail};
 use crate::theme::{self, th, Btn, Tip};
@@ -75,14 +76,22 @@ fn cut(px: &[u8], of: IRect, r: IRect, bpp: usize) -> Vec<u8> {
 }
 
 impl Canvas {
-    /// Replaces a part of a layer's pixels (premultiplied) as one undo step.
+    /// Replaces a part of a layer's pixels (premultiplied RGBA8) as one undo step. Finer
+    /// documents keep what the 8 bit picture shows as unchanged.
     pub fn replace_part(&mut self, gpu: &Gpu, id: u64, r: IRect, rgba: &[u8], label: &'static str) {
         let Some(i) = self.index_of(id) else { return };
         self.ensure_full(gpu, i);
         let mut enc = gpu.encoder("replace part");
         let old = self.snapshot(gpu, &mut enc, i, r);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        gpu.write_rgba(&self.layers[i].tex.texture, r.x0 as u32, r.y0 as u32, r.w(), r.h(), rgba, 4);
+        let (tex, x, y) = (&self.layers[i].tex.texture, r.x0 as u32, r.y0 as u32);
+        if self.depth == Depth::U8 {
+            gpu.write_raw(tex, x, y, r.w(), r.h(), rgba);
+        } else {
+            let mut px = gpu.read_raw(tex, x, y, r.w(), r.h());
+            self.depth.take_changes(&mut px, rgba);
+            gpu.write_raw(tex, x, y, r.w(), r.h(), &px);
+        }
         self.layers[i].rev += 1;
         self.mark_dirty(r);
         self.push_history(label, vec![old]);

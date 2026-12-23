@@ -21,6 +21,9 @@ struct U {
     pad: vec2<i32>,
 };
 
+// Bits per channel of the target: 0 for 8, 1 for 16, 2 for 32 bit float.
+override DEPTH: u32 = 0u;
+
 const HAS_SEL: u32 = 1u;
 const LOCK_ALPHA: u32 = 2u;
 const HEAL: u32 = 4u;
@@ -96,7 +99,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let br = max(r * 0.75, 3.0);
         s = s + blurred(pos.xy, br) - blurred(at, br);
         s.a = clamp(s.a, 0.0, 1.0);
-        s = vec4(clamp(s.rgb, vec3(0.0), vec3(s.a)), s.a);
+        s = vec4(clamp(s.rgb, vec3(0.0), vec3(select(s.a, 1e9, DEPTH == 2u))), s.a);
     }
     var c = mix(old, s, w);
     if ((u.flags & LOCK_ALPHA) != 0u) {

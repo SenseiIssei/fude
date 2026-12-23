@@ -18,6 +18,7 @@ pub fn export(path: &Path, mut rgba: Vec<u8>, w: u32, h: u32, profile: &DocProfi
     if w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("WebP pictures can be at most {MAX_SIDE} pixels on a side"));
     }
+    crate::io::whole(&rgba, w, h, 4)?;
     let color = if rgba.chunks_exact(4).all(|p| p[3] == 255) {
         // Close up the gaps in place instead of a second buffer.
         for i in 0..rgba.len() / 4 {

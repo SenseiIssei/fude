@@ -274,13 +274,13 @@ impl Canvas {
     fn draw_file(&self, gpu: &mut Gpu, f: &FileLayer, src: &Tex) -> (Tex, [i32; 2]) {
         let r = Source::File(f.clone()).bounds().intersect(&self.full());
         let (o, w, h) = if r.is_empty() { ([0, 0], 1, 1) } else { ([r.x0, r.y0], r.w(), r.h()) };
-        let tex = Tex::layer(&gpu.device, "layer", w, h);
+        let tex = Tex::layer(&gpu.device, "layer", w, h, self.depth);
         let mut enc = gpu.encoder("file layer");
         let off = gpu.arena.push(&f.uniform(o));
         let bind = gpu.pair_bind::<XformUniform>(&src.view, &src.view);
         {
             let mut pass = gpu::load_pass(&mut enc, &tex.view, "file layer");
-            pass.set_pipeline(&gpu.xform_pipeline);
+            pass.set_pipeline(&gpu.pipes(self.depth).xform);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);
         }
@@ -310,10 +310,11 @@ impl Canvas {
         Some(Op::Source { id, source, tex })
     }
 
-    /// A new layer showing a picture file, as one history step.
+    /// A new layer showing a picture file, as one history step. `px` has the document's
+    /// depth.
     pub fn add_file_layer(&mut self, gpu: &mut Gpu, f: FileLayer, px: &[u8]) {
-        let src = Tex::layer(&gpu.device, "file", f.size[0], f.size[1]);
-        gpu.write_rgba(&src.texture, 0, 0, f.size[0], f.size[1], px, 4);
+        let src = Tex::layer(&gpu.device, "file", f.size[0], f.size[1], self.depth);
+        gpu.write_raw(&src.texture, 0, 0, f.size[0], f.size[1], px);
         let i = self.add_in_slot(gpu, &crate::io::file_stem(&f.path));
         let t = self.draw_file(gpu, &f, &src);
         self.swap_pixels(gpu, i, t);
@@ -353,8 +354,8 @@ impl Canvas {
         let mut f = f.clone();
         f.refit(size);
         (f.path, f.stamp, f.stale) = (path.into(), stamp, false);
-        let src = Tex::layer(&gpu.device, "file", size[0], size[1]);
-        gpu.write_rgba(&src.texture, 0, 0, size[0], size[1], px, 4);
+        let src = Tex::layer(&gpu.device, "file", size[0], size[1], self.depth);
+        gpu.write_raw(&src.texture, 0, 0, size[0], size[1], px);
         let t = self.draw_file(gpu, &f, &src);
         let id = self.layers[self.active].id;
         if let Some(op) = self.swap_source(gpu, id, Some(Box::new(Source::File(f))), Some(t)) {
@@ -389,20 +390,23 @@ impl Canvas {
         let i = self.active;
         self.ensure_full(gpu, i);
         let (w, h) = (self.w as usize, self.h as usize);
-        let mut px = self.read_layer(gpu, i);
+        let mut px = self.read_raw(gpu, i);
+        let n = self.depth.bytes();
         if across {
-            for row in px.chunks_exact_mut(w * 4) {
-                let (r, _) = row.as_chunks_mut::<4>();
-                r.reverse();
+            for row in px.chunks_exact_mut(w * n) {
+                for x in 0..w / 2 {
+                    let (a, b) = row.split_at_mut((w - 1 - x) * n);
+                    a[x * n..(x + 1) * n].swap_with_slice(&mut b[..n]);
+                }
             }
         } else {
             for y in 0..h / 2 {
-                let (a, b) = px.split_at_mut((h - 1 - y) * w * 4);
-                a[y * w * 4..(y + 1) * w * 4].swap_with_slice(&mut b[..w * 4]);
+                let (a, b) = px.split_at_mut((h - 1 - y) * w * n);
+                a[y * w * n..(y + 1) * w * n].swap_with_slice(&mut b[..w * n]);
             }
         }
-        let tex = Tex::layer(&gpu.device, "layer", self.w, self.h);
-        gpu.write_rgba(&tex.texture, 0, 0, self.w, self.h, &px, 4);
+        let tex = Tex::layer(&gpu.device, "layer", self.w, self.h, self.depth);
+        gpu.write_raw(&tex.texture, 0, 0, self.w, self.h, &px);
         let id = self.layers[i].id;
         let old = self.swap_pixels(gpu, i, (tex, [0, 0]));
         let (fw, fh) = (w as f32, h as f32);
@@ -443,7 +447,7 @@ impl Canvas {
         let s = Source::File(f);
         let r = s.bounds().intersect(&self.full());
         let (o, w, h) = if r.is_empty() { ([0, 0], 1, 1) } else { ([r.x0, r.y0], r.w(), r.h()) };
-        let tex = Tex::layer(&gpu.device, "layer", w, h);
+        let tex = Tex::layer(&gpu.device, "layer", w, h, self.depth);
         let mut enc = gpu.encoder("file layer");
         if r.is_empty() {
             gpu::clear_pass(&mut enc, &tex.view, wgpu::Color::TRANSPARENT);

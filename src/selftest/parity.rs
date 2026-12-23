@@ -111,7 +111,7 @@ impl App {
     }
 
     /// An Alt+click with the current tool.
-    fn alt_click(&mut self, d: [f32; 2]) {
+    pub(super) fn alt_click(&mut self, d: [f32; 2]) {
         self.set_test_mods(false, true);
         self.pointer_down(self.pen(d, 0.5));
         self.pointer_up(self.pen(d, 0.5));
@@ -169,12 +169,14 @@ impl App {
         // layer back instead of leaving the change without a step.
         let n = self.canvas.undo.len();
         let before = self.canvas.read_layer(&self.gpu, self.canvas.active);
+        self.tool = Tool::Clone;
+        self.alt_click([240.0, 40.0]);
         self.pointer_down(self.pen([100.0, 40.0], 1.0));
         for k in 1..=10 {
             self.pointer_move(self.pen([100.0 + k as f32 * 4.0, 40.0], 1.0));
         }
         self.test_frame();
-        let changed = self.layer_px(120, 40) != [77, 77, 77, 255];
+        let changed = self.layer_px(120, 40)[0] > 150;
         self.canvas.cancel_stroke_gpu(&self.gpu);
         self.pointer_up(self.pen([140.0, 40.0], 1.0));
         self.test_frame();
@@ -522,7 +524,7 @@ impl App {
         let kept = below[(150 * 400 + 100) * 4] > 225;
         check(
             r,
-            ok && bytes == 1024 && near(inv.0, [25, 230, 230]) && near(inv.1, [0, 0, 0]) && kept,
+            ok && bytes == 256 * self.canvas.depth.bytes() as u64 && near(inv.0, [25, 230, 230]) && near(inv.1, [0, 0, 0]) && kept,
             &format!("an Invert adjustment layer inverts what is below and leaves its pixels alone ({:?} {:?}, {bytes} bytes, {ms:.1} ms)", inv.0, inv.1),
         );
 
@@ -607,7 +609,7 @@ impl App {
         );
 
         // A PSD keeps them as adjustment layers: opened again it looks the same.
-        let merged = self.canvas.read_composite(&mut self.gpu);
+        let merged = self.canvas.read_composite_raw(&mut self.gpu);
         let psd = dir.join("adjust.psd");
         let res = crate::io::export_psd(&psd, &self.collect_doc(), merged);
         self.open_path(psd);
@@ -952,7 +954,7 @@ impl App {
         self.test_frame();
         let shown = (self.comp_px(200, 150), self.comp_px(50, 50));
         let path = dir.join("clip.psd");
-        let merged = self.canvas.read_composite(&mut self.gpu);
+        let merged = self.canvas.read_composite_raw(&mut self.gpu);
         let doc = self.collect_doc();
         let res = crate::io::export_psd(&path, &doc, merged);
         let back = crate::io::load_psd(&path);

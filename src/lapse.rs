@@ -3,6 +3,8 @@
 //! and every other step is what its spot looked like afterwards, packed. The export paints
 //! all of it again on a canvas of its own.
 //!
+//! The recording is in 8 bit, whatever the document has: it becomes a film.
+//!
 //! Off unless asked for. While off, every hook here is one comparison.
 
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use crate::adjust::Adjust;
 use crate::canvas::{Canvas, IRect, Layer, Op, Selection, StrokeStyle};
 use crate::clone::Source;
 use crate::dynamics::{DynColors, Wants};
+use crate::depth::Depth;
 use crate::dual::DualStyle;
 use crate::fill::Fill;
 use crate::gpu::{Gpu, StampInstance, Tex};
@@ -499,7 +502,8 @@ impl Canvas {
                 let cel = if part.is_empty() {
                     Cel::empty()
                 } else {
-                    let px = gpu.read_rgba(&l.tex.texture, (part.x0 - tex.x0) as u32, (part.y0 - tex.y0) as u32, part.w(), part.h());
+                    let px = gpu.read_raw(&l.tex.texture, (part.x0 - tex.x0) as u32, (part.y0 - tex.y0) as u32, part.w(), part.h());
+                    let px = self.depth.converted(px, Depth::U8);
                     Cel::pack(&px, part.w(), [part.x0, part.y0])
                 };
                 r.event(PIXELS, |o| {
@@ -770,7 +774,7 @@ impl Replay {
         swapped.sort_unstable();
         let swaps = swapped.chunk_by(|a, b| a == b).map(|c| (c[0], c.len() as u32)).collect();
         let total = events(&s.blocks).map(|(k, b)| weight(k, b)).sum();
-        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None), swaps, saved: Vec::new(), have: [false; 3], stroke: None, total, done: 0.0, stop: usize::MAX }
+        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None, Depth::U8), swaps, saved: Vec::new(), have: [false; 3], stroke: None, total, done: 0.0, stop: usize::MAX }
     }
 
     /// Paints up to `part` (0..1) of the recording. False when `until` came first; call
@@ -861,7 +865,7 @@ impl Replay {
                 crate::guard::fits(w, h, gpu.max_tex).ok()?;
                 crate::guard::room(w as u64 * h as u64 * 16).ok()?;
                 let profile = c.profile.take();
-                *c = Canvas::new(gpu, w, h, None);
+                *c = Canvas::new(gpu, w, h, None, Depth::U8);
                 c.profile = profile;
                 c.remove_all_layers();
             }
@@ -1039,7 +1043,7 @@ impl Replay {
             };
             if let (Some(now), Some(a)) = (&mut l.adjust, t.adjust) {
                 **now = a;
-                gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &now.table(), 4);
+                gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &Depth::U8.pack(&now.table(Depth::U8)), 4);
             }
             (l.opacity, l.blend) = (t.opacity.clamp(0.0, 1.0), t.blend.min(crate::io::LAST_BLEND));
             (l.visible, l.lock_alpha, l.clip, l.mask_on) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 32 != 0);

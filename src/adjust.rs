@@ -2,6 +2,7 @@
 //! instead of pixels, so it can be changed or switched off later. The layer holds a
 //! 256 entry table (1 KB on the GPU) and, when painted on, a mask.
 
+use crate::depth::Depth;
 use crate::raster;
 
 /// One adjustment and its settings, in the units its dialog shows.
@@ -42,10 +43,10 @@ fn identity() -> [f32; 256] {
     std::array::from_fn(|i| i as f32 / 255.0)
 }
 
-fn channel_lut(f: impl Fn(f32) -> f32) -> Vec<u8> {
-    let mut out = vec![255u8; 256 * 4];
+fn channel_lut(f: impl Fn(f32) -> f32) -> Vec<f32> {
+    let mut out = vec![1.0; 256 * 4];
     for i in 0..256 {
-        let v = (f(i as f32 / 255.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let v = f(i as f32 / 255.0).clamp(0.0, 1.0);
         out[i * 4..i * 4 + 3].fill(v);
     }
     out
@@ -112,12 +113,13 @@ impl Adjust {
 
     /// 256 RGBA texels: per channel output (channel path) or colour by brightness (luma
     /// path). The same formulas as the destructive filters in filter.wgsl.
-    pub fn table(&self) -> Vec<u8> {
+    pub fn table(&self, depth: Depth) -> Vec<f32> {
+        let fine = depth != Depth::U8;
         match self {
-            Adjust::Levels(v) => raster::pack_lut(&raster::levels_table(*v), [&identity(); 3]),
+            Adjust::Levels(v) => raster::pack_lut(&raster::levels_table(*v), [&identity(); 3], fine),
             Adjust::Curves(pts) => {
                 let [m, r, g, b] = [0, 1, 2, 3].map(|k| raster::curve_table(&pts[k]));
-                raster::pack_lut(&m, [&r, &g, &b])
+                raster::pack_lut(&m, [&r, &g, &b], fine)
             }
             Adjust::BrightContrast([b, c]) => channel_lut(|v| (v - 0.5) * (1.0 + c / 100.0) + 0.5 + b / 100.0),
             Adjust::Invert => channel_lut(|v| 1.0 - v),
@@ -131,6 +133,16 @@ impl Adjust {
             Adjust::ColourBalance { v, .. } => crate::tint::balance_table(v),
             Adjust::PhotoFilter { color, density, .. } => crate::tint::filter_table(*color, *density),
         }
+    }
+
+    /// The table has steps: finer documents must not blend between its entries.
+    pub fn steps(&self) -> bool {
+        matches!(self, Adjust::Posterize(_))
+    }
+
+    #[cfg(test)]
+    pub fn table_8(&self) -> Vec<u8> {
+        Depth::U8.pack(&self.table(Depth::U8))
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -261,7 +273,7 @@ mod tests {
             }
             assert_eq!(Adjust::decode(&a.encode()).as_ref(), Some(&a), "{}", a.name());
             assert_eq!(a.kind(), k);
-            assert_eq!(a.table().len(), 1024);
+            assert_eq!(a.table_8().len(), 1024);
         }
         assert_eq!(Adjust::decode(&[99]), None);
         assert_eq!(Adjust::decode(&[0, 1, 2]), None);
@@ -270,12 +282,12 @@ mod tests {
     #[test]
     fn neutral_settings_change_nothing() {
         for k in [0, 1, 3, 8] {
-            let t = Adjust::new(k, [0.0; 3], [1.0; 3]).table();
+            let t = Adjust::new(k, [0.0; 3], [1.0; 3]).table_8();
             for i in 0..256 {
                 assert_eq!(&t[i * 4..i * 4 + 3], &[i as u8; 3], "{} at {i}", KINDS[k]);
             }
         }
-        let inv = Adjust::Invert.table();
+        let inv = Adjust::Invert.table_8();
         assert_eq!((inv[0], inv[255 * 4]), (255, 0));
     }
 }

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::canvas::{Canvas, IRect, Layer, Op};
+use crate::depth::Depth;
 use crate::gpu::{self, cflag, CompUniform, Gpu, Tex};
 
 pub const KINDS: [&str; 3] = ["Colour", "Gradient", "Pattern"];
@@ -70,10 +71,10 @@ fn sample(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     }
 }
 
-fn premul8(c: [f32; 4]) -> [u8; 4] {
+fn premul(c: [f32; 4], d: Depth) -> Vec<u8> {
     let a = c[3].clamp(0.0, 1.0);
-    let v = |x: f32| (x.clamp(0.0, 1.0) * a * 255.0).round() as u8;
-    [v(c[0]), v(c[1]), v(c[2]), (a * 255.0).round() as u8]
+    let v = |x: f32| x.clamp(0.0, 1.0) * a;
+    d.pack(&[v(c[0]), v(c[1]), v(c[2]), a])
 }
 
 /// Whether drawn pattern `k` has a mark at `u`, `v` (0..1 over the tile).
@@ -102,11 +103,15 @@ impl Gradient {
 
     /// 256 premultiplied colours along the gradient.
     pub fn table(&self) -> Vec<u8> {
+        self.table_in(Depth::U8)
+    }
+
+    fn table_in(&self, d: Depth) -> Vec<u8> {
         let s = self.sorted();
         (0..256)
             .flat_map(|i| {
                 let t = i as f32 / 255.0;
-                premul8(sample(&s, if self.reverse { 1.0 - t } else { t }))
+                premul(sample(&s, if self.reverse { 1.0 - t } else { t }), d)
             })
             .collect()
     }
@@ -146,11 +151,11 @@ impl Fill {
         ["Colour fill", "Gradient fill", "Pattern fill"][self.kind()]
     }
 
-    /// The layer's texture: size and premultiplied pixels.
-    pub(crate) fn table(&self, max: u32) -> (u32, u32, Vec<u8>) {
+    /// The layer's texture: size and premultiplied pixels, in the depth of `table_depth`.
+    pub(crate) fn table(&self, max: u32, d: Depth) -> (u32, u32, Vec<u8>) {
         match self {
-            Fill::Color(c) => (1, 1, premul8([c[0], c[1], c[2], 1.0]).to_vec()),
-            Fill::Gradient(g) => (256, 1, g.table()),
+            Fill::Color(c) => (1, 1, premul([c[0], c[1], c[2], 1.0], d)),
+            Fill::Gradient(g) => (256, 1, g.table_in(d)),
             Fill::Pattern(p) => match &p.tile {
                 Tile::Image(png) => match crate::guard::any_png(png, |w, h| crate::guard::fits(w, h, max)) {
                     Ok(img) => {
@@ -178,6 +183,11 @@ impl Fill {
                 }
             },
         }
+    }
+
+    /// Colours and gradients come as fine as the document, patterns are 8 bit pictures.
+    fn table_depth(&self, doc: Depth) -> Depth {
+        if matches!(self, Fill::Pattern(_)) { Depth::U8 } else { doc }
     }
 
     /// The texture of `self` is the same as that of `o` (only its placing may differ).
@@ -353,16 +363,27 @@ impl Canvas {
     pub fn create_fill(&mut self, gpu: &Gpu, name: &str, fill: Fill) -> Layer {
         let mut l = self.create_group(gpu, name);
         l.group = false;
-        l.tex = Self::fill_tex(gpu, &fill);
+        l.tex = self.fill_tex(gpu, &fill);
         l.fill = Some(Box::new(fill));
         l
     }
 
-    fn fill_tex(gpu: &Gpu, fill: &Fill) -> Tex {
-        let (w, h, px) = fill.table(gpu.max_tex);
-        let tex = Tex::layer(&gpu.device, "fill", w, h);
-        gpu.write_rgba(&tex.texture, 0, 0, w, h, &px, 4);
+    fn fill_tex(&self, gpu: &Gpu, fill: &Fill) -> Tex {
+        let d = fill.table_depth(self.depth);
+        let (w, h, px) = fill.table(gpu.max_tex, d);
+        let tex = Tex::layer(&gpu.device, "fill", w, h, d);
+        gpu.write_raw(&tex.texture, 0, 0, w, h, &px);
         tex
+    }
+
+    /// The document has another bit depth now: fill layer `i` gets its table anew.
+    pub(crate) fn write_fill(&mut self, gpu: &Gpu, i: usize) {
+        if let Some(f) = &self.layers[i].fill
+            && self.layers[i].tex.format != f.table_depth(self.depth).format()
+        {
+            self.layers[i].tex = self.fill_tex(gpu, f);
+            self.layers[i].rev += 1;
+        }
     }
 
     /// Adds a fill layer in the new layer slot; the selection, if any, becomes its mask.
@@ -375,13 +396,13 @@ impl Canvas {
     /// Changes a fill layer's settings without a history step; returns the old ones.
     pub fn set_fill(&mut self, gpu: &Gpu, id: u64, new: Fill) -> Option<Fill> {
         let i = self.index_of(id)?;
-        let l = &mut self.layers[i];
-        let old = l.fill.as_deref_mut()?;
-        let old = std::mem::replace(old, new);
-        let now = l.fill.as_deref()?;
+        let old = std::mem::replace(self.layers[i].fill.as_deref_mut()?, new);
+        let now = self.layers[i].fill.as_deref()?;
         if *now != old {
-            if !now.same_table(&old) {
-                l.tex = Self::fill_tex(gpu, now);
+            let tex = (!now.same_table(&old)).then(|| self.fill_tex(gpu, now));
+            let l = &mut self.layers[i];
+            if let Some(tex) = tex {
+                l.tex = tex;
             }
             l.rev += 1;
             self.full_dirty = true;
@@ -427,7 +448,7 @@ impl Canvas {
     /// What fill layer `i` shows, as a document sized texture without its mask.
     fn fill_picture(&self, gpu: &mut Gpu, i: usize) -> Tex {
         let l = &self.layers[i];
-        let out = Tex::layer(&gpu.device, "layer", self.w, self.h);
+        let out = Tex::layer(&gpu.device, "layer", self.w, self.h, self.depth);
         let mut u = CompUniform { color: [0.0; 4], layer_opacity: 1.0, stroke_opacity: 0.0, mode: 0, flags: cflag::OUT_LAYER, offset: [0, 0], origin: [0, 0], clip_off: [0, 0], pad: [0, 0] };
         if let Some(f) = &l.fill {
             f.setup(&mut u, self.w, self.h);
@@ -437,7 +458,7 @@ impl Canvas {
         let bind = self.comp_bind(gpu, &gpu.white.view, &l.tex.view, None, None);
         {
             let mut pass = gpu::load_pass(&mut enc, &out.view, "fill picture");
-            pass.set_pipeline(&gpu.comp_pipeline);
+            pass.set_pipeline(&gpu.pipes(self.depth).comp);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.draw(0..3, 0..1);
@@ -446,9 +467,10 @@ impl Canvas {
         out
     }
 
+    /// In the document's depth.
     pub fn read_fill(&self, gpu: &mut Gpu, i: usize) -> Vec<u8> {
         let tex = self.fill_picture(gpu, i);
-        gpu.read_rgba(&tex.texture, 0, 0, self.w, self.h)
+        gpu.read_raw(&tex.texture, 0, 0, self.w, self.h)
     }
 
     /// Puts a layer with the pixels `tex` where layer `i` is, as one step. `keep` takes
@@ -556,13 +578,13 @@ mod tests {
     #[test]
     fn tables_have_their_size() {
         for (f, size) in all().iter().zip([(1, 1), (256, 1), (DRAWN, DRAWN), (1, 1)]) {
-            let (w, h, px) = f.table(8192);
+            let (w, h, px) = f.table(8192, Depth::U8);
             assert_eq!((w, h, px.len()), (size.0, size.1, (w * h * 4) as usize));
         }
         for k in 0..PATTERNS.len() as u8 {
             let Fill::Pattern(mut p) = Fill::new(2, [0.0; 3], [1.0; 3]) else { return };
             p.tile = Tile::Drawn(k);
-            let (_, _, px) = Fill::Pattern(p).table(8192);
+            let (_, _, px) = Fill::Pattern(p).table(8192, Depth::U8);
             let (lo, hi) = px.chunks_exact(4).fold((255, 0), |(l, h), p| (p[3].min(l), p[3].max(h)));
             assert!(hi > 200 && hi - lo > 100, "{} {lo} {hi}", PATTERNS[k as usize]);
         }

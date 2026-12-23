@@ -519,7 +519,12 @@ impl App {
         match a {
             Action::LapseRecord => {
                 self.canvas.lapse_toggle(&self.gpu);
-                self.say(if self.canvas.lapse_on() { "Recording the time lapse" } else { "Time lapse stopped. File, Time lapse exports it" });
+                let d = self.canvas.depth;
+                self.say(match self.canvas.lapse_on() {
+                    true if d != crate::depth::Depth::U8 => format!("Recording the time lapse in 8 bit. Its colours can differ a little from the {} picture", d.name()),
+                    true => "Recording the time lapse".into(),
+                    false => "Time lapse stopped. File, Time lapse exports it".into(),
+                });
             }
             Action::LapseDelete => {
                 self.canvas.lapse = None;

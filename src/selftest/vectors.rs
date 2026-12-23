@@ -47,7 +47,7 @@ impl App {
         let (bytes, layers) = (l.tex.bytes(), self.canvas.layers.len());
         let px = [(150, 100), (100, 100), (96, 46), (90, 100), (106, 100)].map(|(x, y)| self.comp_px(x, y));
         let ok = near(px[0], [0, 0, 255], 0) && near(px[1], [255, 0, 0], 0) && near(px[2], [255, 0, 0], 0) && near(px[3], [255; 3], 0) && near(px[4], [0, 0, 255], 0);
-        check(r, ok && layers == 3 && bytes < 60_000, &format!("the shape tool makes a shape layer with line and fill, only as big as the shape ({bytes} bytes) {}", if ok { String::new() } else { format!("{px:?}") }));
+        check(r, ok && layers == 3 && bytes < 15_000 * self.canvas.depth.bytes() as u64, &format!("the shape tool makes a shape layer with line and fill, only as big as the shape ({bytes} bytes) {}", if ok { String::new() } else { format!("{px:?}") }));
         self.tool = Tool::Brush;
         self.status.clear();
         self.test_stroke(100.0, 120.0, 180.0, 0.0);

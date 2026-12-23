@@ -101,7 +101,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every picture format (a GIF becomes sRGB), assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
-| 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
+| 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animation only works in 8 bit documents | Done |
 | CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
 ## Animation
@@ -117,7 +117,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
+| Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8, 16 and 32 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
 | Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out. Not tried in Photoshop itself, whose formulas differ a little for some kinds | Done |
 | Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |

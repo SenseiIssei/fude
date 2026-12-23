@@ -600,12 +600,12 @@ impl Canvas {
 
     pub(crate) fn draw_vector(&self, gpu: &Gpu, v: &Vector, clip: IRect) -> (Tex, [i32; 2]) {
         let Some((r, px)) = v.render(clip) else {
-            let tex = Tex::layer(&gpu.device, "layer", 1, 1);
-            gpu.write_rgba(&tex.texture, 0, 0, 1, 1, &[0; 4], 4);
+            let tex = Tex::layer(&gpu.device, "layer", 1, 1, self.depth);
+            gpu.write_raw(&tex.texture, 0, 0, 1, 1, &[0; 16][..self.depth.bytes()]);
             return (tex, [0, 0]);
         };
-        let tex = Tex::layer(&gpu.device, "layer", r.w(), r.h());
-        gpu.write_rgba(&tex.texture, 0, 0, r.w(), r.h(), &px, 4);
+        let tex = Tex::layer(&gpu.device, "layer", r.w(), r.h(), self.depth);
+        gpu.write_raw(&tex.texture, 0, 0, r.w(), r.h(), &crate::depth::Depth::U8.converted(px, self.depth));
         (tex, [r.x0, r.y0])
     }
 

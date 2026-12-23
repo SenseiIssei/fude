@@ -35,7 +35,7 @@ impl App {
         self.fill_done(false);
         self.test_frame();
         let gone = self.canvas.layers.len() == n0 && self.canvas.redo.is_empty();
-        check(r, opened && near(red, [255, 0, 0], 0) && bytes == 4 && gone, &format!("a colour fill layer covers the picture with a {bytes} byte texture; cancel takes the new layer away"));
+        check(r, opened && near(red, [255, 0, 0], 0) && bytes == self.canvas.depth.bytes() as u64 && gone, &format!("a colour fill layer covers the picture with a {bytes} byte texture; cancel takes the new layer away"));
         self.new_fill(0, |f| *f = Fill::Color([0.0, 1.0, 0.0]));
         let green = self.comp_px(200, 150);
         self.actions.push(Action::Undo);
@@ -61,7 +61,7 @@ impl App {
         self.test_stroke(150.0, 50.0, 350.0, 0.0);
         self.test_frame();
         let l = &self.canvas.layers[self.canvas.active];
-        let ok = l.mask.is_some() && l.tex.bytes() == 4;
+        let ok = l.mask.is_some() && l.tex.bytes() == self.canvas.depth.bytes() as u64;
         let (hidden, shown) = (self.comp_px(200, 150), self.comp_px(200, 50));
         check(r, ok && near(hidden, [255; 3], 2) && near(shown, [0, 255, 0], 2), &format!("painting on a fill layer paints its mask ({hidden:?}, {shown:?})"));
         self.actions.push(Action::FillFg);
@@ -84,7 +84,7 @@ impl App {
             near(g[k], [(255.0 * (1.0 - t)) as u8, 0, (255.0 * t) as u8], 2)
         });
         let bytes = self.canvas.layers[self.canvas.active].tex.bytes();
-        check(r, ok && bytes == 1024, &format!("a linear gradient runs from edge to edge ({bytes} bytes) {}", if ok { String::new() } else { format!("{g:?}") }));
+        check(r, ok && bytes == 256 * self.canvas.depth.bytes() as u64, &format!("a linear gradient runs from edge to edge ({bytes} bytes) {}", if ok { String::new() } else { format!("{g:?}") }));
         let id = self.canvas.layers[self.canvas.active].id;
         let mut seen = Vec::new();
         for shape in 1..5u8 {

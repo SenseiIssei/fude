@@ -227,12 +227,13 @@ impl App {
 
     /// A picture file as pattern data: PNG, no larger than a texture can be.
     fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
-        let crate::io::Picture { w, h, rgba: mut px, color } = crate::io::import_image(path)?;
+        let pic = crate::io::import_image(path)?;
+        let (w, h) = (pic.w, pic.h);
         let max = self.gpu.max_tex.min(4096);
         if w > max || h > max {
             return Err(format!("a pattern can be at most {max} px wide and high"));
         }
-        crate::icc::convert_pixels(&mut px, &color.profile, &self.canvas.profile)?;
+        let mut px = pic.fit(crate::depth::Depth::U8, &self.canvas.profile);
         crate::io::unpremultiply(&mut px);
         crate::io::encode_png(&px, w, h).map(Into::into)
     }
@@ -266,7 +267,7 @@ impl App {
             }
             Action::EditFill => self.open_fill(false),
             Action::DefinePattern => {
-                let Some((r, px)) = self.canvas.copy_pixels(&mut self.gpu, true) else {
+                let Some((r, px)) = self.canvas.copy_straight(&mut self.gpu, true) else {
                     self.say("Nothing to make a pattern from here");
                     return;
                 };

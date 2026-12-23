@@ -998,6 +998,12 @@ impl App {
                 self.item(ui, "Flip image horizontally", "", Action::Reorient(4));
                 self.item(ui, "Flip image vertically", "", Action::Reorient(5));
             });
+            ui.menu_button("Bit depth", |ui| {
+                for d in crate::depth::Depth::ALL {
+                    let tick = if d == self.canvas.depth { TICK } else { "" };
+                    ui.add_enabled_ui(self.gpu.offers(d), |ui| self.item(ui, &format!("{tick}{}", d.name()), "", Action::Color(crate::color::Cmd::Depth(d))));
+                }
+            });
             ui.separator();
             ui.menu_button("Adjustments", |ui| {
                 self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
@@ -2728,7 +2734,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim(format!("{}  8 bit{}", crate::color::short_name(&self.canvas.profile), if self.display.proof.on { "  proof" } else { "" }))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
+                ui.label(dim(format!("{}  {}{}", crate::color::short_name(&self.canvas.profile), self.canvas.depth.name(), if self.display.proof.on { "  proof" } else { "" }))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
                 ui.min_rect().min.x
@@ -3651,7 +3657,7 @@ ui.add_space(4.0);
             Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
             Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
             Dialog::Press(p) => keep = self.press_dialog(ctx, p),
-            Dialog::NewDoc { w, h, bg, prof } => {
+            Dialog::NewDoc { w, h, bg, depth, prof } => {
                 let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Preset");
@@ -3693,12 +3699,15 @@ ui.add_space(4.0);
                             }
                         });
                         ui.end_row();
+                        ui.label("Bit depth");
+                        self.depth_ui(ui, depth);
+                        ui.end_row();
                         ui.label("Colour profile");
                         prof.ui(ui, &mut self.actions);
                         ui.end_row();
                     });
                     prof.error_ui(ui);
-                    let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
+                    let mb = crate::color::layer_mb(*w, *h, *depth);
                     theme::hint(ui, &format!("About {mb} MB of video memory per layer"));
                     theme::footer(ui, "Create", Some("Cancel"), &[])
                 });
@@ -3711,7 +3720,7 @@ ui.add_space(4.0);
                             _ => None,
                         };
                         if let Some(p) = prof.chosen() {
-                            self.new_document(*w, *h, col);
+                            self.new_document_in(*w, *h, col, *depth);
                             self.canvas.profile = p;
                             keep = false;
                         }

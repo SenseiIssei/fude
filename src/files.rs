@@ -8,6 +8,8 @@ use std::sync::{Arc, mpsc};
 use winit::window::Window;
 
 use crate::app::{Action, App};
+use crate::canvas::Canvas;
+use crate::depth::Depth;
 use crate::gpu::Tex;
 use crate::icc::DocProfile;
 use crate::source::{FileLayer, Source, Stamp, stamp};
@@ -17,6 +19,7 @@ struct Picture {
     stamp: Stamp,
     size: [u32; 2],
     px: Vec<u8>,
+    depth: Depth,
     profile: DocProfile,
     note: Option<&'static str>,
 }
@@ -40,33 +43,39 @@ pub struct Files {
     grab: Option<u64>,
 }
 
-/// Reads a picture for a document with `profile`, small enough for a texture: a bigger
+/// Reads a picture for a document with `profile` and `depth`, small enough for a texture: a bigger
 /// one is averaged down.
-fn load(p: &Path, max: u32, profile: &DocProfile) -> Result<Picture, String> {
+fn load(p: &Path, max: u32, profile: &DocProfile, depth: Depth) -> Result<Picture, String> {
     let stamp = stamp(p).ok_or("the file is missing")?;
-    let crate::io::Picture { w, h, rgba: mut px, color } = crate::io::import_image(p)?;
-    crate::icc::convert_pixels(&mut px, &color.profile, profile)?;
-    let (profile, note) = (profile.clone(), color.note);
+    let pic = crate::io::import_image(p)?;
+    let (w, h, note) = (pic.w, pic.h, pic.color.note);
+    let px = pic.fit(depth, profile);
+    let profile = profile.clone();
     let k = w.max(h).div_ceil(max);
     if k <= 1 {
-        return Ok(Picture { stamp, size: [w, h], px, profile, note });
+        return Ok(Picture { stamp, size: [w, h], px, depth, profile, note });
     }
     let (nw, nh) = ((w / k).max(1), (h / k).max(1));
-    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    let b = depth.bytes();
+    let mut out = vec![0u8; nw as usize * nh as usize * b];
+    let mut to = out.chunks_exact_mut(b);
     for y in 0..nh {
         for x in 0..nw {
-            let (mut sum, mut n) = ([0u32; 4], 0);
+            let (mut sum, mut n) = ([0f64; 4], 0.0);
             for sy in y * k..((y + 1) * k).min(h) {
                 for sx in x * k..((x + 1) * k).min(w) {
-                    let i = (sy as usize * w as usize + sx as usize) * 4;
-                    (0..4).for_each(|c| sum[c] += px[i + c] as u32);
-                    n += 1;
+                    let i = (sy as usize * w as usize + sx as usize) * b;
+                    let v = depth.get(&px[i..]);
+                    (0..4).for_each(|c| sum[c] += v[c] as f64);
+                    n += 1.0;
                 }
             }
-            out.extend(sum.map(|v| ((v + n / 2) / n) as u8));
+            if let Some(to) = to.next() {
+                depth.put(to, sum.map(|v| (v / n) as f32));
+            }
         }
     }
-    Ok(Picture { stamp, size: [nw, nh], px: out, profile, note })
+    Ok(Picture { stamp, size: [nw, nh], px: out, depth, profile, note })
 }
 
 impl Files {
@@ -79,14 +88,15 @@ impl Files {
         self.seen.iter().find(|s| &*s.0 == p).and_then(|s| s.1)
     }
 
-    fn read(&mut self, path: Arc<Path>, max: u32, profile: &DocProfile, window: &Arc<Window>) {
+    fn read(&mut self, path: Arc<Path>, max: u32, canvas: &Canvas, window: &Arc<Window>) {
         if self.busy.contains(&path) {
             return;
         }
         self.busy.push(path.clone());
-        let (tx, window, profile) = (self.tx.clone(), window.clone(), profile.clone());
+        let (tx, window, profile) = (self.tx.clone(), window.clone(), canvas.profile.clone());
+        let depth = canvas.depth;
         let _ = std::thread::Builder::new().name("file layer".into()).spawn(move || {
-            let r = load(&path, max, &profile);
+            let r = load(&path, max, &profile, depth);
             let _ = tx.send(Msg::Loaded(path, r));
             window.request_redraw();
         });
@@ -122,16 +132,16 @@ impl App {
                 }
                 Msg::Loaded(p, r) => {
                     files.busy.retain(|b| *b != p);
-                    if r.as_ref().is_ok_and(|pic| pic.profile != self.canvas.profile) {
-                        // The document's colours mean something else by now.
-                        files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
+                    if r.as_ref().is_ok_and(|pic| pic.profile != self.canvas.profile || pic.depth != self.canvas.depth) {
+                        // The document's colours mean something else by now, or are finer.
+                        files.read(p, self.max_texture(), &self.canvas, &self.window);
                         continue;
                     }
                     let grab = files.grab.take_if(|id| self.canvas.file_layers().any(|(i, f)| i == *id && f.path == p));
                     match r {
                         Ok(Picture { stamp: s, size: [w, h], px, .. }) => {
-                            let src = Tex::layer(&self.gpu.device, "file", w, h);
-                            self.gpu.write_rgba(&src.texture, 0, 0, w, h, &px, 4);
+                            let src = Tex::layer(&self.gpu.device, "file", w, h, self.canvas.depth);
+                            self.gpu.write_raw(&src.texture, 0, 0, w, h, &px);
                             drop(px);
                             if self.canvas.show_file(&mut self.gpu, &p, s, [w, h], &src) {
                                 self.say(format!("{} changed and was loaded again", short(&p)));
@@ -163,7 +173,7 @@ impl App {
             .map(|(_, f)| f.path.clone())
             .collect();
         for p in due {
-            files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
+            files.read(p, self.max_texture(), &self.canvas, &self.window);
         }
         self.files = Some(files);
     }
@@ -182,7 +192,7 @@ impl App {
         let (path, id) = (f.path.clone(), self.canvas.layers[self.canvas.active].id);
         let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
         files.grab = Some(id);
-        files.read(path, self.max_texture(), &self.canvas.profile, &self.window);
+        files.read(path, self.max_texture(), &self.canvas, &self.window);
         self.files = Some(files);
         self.say("Reading the picture...");
     }
@@ -222,13 +232,13 @@ impl App {
                 f.stale |= f.path == p;
             }
         }
-        files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
+        files.read(p, self.max_texture(), &self.canvas, &self.window);
         self.files = Some(files);
     }
 
     /// Adds a layer that shows a file.
     pub(crate) fn place_file(&mut self, p: &Path) {
-        match load(p, self.max_texture(), &self.canvas.profile) {
+        match load(p, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
             Ok(Picture { stamp, size, px, note, .. }) => {
                 let f = FileLayer::new(p, size, stamp, [self.canvas.w, self.canvas.h]);
                 self.canvas.add_file_layer(&mut self.gpu, f, &px);
@@ -239,7 +249,7 @@ impl App {
     }
 
     pub(crate) fn relink_file(&mut self, p: &Path) {
-        match load(p, self.max_texture(), &self.canvas.profile) {
+        match load(p, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
             Ok(Picture { stamp, size, px, .. }) => self.canvas.relink(&mut self.gpu, p, stamp, size, &px),
             Err(e) => self.say(format!("Could not read the file: {e}")),
         }

@@ -72,6 +72,7 @@ Colour and files:
 
 - [x] Adjustment layers and layer masks in PSD files
 - [x] Colour management with ICC profiles, soft proofing
+- [x] 16 and 32 bit per channel
 - [x] CMYK export and import
 - [x] ORA and KRA, TIFF and WebP
 
@@ -85,7 +86,6 @@ Animation:
 
 - [ ] Fixes from tablet and graphics card reports
 - [ ] PSD files with adjustment layers, styles and fills checked in Photoshop itself
-- [ ] 16 and 32 bit per channel
 - [ ] Linux and macOS
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing

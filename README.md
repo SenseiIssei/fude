@@ -68,6 +68,7 @@ Every pen sample goes straight into the frame: from the input event to the finis
 - **Fill, file and shape layers**: colours, gradients and patterns worked out while drawing, pictures that follow their file on disk, and lines, shapes and curves that stay editable with the path tool. All of them stay editable and can be rasterized.
 - **Layer styles**: stroke, drop shadow, inner shadow, outer and inner glow, colour overlay, live while you paint.
 - **Animation**: frame by frame on a timeline, with holds, onion skin and playback, exported as GIF, animated PNG or a PNG sequence. A **time lapse** keeps the strokes instead of pictures of the screen and paints them again as a film.
+- **16 bit and 32 bit float per channel** for each document, for soft gradients and light brighter than white. New pictures have 8 bit, which needs the least memory: 16 bit takes twice as much per layer, 32 bit four times.
 - **Colour management**: ICC profiles in documents and files, assign and convert, display through the monitor's own profile, soft proof with gamut warning, and CMYK files for a printer profile.
 - **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, masks, adjustment layers, layer styles, colour and gradient fills, RLE and ZIP compressed layers), OpenRaster (`.ora`) in and out, Krita files (`.kra`) in, PNG, JPEG, TIFF and lossless WebP in and out, CMYK as TIFF and PSD, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
 - **A calm workspace**: dark and light theme that follows Windows, docked panels you can rearrange, saved workspaces, a focus mode, interface size from 100 to 200 % and a command palette (Ctrl+Shift+P) that searches all commands.
@@ -118,6 +119,7 @@ Known limits:
 - Pattern fills, fills with a mask, file layers and shape layers stay editable only in `.fude` files, other formats get their pixels. Smart objects in PSD files open as pixels. OpenRaster has no adjustment layers, so they are left out there, and fude says so.
 - A document is always RGB: CMYK files become sRGB when they open, and CMYK is written as one flat picture.
 - Animations and time lapses cannot be exported as video, only as GIF, animated PNG or PNG files. A layer mask is the same for every frame.
+- Documents with more than 8 bits have no animation. Their masks, selections, text, shape colours and time lapses are 8 bit, and only PNG (16 bit), PSD and `.fude` files keep the finer colours. Krita 5.3 does not open PSD files with 32 bit.
 - TIFF files with JPEG or fax compression, BigTIFF, Lab and YCbCr colour do not open. WebP is written without loss only.
 - A version of fude opens the `.fude` files of every older one, but not the other way round: files saved now do not open in 0.2.
 

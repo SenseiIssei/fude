@@ -41,22 +41,22 @@ fn balanced(v: f32, a: [f32; 3]) -> f32 {
     v + (a[0] * dark + a[1] * mid + a[2] * light) * MOST
 }
 
-fn table(f: impl Fn(f32, usize) -> f32) -> Vec<u8> {
-    let mut out = vec![255u8; 256 * 4];
+fn table(f: impl Fn(f32, usize) -> f32) -> Vec<f32> {
+    let mut out = vec![1.0; 256 * 4];
     for (i, p) in out.chunks_exact_mut(4).enumerate() {
-        (0..3).for_each(|c| p[c] = (f(i as f32 / 255.0, c).clamp(0.0, 1.0) * 255.0).round() as u8);
+        (0..3).for_each(|c| p[c] = f(i as f32 / 255.0, c).clamp(0.0, 1.0));
     }
     out
 }
 
 /// `v`: cyan to red, magenta to green, yellow to blue in percent, for shadows, midtones
 /// and highlights.
-pub fn balance_table(v: &[f32; 9]) -> Vec<u8> {
+pub fn balance_table(v: &[f32; 9]) -> Vec<f32> {
     table(|x, c| balanced(x, [v[c], v[3 + c], v[6 + c]].map(|a| a / 100.0)))
 }
 
 /// Light through a coloured glass: `density` in percent.
-pub fn filter_table(color: [f32; 3], density: f32) -> Vec<u8> {
+pub fn filter_table(color: [f32; 3], density: f32) -> Vec<f32> {
     table(|x, c| x * (1.0 - density / 100.0 * (1.0 - color[c])))
 }
 
@@ -133,12 +133,16 @@ fn filter_rows(ui: &mut Ui, color: &mut [f32; 3], density: &mut f32, keep: &mut 
 mod tests {
     use super::*;
 
+    fn bytes(t: Vec<f32>) -> Vec<u8> {
+        crate::depth::Depth::U8.pack(&t)
+    }
+
     #[test]
     fn balance_moves_its_own_range_and_nothing_at_zero() {
-        let t = balance_table(&[0.0; 9]);
+        let t = bytes(balance_table(&[0.0; 9]));
         assert!((0..256).all(|i| t[i * 4..i * 4 + 3] == [i as u8; 3]));
         // Red up in the shadows, blue down in the highlights.
-        let t = balance_table(&[50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -50.0]);
+        let t = bytes(balance_table(&[50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -50.0]));
         let at = |i: usize| [t[i * 4] as i32 - i as i32, t[i * 4 + 1] as i32 - i as i32, t[i * 4 + 2] as i32 - i as i32];
         assert!(at(30)[0] > 60 && at(30)[1] == 0 && at(30)[2] == 0, "{:?}", at(30));
         assert!(at(225)[2] < -60 && at(225)[0] == 0, "{:?}", at(225));
@@ -148,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_filter_takes_away_the_light_it_does_not_let_through() {
-        let t = filter_table([1.0, 0.5, 0.0], 50.0);
+        let t = bytes(filter_table([1.0, 0.5, 0.0], 50.0));
         assert_eq!(t[200 * 4..200 * 4 + 3], [200, 150, 100]);
         assert_eq!(t[0..3], [0, 0, 0]);
     }

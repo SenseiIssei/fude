@@ -16,10 +16,12 @@
 use std::cell::OnceCell;
 
 use crate::canvas::IRect;
+use crate::depth::Depth;
 use crate::gpu::{self, Gpu, StampInstance, Tex, MASK_FORMAT};
 
 const CEIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The dabs' colours, for 8 bit documents and for finer ones.
+const COLOR_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba16Float];
 
 /// Wet mixing: the paint a smudge dab mixes in. `paint` is the brush colour and its load;
 /// the brush carries that much paint, which runs out along the stroke (after about load
@@ -66,8 +68,8 @@ pub struct DynGpu {
     dyn_layout: wgpu::BindGroupLayout,
     cap: wgpu::RenderPipeline,
     cap_layout: wgpu::BindGroupLayout,
-    /// Stamp pipelines: ceiling only, colours only, both.
-    stamps: [OnceCell<wgpu::RenderPipeline>; 3],
+    /// Stamp pipelines: ceiling only, colours only, both, and the last two in fine colours.
+    stamps: [OnceCell<wgpu::RenderPipeline>; 5],
 }
 
 fn over() -> wgpu::BlendState {
@@ -145,10 +147,11 @@ impl DynGpu {
                 0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32, 7 => Float32
             ];
             let t = |format, blend| Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL });
+            let color = COLOR_FORMATS[(k > 2) as usize];
             let (entry, targets) = match k {
                 0 => ("fs_ceil", vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max))]),
-                1 => ("fs_color", vec![t(MASK_FORMAT, over()), t(COLOR_FORMAT, over())]),
-                _ => ("fs_both", vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max)), t(COLOR_FORMAT, over())]),
+                1 | 3 => ("fs_color", vec![t(MASK_FORMAT, over()), t(color, over())]),
+                _ => ("fs_both", vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max)), t(color, over())]),
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("stamp dynamics"),
@@ -184,7 +187,7 @@ pub struct StrokeExtra {
 
 impl StrokeExtra {
     /// The extra targets a stroke wants, None for a plain stroke.
-    pub fn for_stroke(gpu: &Gpu, w: u32, h: u32, wants: Wants) -> Option<Box<StrokeExtra>> {
+    pub fn for_stroke(gpu: &Gpu, w: u32, h: u32, wants: Wants, depth: Depth) -> Option<Box<StrokeExtra>> {
         if wants == Wants::default() {
             return None;
         }
@@ -199,7 +202,7 @@ impl StrokeExtra {
             });
             (tex, bind)
         });
-        let colors = wants.colors.map(|_| Tex::editable(&gpu.device, "stroke colours", w, h, COLOR_FORMAT));
+        let colors = wants.colors.map(|_| Tex::editable(&gpu.device, "stroke colours", w, h, COLOR_FORMATS[(depth != Depth::U8) as usize]));
         let c = wants.colors.unwrap_or(DynColors { fg: [0.0; 3], bg: [0.0; 3], jitter: [0.0; 4] });
         let u = DynUniform { fg: [c.fg[0], c.fg[1], c.fg[2], 1.0], bg: [c.bg[0], c.bg[1], c.bg[2], 1.0], jitter: c.jitter };
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -242,6 +245,8 @@ impl StrokeExtra {
             (false, true) => 1,
             _ => 2,
         };
+        let fine = self.colors.as_ref().is_some_and(|c| c.format == COLOR_FORMATS[1]);
+        let k = if fine { k + 2 } else { k };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("stamps with dynamics"),

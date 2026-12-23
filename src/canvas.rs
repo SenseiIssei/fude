@@ -1,6 +1,7 @@
 //! The document on the GPU: layers, the stroke mask, compositing, selection and history.
 
 use crate::adjust::Adjust;
+use crate::depth::Depth;
 use crate::fill::Fill;
 use crate::source::Source;
 use crate::raster;
@@ -624,6 +625,8 @@ pub enum Op {
     Style { id: u64, style: Option<Box<Style>> },
     /// The document's colour profile.
     Profile(crate::icc::DocProfile),
+    /// The bit depth: every layer's pixels and origin in it.
+    Depth { depth: Depth, texs: Vec<(u64, Tex, [i32; 2])> },
     /// The timeline: which drawing shows when.
     Anim(crate::anim::AnimState),
 }
@@ -637,6 +640,7 @@ impl Op {
             Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
             Op::Anim(s) => s.bytes(),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
+            Op::Depth { texs, .. } => texs.iter().map(|(_, t, _)| t.bytes()).sum(),
             Op::Fill { fill, .. } => fill.bytes(),
             Op::Source { tex: Some((t, _)), .. } => t.bytes(),
             Op::Assist { list } => 64 + list.len() as u64 * 36,
@@ -664,6 +668,8 @@ pub struct Canvas {
     pub active: usize,
     /// What the colours mean, None is sRGB.
     pub profile: crate::icc::DocProfile,
+    /// Bits per channel of layers and composites.
+    pub depth: Depth,
     next_id: u64,
     pub(crate) comp: [Tex; 2],
     /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
@@ -716,22 +722,11 @@ pub struct Canvas {
     pub lapse: Option<Box<crate::lapse::Rec>>,
 }
 
-/// Tight bounds of every pixel with some alpha in a row major RGBA image.
-pub(crate) fn alpha_bounds(px: &[u8], w: u32) -> IRect {
-    let mut r = IRect::EMPTY;
-    for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
-        if let Some(x0) = row.chunks_exact(4).position(|p| p[3] > 0) {
-            let x1 = row.chunks_exact(4).rposition(|p| p[3] > 0).unwrap_or(x0);
-            r = r.union(&IRect::new(x0 as i32, y as i32, x1 as i32 + 1, y as i32 + 1));
-        }
-    }
-    r
-}
-
 /// A copy of `src` for a document of another size: moved by `offset`, or scaled without one.
 fn resized(gpu: &mut Gpu, src: &Tex, w: u32, h: u32, offset: Option<[i32; 2]>) -> Tex {
     let (ow, oh) = (src.w, src.h);
-    let tex = Tex::layer(&gpu.device, "layer", w, h);
+    let depth = Depth::of(src.format);
+    let tex = Tex::layer(&gpu.device, "layer", w, h, depth);
     let mut enc = gpu.encoder("resize");
     match offset {
         Some([dx, dy]) => {
@@ -753,7 +748,7 @@ fn resized(gpu: &mut Gpu, src: &Tex, w: u32, h: u32, offset: Option<[i32; 2]>) -
             let view = &src.view;
             let bind = gpu.pair_bind::<gpu::XformUniform>(view, view);
             let mut pass = gpu::load_pass(&mut enc, &tex.view, "scale");
-            pass.set_pipeline(&gpu.xform_pipeline);
+            pass.set_pipeline(&gpu.pipes(depth).xform);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);
         }
@@ -767,7 +762,7 @@ fn premul(c: [f32; 3], a: f32) -> wgpu::Color {
 }
 
 impl Canvas {
-    pub fn new(gpu: &Gpu, w: u32, h: u32, background: Option<[f32; 3]>) -> Self {
+    pub fn new(gpu: &Gpu, w: u32, h: u32, background: Option<[f32; 3]>, depth: Depth) -> Self {
         let d = &gpu.device;
         let stamp_cap = 4096;
         let mut c = Self {
@@ -776,8 +771,9 @@ impl Canvas {
             layers: Vec::new(),
             active: 0,
             profile: None,
+            depth,
             next_id: 1,
-            comp: [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)],
+            comp: [Tex::layer(d, "composite a", w, h, depth), Tex::layer(d, "composite b", w, h, depth)],
             group_comp: Vec::new(),
             final_idx: 0,
             comp_n: usize::MAX,
@@ -888,7 +884,7 @@ impl Canvas {
 
     pub fn create_layer(&mut self, gpu: &Gpu, name: &str, fill: Option<([f32; 3], f32)>) -> Layer {
         let id = self.new_id();
-        let tex = Tex::layer(&gpu.device, name, self.w, self.h);
+        let tex = Tex::layer(&gpu.device, name, self.w, self.h, self.depth);
         let mut enc = gpu.encoder("new layer");
         let color = match fill {
             Some((c, a)) => premul(c, a),
@@ -902,7 +898,7 @@ impl Canvas {
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
-        let tex = Tex::layer(&gpu.device, "group", 1, 1);
+        let tex = Tex::layer(&gpu.device, "group", 1, 1, self.depth);
         Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None }
     }
 
@@ -910,17 +906,20 @@ impl Canvas {
     pub fn create_adjust(&mut self, gpu: &Gpu, name: &str, adj: Adjust) -> Layer {
         let mut l = self.create_group(gpu, name);
         l.group = false;
-        l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1);
-        gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &adj.table(), 4);
+        l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1, self.depth);
+        gpu.write_raw(&l.tex.texture, 0, 0, 256, 1, &self.depth.pack(&adj.table(self.depth)));
         l.adjust = Some(Box::new(adj));
         l
     }
 
     /// Writes layer `i`'s adjustment table to the GPU after its settings changed.
-    fn write_adjust(&mut self, gpu: &Gpu, i: usize) {
+    pub(crate) fn write_adjust(&mut self, gpu: &Gpu, i: usize) {
         let l = &mut self.layers[i];
         if let Some(a) = &l.adjust {
-            gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &a.table(), 4);
+            if l.tex.format != self.depth.format() {
+                l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1, self.depth);
+            }
+            gpu.write_raw(&l.tex.texture, 0, 0, 256, 1, &self.depth.pack(&a.table(self.depth)));
             l.rev += 1;
             self.full_dirty = true;
         }
@@ -1192,6 +1191,7 @@ impl Canvas {
                 Some(Op::Style { id, style: old.map(Box::new) })
             }
             Op::Profile(p) => Some(Op::Profile(self.swap_profile(p))),
+            Op::Depth { depth, texs } => Some(self.swap_depth(gpu, depth, texs)),
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
@@ -1247,24 +1247,30 @@ impl Canvas {
     /// New document size: rebuilds the size bound working textures and drops anything
     /// tied to the old pixels (selection, previews).
     fn set_size(&mut self, gpu: &Gpu, w: u32, h: u32) {
-        let d = &gpu.device;
         self.w = w;
         self.h = h;
-        self.comp = [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)];
-        self.group_comp.clear();
+        self.sel = None;
         self.mask = Tex::new(
-            d,
+            &gpu.device,
             "stroke mask",
             w,
             h,
             gpu::MASK_FORMAT,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
         );
+        self.renew_working(gpu);
+    }
+
+    /// Makes the composites anew after the size or bit depth changed and drops previews.
+    pub(crate) fn renew_working(&mut self, gpu: &Gpu) {
+        let (d, w, h) = (&gpu.device, self.w, self.h);
+        self.comp = [Tex::layer(d, "composite a", w, h, self.depth), Tex::layer(d, "composite b", w, h, self.depth)];
+        self.group_comp.clear();
         self.final_idx = 0;
         self.comp_n = usize::MAX;
         self.scratch = None;
         self.tmp = None;
-        self.sel = None;
+        self.lut = None;
         self.xform = None;
         self.xform_due = false;
         self.grad = None;
@@ -1284,7 +1290,7 @@ impl Canvas {
         }
         let (ow, oh) = (self.w, self.h);
         let frames = self.anim_map(gpu, None, w, &mut |gpu, px| {
-            let src = Tex::layer(&gpu.device, "layer", ow, oh);
+            let src = Tex::layer(&gpu.device, "layer", ow, oh, Depth::U8);
             gpu.write_rgba(&src.texture, 0, 0, ow, oh, &px, 4);
             let tex = resized(gpu, &src, w, h, offset);
             gpu.read_rgba(&tex.texture, 0, 0, w, h)
@@ -1354,10 +1360,11 @@ impl Canvas {
         let (nw, nh) = if how == 1 || how == 3 { (oh, ow) } else { (ow, oh) };
         let mut old = Vec::with_capacity(self.layers.len());
         // One layer at a time on the CPU: exact, and only one layer's pixels held at once.
-        let mut out = vec![0u8; nw * nh * 4];
+        let n = self.depth.bytes();
+        let mut out = vec![0u8; nw * nh * n];
         let turn = |px: &[u8], out: &mut [u8]| {
             for y in 0..oh {
-                let row = &px[y * ow * 4..(y + 1) * ow * 4];
+                let row = &px[y * ow * n..(y + 1) * ow * n];
                 for x in 0..ow {
                     let (nx, ny) = match how {
                         1 => (oh - 1 - y, x),
@@ -1366,13 +1373,13 @@ impl Canvas {
                         4 => (ow - 1 - x, y),
                         _ => (x, oh - 1 - y),
                     };
-                    let d = (ny * nw + nx) * 4;
-                    out[d..d + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+                    let d = (ny * nw + nx) * n;
+                    out[d..d + n].copy_from_slice(&row[x * n..x * n + n]);
                 }
             }
         };
         let frames = self.anim_map(gpu, None, nw as u32, &mut |_, px| {
-            let mut o = vec![0u8; nw * nh * 4];
+            let mut o = vec![0u8; nw * nh * n];
             turn(&px, &mut o);
             o
         });
@@ -1380,10 +1387,10 @@ impl Canvas {
             if !self.layers[i].pixels() {
                 continue;
             }
-            let px = self.read_layer(gpu, i);
+            let px = self.read_raw(gpu, i);
             turn(&px, &mut out);
-            let tex = Tex::layer(&gpu.device, "layer", nw as u32, nh as u32);
-            gpu.write_rgba(&tex.texture, 0, 0, nw as u32, nh as u32, &out, 4);
+            let tex = Tex::layer(&gpu.device, "layer", nw as u32, nh as u32, self.depth);
+            gpu.write_raw(&tex.texture, 0, 0, nw as u32, nh as u32, &out);
             let l = &mut self.layers[i];
             old.push((l.id, std::mem::replace(&mut l.tex, tex)));
             l.rev += 1;
@@ -1640,12 +1647,21 @@ impl Canvas {
             px
         };
         let frames = self.anim_map(gpu, Some(self.layers[i].id), self.w, &mut |_, px| apply(px));
-        let px = apply(self.read_layer(gpu, i));
+        let px = match self.depth {
+            Depth::U8 => apply(self.read_layer(gpu, i)),
+            d => {
+                let mut px = self.read_raw(gpu, i);
+                for (p, &v) in px.chunks_exact_mut(d.bytes()).zip(&m) {
+                    d.put(p, d.get(p).map(|c| c * v as f32 / 255.0));
+                }
+                px
+            }
+        };
         let full = self.full();
         let mut enc = gpu.encoder("apply mask");
         let snap = self.snapshot(gpu, &mut enc, i, full);
         gpu.submit(enc);
-        gpu.write_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h, &px, 4);
+        gpu.write_raw(&self.layers[i].tex.texture, 0, 0, self.w, self.h, &px);
         let id = self.layers[i].id;
         let old = self.layers[i].mask.take();
         self.edit_mask = false;
@@ -1737,16 +1753,18 @@ impl Canvas {
         self.push_history("New layer", vec![Op::Remove { id }]);
     }
 
-    pub fn add_layer_with_pixels(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, rgba_premul: &[u8]) {
+    /// The pixels are in the document's own depth, like those of `paste_layer`.
+    pub fn add_layer_with_pixels(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, premul: &[u8]) {
+        let n = self.depth.bytes();
         let i = self.add_in_slot(gpu, name);
         let (cw, ch) = (w.min(self.w), h.min(self.h));
         if cw > 0 && ch > 0 {
-            let mut buf = Vec::with_capacity((cw * ch * 4) as usize);
+            let mut buf = Vec::with_capacity((cw * ch) as usize * n);
             for row in 0..ch as usize {
-                let s = row * w as usize * 4;
-                buf.extend_from_slice(&rgba_premul[s..s + cw as usize * 4]);
+                let s = row * w as usize * n;
+                buf.extend_from_slice(&premul[s..s + cw as usize * n]);
             }
-            gpu.write_rgba(&self.layers[i].tex.texture, 0, 0, cw, ch, &buf, 4);
+            gpu.write_raw(&self.layers[i].tex.texture, 0, 0, cw, ch, &buf);
         }
         self.active = i;
         let id = self.layers[i].id;
@@ -2080,17 +2098,17 @@ impl Canvas {
             offset: [0, 0],
             origin: [0, 0],
             clip_off: [0, 0],
-            pad: [shade, 0],
+            pad: [shade, up.adjust.as_ref().is_some_and(|a| a.steps()) as i32],
         };
         if let Some(f) = &up.fill {
             f.setup(&mut u, self.w, self.h);
         }
         let off = gpu.arena.push(&u);
         let bind = self.comp_bind(gpu, &lo.tex.view, &up.tex.view, Some(&lo.tex.view), up.live_mask().map(|m| &m.view));
-        let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h);
+        let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h, self.depth);
         {
             let mut pass = gpu::load_pass(&mut enc, &tmp.view, "merge");
-            pass.set_pipeline(&gpu.comp_pipeline);
+            pass.set_pipeline(&gpu.pipes(self.depth).comp);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.draw(0..3, 0..1);
@@ -2169,7 +2187,7 @@ impl Canvas {
         let on_mask = self.painting_mask();
         // Painting a mask has no colours to vary.
         let wants = crate::dynamics::Wants { colors: style.extra.colors.filter(|_| !on_mask), ..style.extra };
-        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
+        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants, self.depth);
         let dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra, dual });
         self.lapse_begin(gpu, None);
@@ -2209,12 +2227,12 @@ impl Canvas {
         }
         let id = layer.id;
         self.pending.clear();
-        let orig = Tex::layer(&gpu.device, "smudge undo", self.w, self.h);
+        let orig = Tex::layer(&gpu.device, "smudge undo", self.w, self.h, self.depth);
         let mut enc = gpu.encoder("begin smudge");
         gpu::copy_region(&mut enc, &layer.tex.texture, (0, 0), &orig.texture, (0, 0), self.w, self.h);
         gpu.queue.submit(std::iter::once(enc.finish()));
         let tmp_size = 128;
-        let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
+        let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size, self.depth);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
         let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone, tone: None };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None, dual: None });
@@ -2309,7 +2327,7 @@ impl Canvas {
                 let need = src.w().max(src.h());
                 if need > sm.tmp_size {
                     sm.tmp_size = need.next_power_of_two().min(gpu.max_tex);
-                    sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size);
+                    sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size, self.depth);
                 }
                 let (cw, ch) = (src.w().min(sm.tmp_size), src.h().min(sm.tmp_size));
                 let layer = &self.layers[i];
@@ -2330,7 +2348,7 @@ impl Canvas {
                 };
                 if sm.clone.is_some() {
                     let sel = self.sel.as_ref().map(|s| &s.tex.view);
-                    crate::clone::dab(gpu, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                    crate::clone::dab(gpu, self.depth, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
                     dirty = dirty.union(&dab);
                     continue;
                 }
@@ -2338,7 +2356,7 @@ impl Canvas {
                 let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
                 let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
                 let mut pass = gpu::load_pass(&mut enc, &layer.tex.view, "smudge");
-                pass.set_pipeline(&gpu.smudge_pipeline);
+                pass.set_pipeline(&gpu.pipes(self.depth).smudge);
                 pass.set_bind_group(0, &bind, &[off]);
                 pass.set_scissor_rect(dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h());
                 pass.draw(0..3, 0..1);
@@ -2361,7 +2379,7 @@ impl Canvas {
         if r.is_empty() {
             return;
         }
-        let tex = Tex::layer(&gpu.device, "undo", r.w(), r.h());
+        let tex = Tex::layer(&gpu.device, "undo", r.w(), r.h(), self.depth);
         let mut enc = gpu.encoder("smudge undo");
         gpu::copy_region(&mut enc, &sm.orig.texture, (r.x0 as u32, r.y0 as u32), &tex.texture, (0, 0), r.w(), r.h());
         gpu.submit(enc);
@@ -2400,7 +2418,7 @@ impl Canvas {
             r = d.draw(gpu, enc, &self.mask.view, r, full);
         }
         if let (Some(t), Some(i)) = (self.toning(), self.stroke.as_ref().and_then(|s| self.index_of(s.layer))) {
-            t.draw(gpu, enc, &self.layers[i].tex.view, self.sel_clip(r.intersect(&self.full())));
+            t.draw(gpu, self.depth, enc, &self.layers[i].tex.view, self.sel_clip(r.intersect(&self.full())));
         }
         self.pending.clear();
         self.mark_dirty(r);
@@ -2482,7 +2500,7 @@ impl Canvas {
         let lmask = if on_mask { layer.mask.as_ref().map(|m| &m.view) } else { None };
         let bind = self.comp_bind_for(gpu, &self.comp[0].view, &layer.tex.view, None, lmask, Some(&st));
         // The baked result only needs a target as large as the stroke.
-        let (format, pipeline) = if on_mask { (gpu::SEL_FORMAT, &gpu.comp_pipeline_r8) } else { (gpu::LAYER_FORMAT, &gpu.comp_pipeline) };
+        let (format, pipeline) = if on_mask { (gpu::SEL_FORMAT, &gpu.comp_pipeline_r8) } else { (self.depth.format(), &gpu.pipes(self.depth).comp) };
         let tmp = Tex::editable(&gpu.device, "commit", r.w(), r.h(), format);
         {
             let mut pass = gpu::load_pass(&mut enc, &tmp.view, "commit");
@@ -2586,7 +2604,7 @@ impl Canvas {
         let lmask = lmask.unwrap_or(&gpu.white.view);
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite"),
-            layout: &gpu.comp_tlayout,
+            layout: &gpu.layouts.comp_t,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(below) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(layer) },
@@ -2691,7 +2709,7 @@ impl Canvas {
     pub(crate) fn ensure_levels(&mut self, gpu: &Gpu, need: usize) {
         while self.group_comp.len() < need {
             let d = &gpu.device;
-            self.group_comp.push([Tex::layer(d, "group a", self.w, self.h), Tex::layer(d, "group b", self.w, self.h)]);
+            self.group_comp.push([Tex::layer(d, "group a", self.w, self.h, self.depth), Tex::layer(d, "group b", self.w, self.h, self.depth)]);
         }
     }
 
@@ -2761,7 +2779,7 @@ impl Canvas {
                     if let Some(a) = &layer.adjust {
                         // The mask grey of a live mask stroke stays in color.r.
                         u.flags |= cflag::ADJUST;
-                        u.pad = [a.shade(), 0];
+                        u.pad = [a.shade(), a.steps() as i32];
                         let [h, s, l] = a.hsl();
                         u.color[1..4].copy_from_slice(&[h, s, l]);
                     }
@@ -2807,7 +2825,7 @@ impl Canvas {
             let off = gpu.arena.push(&u);
             let bind = self.comp_bind(gpu, &pair[below].view, src, base, lmask);
             let mut pass = gpu::load_pass(enc, &pair[target].view, "composite");
-            pass.set_pipeline(&gpu.comp_pipeline);
+            pass.set_pipeline(&gpu.pipes(self.depth).comp);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.set_scissor_rect(region.x0 as u32, region.y0 as u32, region.w(), region.h());
@@ -2848,7 +2866,7 @@ impl Canvas {
             self.ensure_full(gpu, i);
         }
         let full = self.full();
-        let tmp = Tex::layer(&gpu.device, "move tmp", self.w, self.h);
+        let tmp = Tex::layer(&gpu.device, "move tmp", self.w, self.h, self.depth);
         let mut snaps = Vec::with_capacity(targets.len());
         for i in targets {
             let mut enc = gpu.encoder("move");
@@ -2869,7 +2887,7 @@ impl Canvas {
             let bind = self.comp_bind(gpu, &self.comp[0].view, &layer.tex.view, None, None);
             {
                 let mut pass = gpu::load_pass(&mut enc, &tmp.view, "move");
-                pass.set_pipeline(&gpu.comp_pipeline);
+                pass.set_pipeline(&gpu.pipes(self.depth).comp);
                 pass.set_bind_group(0, &gpu.comp_ubind, &[o]);
                 pass.set_bind_group(1, &bind, &[]);
                 pass.draw(0..3, 0..1);
@@ -2891,7 +2909,7 @@ impl Canvas {
         let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("filter"),
-            layout: &gpu.filter_layout,
+            layout: &gpu.layouts.filter,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -2908,7 +2926,7 @@ impl Canvas {
             ],
         });
         let mut pass = gpu::load_pass(enc, dst, "filter");
-        pass.set_pipeline(&gpu.filter_pipeline);
+        pass.set_pipeline(&gpu.pipes(self.depth).filter);
         pass.set_bind_group(0, &bind, &[off]);
         pass.draw(0..3, 0..1);
     }
@@ -2922,10 +2940,10 @@ impl Canvas {
         let mut enc = gpu.encoder("filter");
         let base = FilterUniform { params: [0.0; 4], mode: 0, flags: has_sel, radius: 0, dir: 0 };
         if matches!(f, Filter::Blur { .. } | Filter::Unsharp { .. }) && self.tmp.is_none() {
-            self.tmp = Some(Tex::layer(&gpu.device, "blur tmp", self.w, self.h));
+            self.tmp = Some(Tex::layer(&gpu.device, "blur tmp", self.w, self.h, self.depth));
         }
         if self.scratch.is_none() {
-            self.scratch = Some(Tex::layer(&gpu.device, "filter preview", self.w, self.h));
+            self.scratch = Some(Tex::layer(&gpu.device, "filter preview", self.w, self.h, self.depth));
         }
         let scratch = &self.scratch.as_ref().unwrap().view;
         let lv = &self.layers[self.active].tex.view;
@@ -3014,13 +3032,13 @@ impl Canvas {
         }
     }
 
-    /// Sets the 256 entry RGBA table that `Filter::Lut` applies (1 KB on the GPU).
-    pub fn set_lut(&mut self, gpu: &Gpu, rgba: &[u8]) {
-        if self.lut.as_ref().is_none_or(|t| (t.w, t.h) != (256, 1) || t.format != gpu::LAYER_FORMAT) {
-            self.lut = Some(Tex::layer(&gpu.device, "lut", 256, 1));
+    /// Sets the 256 entry RGBA table that `Filter::Lut` applies (1 KB on the GPU at 8 bit).
+    pub fn set_lut(&mut self, gpu: &Gpu, rgba: &[f32]) {
+        if self.lut.as_ref().is_none_or(|t| (t.w, t.h) != (256, 1) || t.format != self.depth.format()) {
+            self.lut = Some(Tex::layer(&gpu.device, "lut", 256, 1, self.depth));
         }
         if let Some(t) = &self.lut {
-            gpu.write_rgba(&t.texture, 0, 0, 256, 1, rgba, 4);
+            gpu.write_raw(&t.texture, 0, 0, 256, 1, &self.depth.pack(rgba));
         }
     }
 
@@ -3039,7 +3057,7 @@ impl Canvas {
             return;
         }
         if self.scratch.is_none() {
-            self.scratch = Some(Tex::layer(&gpu.device, "gradient preview", self.w, self.h));
+            self.scratch = Some(Tex::layer(&gpu.device, "gradient preview", self.w, self.h, self.depth));
         }
         self.preview = Some(layer.id);
         self.grad = Some(g);
@@ -3066,7 +3084,7 @@ impl Canvas {
         let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
         let bind = gpu.pair_bind::<gpu::GradientUniform>(&layer.tex.view, sel);
         let mut pass = gpu::load_pass(enc, &scratch.view, "gradient");
-        pass.set_pipeline(&gpu.gradient_pipeline);
+        pass.set_pipeline(&gpu.pipes(self.depth).gradient);
         pass.set_bind_group(0, &bind, &[off]);
         pass.draw(0..3, 0..1);
     }
@@ -3107,54 +3125,61 @@ impl Canvas {
 
     // ---------- clipboard ----------
 
-    /// Straight RGBA of the selection (or everything painted) on the active layer or the
-    /// whole picture, with where it came from. None when there is nothing to copy.
+    /// Premultiplied pixels in the document's depth of the selection (or everything
+    /// painted) on the active layer or the whole picture, with where they came from. None
+    /// when there is nothing to copy.
     pub fn copy_pixels(&mut self, gpu: &mut Gpu, merged: bool) -> Option<(IRect, Vec<u8>)> {
-        let full = self.full();
+        let (full, d) = (self.full(), self.depth);
+        let n = d.bytes();
         let px = if merged {
-            self.read_composite(gpu)
+            self.read_composite_raw(gpu)
         } else {
-            self.read_layer(gpu, self.active)
+            self.read_raw(gpu, self.active)
         };
         let r = match &self.sel {
             Some(s) => s.bounds.intersect(&full),
-            None => alpha_bounds(&px, self.w),
+            None => d.bounds(&px, self.w),
         };
         if r.is_empty() {
             return None;
         }
         let (w, rw) = (self.w as usize, r.w() as usize);
-        let mut out = Vec::with_capacity(rw * r.h() as usize * 4);
+        let mut out = Vec::with_capacity(rw * r.h() as usize * n);
         for y in r.y0 as usize..r.y1 as usize {
-            let row = &px[(y * w + r.x0 as usize) * 4..(y * w + r.x1 as usize) * 4];
+            let row = &px[(y * w + r.x0 as usize) * n..(y * w + r.x1 as usize) * n];
             match &self.sel {
                 Some(s) => {
                     let m = &s.mask[y * w + r.x0 as usize..y * w + r.x1 as usize];
-                    for (p, &m) in row.chunks_exact(4).zip(m) {
+                    for (p, &m) in row.chunks_exact(n).zip(m) {
+                        if d != Depth::U8 {
+                            let mut b = [0u8; 16];
+                            d.put(&mut b, d.get(p).map(|v| v * m as f32 / 255.0));
+                            out.extend_from_slice(&b[..n]);
+                            continue;
+                        }
                         out.extend(p.iter().map(|&v| ((v as u32 * m as u32 + 127) / 255) as u8));
                     }
                 }
                 None => out.extend_from_slice(row),
             }
         }
-        drop(px);
-        crate::io::unpremultiply(&mut out);
         Some((r, out))
     }
 
     /// A new layer above the active one holding premultiplied pixels with their top left
     /// corner at `at` (cut off at the canvas edges).
-    pub fn paste_layer(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, rgba_premul: &[u8], at: [i32; 2]) {
+    pub fn paste_layer(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, premul: &[u8], at: [i32; 2]) {
+        let n = self.depth.bytes();
         let i = self.add_in_slot(gpu, name);
         let dst = IRect::new(at[0], at[1], at[0] + w as i32, at[1] + h as i32).intersect(&self.full());
         if !dst.is_empty() {
             let (sx, sy) = ((dst.x0 - at[0]) as usize, (dst.y0 - at[1]) as usize);
-            let mut buf = Vec::with_capacity((dst.w() * dst.h() * 4) as usize);
+            let mut buf = Vec::with_capacity((dst.w() * dst.h()) as usize * n);
             for row in 0..dst.h() as usize {
-                let s = ((sy + row) * w as usize + sx) * 4;
-                buf.extend_from_slice(&rgba_premul[s..s + dst.w() as usize * 4]);
+                let s = ((sy + row) * w as usize + sx) * n;
+                buf.extend_from_slice(&premul[s..s + dst.w() as usize * n]);
             }
-            gpu.write_rgba(&self.layers[i].tex.texture, dst.x0 as u32, dst.y0 as u32, dst.w(), dst.h(), &buf, 4);
+            gpu.write_raw(&self.layers[i].tex.texture, dst.x0 as u32, dst.y0 as u32, dst.w(), dst.h(), &buf);
         }
         self.active = i;
         let id = self.layers[i].id;
@@ -3178,14 +3203,15 @@ impl Canvas {
         let full = self.full();
         let rect = match &self.sel {
             Some(s) => s.bounds.intersect(&full),
-            None => alpha_bounds(&gpu.read_rgba(&layer.tex.texture, 0, 0, self.w, self.h), self.w),
+            None => self.depth.bounds(&gpu.read_raw(&layer.tex.texture, 0, 0, self.w, self.h), self.w),
         };
         if rect.is_empty() {
             return false;
         }
         let (rw, rh) = (rect.w(), rect.h());
-        let mut px = gpu.read_rgba(&layer.tex.texture, rect.x0 as u32, rect.y0 as u32, rw, rh);
-        let src = Tex::layer(&gpu.device, "transform source", rw, rh);
+        let mut px = gpu.read_raw(&layer.tex.texture, rect.x0 as u32, rect.y0 as u32, rw, rh);
+        let (d, n) = (self.depth, self.depth.bytes());
+        let src = Tex::layer(&gpu.device, "transform source", rw, rh, d);
         let mut base = None;
         if let Some(s) = &self.sel {
             // Split the pixels by the selection: the selected part floats, the rest stays.
@@ -3194,7 +3220,14 @@ impl Canvas {
                 let mrow = (rect.y0 as usize + y) * self.w as usize + rect.x0 as usize;
                 for x in 0..rw as usize {
                     let m = s.mask[mrow + x] as u32;
-                    let k = (y * rw as usize + x) * 4;
+                    let k = (y * rw as usize + x) * n;
+                    if d != Depth::U8 {
+                        let was = d.get(&px[k..]);
+                        d.put(&mut px[k..], was.map(|v| v * m as f32 / 255.0));
+                        let took = d.get(&px[k..]);
+                        d.put(&mut rest[k..], std::array::from_fn(|c| was[c] - took[c]));
+                        continue;
+                    }
                     for c in 0..4 {
                         let v = px[k + c] as u32;
                         px[k + c] = ((v * m + 127) / 255) as u8;
@@ -3202,14 +3235,14 @@ impl Canvas {
                     }
                 }
             }
-            let b = Tex::layer(&gpu.device, "transform base", self.w, self.h);
+            let b = Tex::layer(&gpu.device, "transform base", self.w, self.h, d);
             let mut enc = gpu.encoder("transform base");
             gpu::copy_region(&mut enc, &layer.tex.texture, (0, 0), &b.texture, (0, 0), self.w, self.h);
             gpu.queue.submit(std::iter::once(enc.finish()));
-            gpu.write_rgba(&b.texture, rect.x0 as u32, rect.y0 as u32, rw, rh, &rest, 4);
+            gpu.write_raw(&b.texture, rect.x0 as u32, rect.y0 as u32, rw, rh, &rest);
             base = Some(b);
         }
-        gpu.write_rgba(&src.texture, 0, 0, rw, rh, &px, 4);
+        gpu.write_raw(&src.texture, 0, 0, rw, rh, &px);
         drop(px);
         let center = [(rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5];
         // Only the part of the selection inside the lifted box, so it can follow along.
@@ -3245,7 +3278,7 @@ impl Canvas {
     /// Shows the transform in place of layer `id` from now on.
     pub(crate) fn start_preview(&mut self, gpu: &Gpu, id: u64) {
         if self.scratch.is_none() {
-            self.scratch = Some(Tex::layer(&gpu.device, "transform preview", self.w, self.h));
+            self.scratch = Some(Tex::layer(&gpu.device, "transform preview", self.w, self.h, self.depth));
         }
         self.preview = Some(id);
         self.update_transform();
@@ -3281,7 +3314,7 @@ impl Canvas {
         let base = x.base.as_ref().map(|b| &b.view).unwrap_or(&x.src.view);
         let bind = gpu.pair_bind::<gpu::XformUniform>(&x.src.view, base);
         let mut pass = gpu::load_pass(enc, &scratch.view, "transform");
-        pass.set_pipeline(&gpu.xform_pipeline);
+        pass.set_pipeline(&gpu.pipes(self.depth).xform);
         pass.set_bind_group(0, &bind, &[off]);
         pass.draw(0..3, 0..1);
     }
@@ -3385,22 +3418,34 @@ impl Canvas {
 
     // ---------- readback ----------
 
-    /// A layer's pixels; a group or adjustment layer reads as empty (none of its own).
+    /// A layer's pixels as RGBA8, whatever the depth; a group or adjustment layer reads as
+    /// empty (none of its own).
     pub fn read_layer(&self, gpu: &Gpu, i: usize) -> Vec<u8> {
-        if !self.layers[i].pixels() {
-            return vec![0; (self.w * self.h * 4) as usize];
-        }
+        self.read_as(gpu, i, 4)
+    }
+
+    /// `read_layer` in the document's own depth.
+    pub fn read_raw(&self, gpu: &Gpu, i: usize) -> Vec<u8> {
+        self.read_as(gpu, i, self.depth.bytes())
+    }
+
+    /// `n` bytes a pixel: 4 or those of the document's depth.
+    fn read_as(&self, gpu: &Gpu, i: usize, n: usize) -> Vec<u8> {
+        let read = |t: &Tex| if n == 4 { gpu.read_rgba(&t.texture, 0, 0, t.w, t.h) } else { gpu.read_raw(&t.texture, 0, 0, t.w, t.h) };
         let l = &self.layers[i];
-        if self.is_full(i) {
-            return gpu.read_rgba(&l.tex.texture, 0, 0, self.w, self.h);
+        if l.pixels() && self.is_full(i) {
+            return read(&l.tex);
+        }
+        let mut out = vec![0u8; self.w as usize * self.h as usize * n];
+        if !l.pixels() {
+            return out;
         }
         // A shrunk layer: its paint, placed where it belongs.
-        let small = gpu.read_rgba(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
-        let mut out = vec![0u8; (self.w * self.h * 4) as usize];
+        let small = read(&l.tex);
         let (ox, oy) = (l.origin[0] as usize, l.origin[1] as usize);
-        let rw = l.tex.w as usize * 4;
+        let rw = l.tex.w as usize * n;
         for y in 0..l.tex.h as usize {
-            let d = ((oy + y) * self.w as usize + ox) * 4;
+            let d = ((oy + y) * self.w as usize + ox) * n;
             out[d..d + rw].copy_from_slice(&small[y * rw..(y + 1) * rw]);
         }
         out
@@ -3417,7 +3462,7 @@ impl Canvas {
         if i >= self.layers.len() || self.is_full(i) {
             return;
         }
-        let full = Tex::layer(&gpu.device, "layer", self.w, self.h);
+        let full = Tex::layer(&gpu.device, "layer", self.w, self.h, self.depth);
         let l = &self.layers[i];
         let mut enc = gpu.encoder("layer back to full size");
         gpu::clear_pass(&mut enc, &full.view, wgpu::Color::TRANSPARENT);
@@ -3474,8 +3519,8 @@ impl Canvas {
         if !self.is_full(i) {
             return true;
         }
-        let px = gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h);
-        let b = alpha_bounds(&px, self.w);
+        let px = gpu.read_raw(&self.layers[i].tex.texture, 0, 0, self.w, self.h);
+        let b = self.depth.bounds(&px, self.w);
         drop(px);
         // Worth it only when a good part of the layer is empty.
         let (full, area) = ((self.w * self.h) as u64, b.w() as u64 * b.h() as u64);
@@ -3483,7 +3528,7 @@ impl Canvas {
             return true;
         }
         let (x, y, w, h) = if b.is_empty() { (0, 0, 1, 1) } else { (b.x0, b.y0, b.w(), b.h()) };
-        let small = Tex::layer(&gpu.device, "layer", w, h);
+        let small = Tex::layer(&gpu.device, "layer", w, h, self.depth);
         if !b.is_empty() {
             let mut enc = gpu.encoder("shrink layer");
             gpu::copy_region(&mut enc, &self.layers[i].tex.texture, (x as u32, y as u32), &small.texture, (0, 0), w, h);
@@ -3500,6 +3545,12 @@ impl Canvas {
         gpu.read_rgba(&self.comp[self.final_idx].texture, 0, 0, self.w, self.h)
     }
 
+    /// `read_composite` in the document's own depth.
+    pub fn read_composite_raw(&mut self, gpu: &mut Gpu) -> Vec<u8> {
+        self.settle(gpu);
+        gpu.read_raw(&self.comp[self.final_idx].texture, 0, 0, self.w, self.h)
+    }
+
     /// Straight (not premultiplied) colour under a document pixel.
     pub fn pick(&mut self, gpu: &mut Gpu, x: i32, y: i32, merged: bool) -> Option<[f32; 4]> {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
@@ -3508,27 +3559,23 @@ impl Canvas {
         self.ensure_active_full(gpu);
         let px = if merged {
             self.settle(gpu);
-            gpu.read_rgba(&self.comp[self.final_idx].texture, x as u32, y as u32, 1, 1)
+            gpu.read_raw(&self.comp[self.final_idx].texture, x as u32, y as u32, 1, 1)
         } else {
             let l = self.layers.get(self.active).filter(|l| l.pixels())?;
-            gpu.read_rgba(&l.tex.texture, x as u32, y as u32, 1, 1)
+            gpu.read_raw(&l.tex.texture, x as u32, y as u32, 1, 1)
         };
-        let a = px[3] as f32 / 255.0;
+        let [r, g, b, a] = self.depth.get(&px);
         if a <= 0.0 {
             return Some([0.0, 0.0, 0.0, 0.0]);
         }
-        Some([
-            (px[0] as f32 / 255.0 / a).min(1.0),
-            (px[1] as f32 / 255.0 / a).min(1.0),
-            (px[2] as f32 / 255.0 / a).min(1.0),
-            a,
-        ])
+        Some([(r / a).min(1.0), (g / a).min(1.0), (b / a).min(1.0), a])
     }
 
-    /// Replaces a layer's pixels without history (used when loading files).
-    pub fn upload_layer(&mut self, gpu: &Gpu, i: usize, rgba_premul: &[u8]) {
+    /// Replaces a layer's pixels, given in the document's depth, without history (used
+    /// when loading files).
+    pub fn upload_layer(&mut self, gpu: &Gpu, i: usize, premul: &[u8]) {
         self.ensure_full(gpu, i);
-        gpu.write_rgba(&self.layers[i].tex.texture, 0, 0, self.w, self.h, rgba_premul, 4);
+        gpu.write_raw(&self.layers[i].tex.texture, 0, 0, self.w, self.h, premul);
         self.layers[i].rev += 1;
         self.full_dirty = true;
     }

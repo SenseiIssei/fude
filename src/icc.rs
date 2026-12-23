@@ -4,6 +4,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::depth::Depth;
+
 /// The profile connection space's white (D50).
 const D50: [f32; 3] = [0.9642, 1.0, 0.8249];
 const BAD: &str = "the colour profile is damaged";
@@ -208,6 +210,17 @@ impl Profile {
         Curve::parse(&self.bytes, o, o + d.len()).map(|(c, _)| c)
     }
 
+    /// The curves of a profile made of curves and a matrix, if they can go on past 1.
+    fn open_curves(&self) -> Option<([Curve; 3], [Open; 3])> {
+        if self.space != Space::Rgb || self.tag(b"A2B0").is_some() || self.tag(b"B2A0").is_some() {
+            return None;
+        }
+        self.matrix()?;
+        let c = [self.curve_tag(b"rTRC").ok()?, self.curve_tag(b"gTRC").ok()?, self.curve_tag(b"bTRC").ok()?];
+        let [Some(r), Some(g), Some(b)] = c.map(|c| Open::new(&c, &self.bytes)) else { return None };
+        Some((c, [r, g, b]))
+    }
+
     /// Can be the target of a conversion.
     pub fn is_output(&self) -> bool {
         self.tag(b"B2A0").is_some() || (self.space == Space::Rgb && self.matrix().is_some())
@@ -313,6 +326,106 @@ impl Inverse {
         let i = (p as usize).min(INV_N - 1);
         let (a, b) = (self.0[i], self.0[i + 1]);
         a + (b - a) * (p - i as f32)
+    }
+}
+
+/// A curve from `x0` (value `y0`) upwards without an end: s * (a x + b) ^ g + e. Goes past
+/// 1 for float pictures and, where the curve is a formula, is exact below it.
+#[derive(Clone, Copy)]
+struct Open {
+    x0: f32,
+    y0: f32,
+    s: f32,
+    a: f32,
+    b: f32,
+    g: f32,
+    e: f32,
+}
+
+impl Open {
+    fn new(c: &Curve, bytes: &[u8]) -> Option<Self> {
+        let f = |x0, a, b, g, e| Open { x0, y0: 0.0, s: 1.0, a, b, g, e };
+        let mut o = match *c {
+            Curve::Linear => f(0.0, 1.0, 0.0, 1.0, 0.0),
+            Curve::Gamma(g) | Curve::Para(0, [g, ..]) => f(0.0, 1.0, 0.0, g, 0.0),
+            Curve::Para(1, [g, a, b, ..]) => f(-b / a, a, b, g, 0.0),
+            Curve::Para(2, [g, a, b, c, ..]) => f(-b / a, a, b, g, c),
+            Curve::Para(3, [g, a, b, _, d, ..]) => f(d, a, b, g, 0.0),
+            Curve::Para(_, [g, a, b, _, d, e, _]) => f(d, a, b, g, e),
+            Curve::Table(..) => {
+                // As steep as at its end.
+                let (y, y9) = (c.eval(bytes, 1.0), c.eval(bytes, 0.99));
+                Open { s: y, ..f(1.0, 1.0, 0.0, (y9 / y).ln() / 0.99f32.ln(), 0.0) }
+            }
+        };
+        o.y0 = c.eval(bytes, o.x0);
+        ([o.s, o.a, o.g].iter().all(|v| v.is_finite() && *v > 0.0) && (0.0..=1.0).contains(&o.x0) && o.y0.is_finite()).then_some(o)
+    }
+
+    /// The light of value `x`; negative ones mirror the positive.
+    fn up(&self, c: &Curve, b: &[u8], x: f32) -> f32 {
+        let v = x.abs();
+        let y = if v >= self.x0 { self.s * (self.a * v + self.b).max(0.0).powf(self.g) + self.e } else { c.eval(b, v) };
+        y.copysign(x)
+    }
+
+    /// The value that has light `y`.
+    fn down(&self, inv: &Inverse, y: f32) -> f32 {
+        let v = y.abs();
+        let x = if v >= self.y0 { (((v - self.e) / self.s).max(0.0).powf(1.0 / self.g) - self.b) / self.a } else { inv.eval(v) };
+        x.copysign(y)
+    }
+}
+
+/// A profile's curves and the numbers of light behind them, for files that hold light
+/// itself (32 bit PSD). Only profiles made of curves and a matrix have it.
+pub struct Light {
+    p: Arc<Profile>,
+    curves: [Curve; 3],
+    inv: Box<[Inverse; 3]>,
+    open: [Open; 3],
+}
+
+impl Light {
+    pub fn of(p: &Arc<Profile>) -> Option<Light> {
+        let (curves, open) = p.open_curves()?;
+        let inv = Box::new([0, 1, 2].map(|k| Inverse::new(&curves[k], &p.bytes)));
+        Some(Light { p: p.clone(), curves, inv, open })
+    }
+
+    pub fn up(&self, v: [f32; 3]) -> [f32; 3] {
+        [0, 1, 2].map(|k| self.open[k].up(&self.curves[k], &self.p.bytes, v[k]))
+    }
+
+    pub fn down(&self, v: [f32; 3]) -> [f32; 3] {
+        [0, 1, 2].map(|k| self.open[k].down(&self.inv[k], v[k]))
+    }
+
+    /// The numbers are light already.
+    pub fn is_plain(&self) -> bool {
+        [0.02, 0.2, 0.5, 0.9].iter().all(|&x| self.up([x; 3]).iter().all(|y| (y - x).abs() < 0.002))
+    }
+
+    /// The same colours, the numbers being light.
+    pub fn plain(&self) -> Arc<Profile> {
+        make(&format!("{} (linear)", self.p.name), self.prim(), Some(256))
+    }
+
+    /// The same colours with a curve made for painting: fude's own profile when it has
+    /// these colours, otherwise one with sRGB's curve.
+    pub fn curved(&self) -> DocProfile {
+        let m = self.p.matrix().unwrap_or_default();
+        let near = |q: &Profile| q.matrix().is_some_and(|n| (0..9).all(|i| (n[i] - m[i]).abs() < 0.0015));
+        if near(&srgb()) {
+            return None;
+        }
+        let own = [1, 2].into_iter().filter_map(builtin).find(|q| near(q));
+        own.or_else(|| Some(make(&format!("{} (sRGB curve)", self.p.name.trim_end_matches(" (linear)")), self.prim(), None)))
+    }
+
+    fn prim(&self) -> [[f64; 3]; 3] {
+        let m = self.p.matrix().unwrap_or_default();
+        [0, 1, 2].map(|k| [m[k] as f64, m[k + 3] as f64, m[k + 6] as f64])
     }
 }
 
@@ -691,6 +804,8 @@ pub struct Transform {
     shift: [f32; 3],
     /// First curves of a matrix source for the 256 values 8 bit has.
     fast: Option<Box<[[f32; 256]; 3]>>,
+    /// The curves past 1 on both sides, for float pictures.
+    open: Option<[[Open; 3]; 2]>,
 }
 
 impl Transform {
@@ -712,7 +827,8 @@ impl Transform {
             Side::Matrix(c, _) => Some(Box::new([0, 1, 2].map(|k| std::array::from_fn(|i| c[k].eval(&a.bytes, i as f32 / 255.0))))),
             _ => None,
         };
-        Ok(Transform { a: a.clone(), b: b.clone(), from, to, scale, shift, fast })
+        let open = a.open_curves().zip(b.open_curves()).map(|(a, b)| [a.1, b.1]);
+        Ok(Transform { a: a.clone(), b: b.clone(), from, to, scale, shift, fast, open })
     }
 
     #[inline]
@@ -738,6 +854,33 @@ impl Transform {
             }
             _ => self.color([c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 0.0]),
         }
+    }
+
+    /// `rgb` without cutting colours off at 0 and 1, where both profiles allow it.
+    pub fn wide(&self, c: [f32; 3]) -> [f32; 3] {
+        let (Side::Matrix(f, m), Side::Unmatrix(inv, n), Some([up, down])) = (&self.from, &self.to, &self.open) else {
+            return self.rgb(c.map(|v| v.clamp(0.0, 1.0)));
+        };
+        let x = mul(m, [0, 1, 2].map(|k| up[k].up(&f[k], &self.a.bytes, c[k])));
+        let l = mul(n, self.adjust(x));
+        [0, 1, 2].map(|k| down[k].down(&inv[k], l[k]))
+    }
+
+    /// Converts premultiplied pixels of any depth in place.
+    pub fn premul(&self, d: Depth, px: &mut [u8]) {
+        if d == Depth::U8 {
+            return self.premul8(px);
+        }
+        d.map(px, |[r, g, b, a]| {
+            if a <= 0.0 {
+                return [0.0; 4];
+            }
+            let mut o = self.wide([r / a, g / a, b / a]);
+            if d == Depth::U16 {
+                o = o.map(|v| v.clamp(0.0, 1.0));
+            }
+            [o[0] * a, o[1] * a, o[2] * a, a]
+        });
     }
 
     /// Changes nothing that 8 bit could show.
@@ -849,24 +992,27 @@ pub fn in_parallel<T: Send>(data: &mut [T], item: usize, f: impl Fn(&mut [T]) + 
 
 /// Converts premultiplied pixels from one document profile to another (None is sRGB), as
 /// for a picture placed into a document. Leaves them alone when both mean the same.
-pub fn convert_pixels(px: &mut [u8], from: &DocProfile, to: &DocProfile) -> Result<(), String> {
-    convert(px, from, to, false)
-}
-
-/// The same for pixels that are not premultiplied (the clipboard).
-pub fn convert_straight(px: &mut [u8], from: &DocProfile, to: &DocProfile) -> Result<(), String> {
-    convert(px, from, to, true)
-}
-
-fn convert(px: &mut [u8], from: &DocProfile, to: &DocProfile, straight: bool) -> Result<(), String> {
-    if from == to {
-        return Ok(());
-    }
-    let t = Transform::new(&or_srgb(from), &or_srgb(to), Intent::Relative, true)?;
-    if !t.is_identity() {
-        t.convert8(px, straight);
+pub fn convert_pixels(px: &mut [u8], d: Depth, from: &DocProfile, to: &DocProfile) -> Result<(), String> {
+    if let Some(t) = between(from, to)? {
+        t.premul(d, px);
     }
     Ok(())
+}
+
+/// The same for RGBA8 that is not premultiplied (the clipboard).
+pub fn convert_straight(px: &mut [u8], from: &DocProfile, to: &DocProfile) -> Result<(), String> {
+    if let Some(t) = between(from, to)? {
+        t.convert8(px, true);
+    }
+    Ok(())
+}
+
+fn between(from: &DocProfile, to: &DocProfile) -> Result<Option<Transform>, String> {
+    if from == to {
+        return Ok(None);
+    }
+    let t = Transform::new(&or_srgb(from), &or_srgb(to), Intent::Relative, true)?;
+    Ok((!t.is_identity()).then_some(t))
 }
 
 /// What the profile inside a picture file means for its pixels.
@@ -897,15 +1043,15 @@ impl Embedded {
     }
 
     /// Brings a layer's premultiplied pixels to `profile` (only grey pictures need it).
-    pub fn apply(&self, px: &mut [u8]) {
+    pub fn apply(&self, d: Depth, px: &mut [u8]) {
         if let Some(t) = &self.gray {
-            t.premul8(px);
+            t.premul(d, px);
         }
     }
 
     /// The same for a picture's only pixels; nothing is left to apply after it.
-    pub fn apply_all(&mut self, px: &mut [u8]) {
-        self.apply(px);
+    pub fn apply_all(&mut self, d: Depth, px: &mut [u8]) {
+        self.apply(d, px);
         self.gray = None;
     }
 }

@@ -3,6 +3,7 @@
 //! step of a colour from drawing all of it, which happens once the drag ends.
 
 use crate::canvas::{Canvas, IRect};
+use crate::depth::Depth;
 use crate::gpu::{self, Gpu, Tex};
 use crate::source::Source;
 use crate::vector::{Edge, Edges, Vector};
@@ -176,7 +177,7 @@ impl Canvas {
                 need.y1 + pad(need.y1 > have.y1, need.h()),
             )
             .intersect(&full);
-            let tex = Tex::layer(&gpu.device, "layer", r.w(), r.h());
+            let tex = Tex::layer(&gpu.device, "layer", r.w(), r.h(), self.depth);
             let mut enc = gpu.encoder("shape being changed");
             gpu::clear_pass(&mut enc, &tex.view, wgpu::Color::TRANSPARENT);
             if !have.is_empty() {
@@ -185,11 +186,17 @@ impl Canvas {
             gpu.queue.submit(std::iter::once(enc.finish()));
             old = Some(self.swap_pixels(gpu, i, (tex, [r.x0, r.y0]))).filter(|_| !own);
         }
+        let d = self.depth;
         let l = &mut self.layers[i];
         let mut at = 0;
         for r in &boxes {
             let n = (r.w() * r.h() * 4) as usize;
-            gpu.write_rgba(&l.tex.texture, (r.x0 - l.origin[0]) as u32, (r.y0 - l.origin[1]) as u32, r.w(), r.h(), &px[at..at + n], 4);
+            let (x, y, part) = ((r.x0 - l.origin[0]) as u32, (r.y0 - l.origin[1]) as u32, &px[at..at + n]);
+            if d == Depth::U8 {
+                gpu.write_rgba(&l.tex.texture, x, y, r.w(), r.h(), part, 4);
+            } else {
+                gpu.write_raw(&l.tex.texture, x, y, r.w(), r.h(), &Depth::U8.converted(part.to_vec(), d));
+            }
             at += n;
         }
         l.rev += 1;

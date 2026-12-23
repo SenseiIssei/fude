@@ -13,6 +13,9 @@ struct U {
     pad: u32,
 };
 
+// Bits per channel of the target: 0 for 8, 1 for 16, 2 for 32 bit float.
+override DEPTH: u32 = 0u;
+
 const HAS_SEL: u32 = 1u;
 const LOCK_ALPHA: u32 = 2u;
 
@@ -47,8 +50,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     t = clamp(t, 0.0, 1.0);
     var g = mix(u.c0, u.c1, t);
-    g = clamp(g + vec4((hash(pos.xy) - 0.5) / 255.0) * vec4(1.0, 1.0, 1.0, 0.0), vec4(0.0), vec4(1.0));
-    g = vec4(min(g.rgb, vec3(g.a)), g.a);
+    if (DEPTH < 2u) {
+        // Half a step of the target either way.
+        let step = select(255.0, 65535.0, DEPTH == 1u);
+        g = clamp(g + vec4((hash(pos.xy) - 0.5) / step) * vec4(1.0, 1.0, 1.0, 0.0), vec4(0.0), vec4(1.0));
+        g = vec4(min(g.rgb, vec3(g.a)), g.a);
+    }
     var k = u.opacity;
     if ((u.flags & HAS_SEL) != 0u) {
         k = k * textureLoad(sel_tex, p, 0).r;
