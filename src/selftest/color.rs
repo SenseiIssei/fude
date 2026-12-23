@@ -230,6 +230,76 @@ impl App {
         }
     }
 
+    /// Colours of styles, fill layers and shapes, and pictures of file layers.
+    fn settings_convert(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::fill::{Fill, Gradient, Pattern, Tile};
+        use crate::source::Source;
+        use crate::style::{OVERLAY, Style};
+        use crate::vector::{Path as Shape, Vector};
+        let from = FROM.map(|v| v as f32 / 255.0);
+        let solid = [from[0], from[1], from[2], 1.0];
+        let file = dir.join("from.png");
+        let px: Vec<u8> = (0..240 * 160).flat_map(|_| [FROM[0], FROM[1], FROM[2], 255]).collect();
+        let _ = crate::io::export_png(&file, px.clone(), 240, 160, &None);
+        let tile: std::sync::Arc<[u8]> = crate::io::encode_png(&px[..16 * 16 * 4], 16, 16).unwrap_or_default().into();
+        let pattern = |tile: Tile| Fill::Pattern(Pattern { tile, fg: solid, bg: solid, scale: 1.0, angle: 0.0, offset: [0.0; 2] });
+        let gradient = Fill::Gradient(Gradient { stops: vec![(0.0, solid), (1.0, solid)], shape: 0, angle: 90.0, scale: 1.0, offset: [0.0; 2], reverse: false });
+        const AT: [(i32, i32); 3] = [(100, 80), (30, 30), (12, 80)];
+        for (what, step) in ["style", "colour fill", "gradient fill", "pattern fill", "picture pattern", "shape", "file layer"].iter().zip(0..) {
+            self.new_document(240, 160, Some([1.0; 3]));
+            self.test_frame();
+            match step {
+                0 => {
+                    self.canvas.active = 0;
+                    let mut s = Style::default();
+                    (s.fx[OVERLAY].on, s.fx[OVERLAY].color, s.fx[OVERLAY].opacity) = (true, from, 1.0);
+                    self.canvas.apply_style(Some(s), "Layer style");
+                }
+                1 => self.canvas.add_fill(&self.gpu, Fill::Color(from)),
+                2 => self.canvas.add_fill(&self.gpu, gradient.clone()),
+                3 => self.canvas.add_fill(&self.gpu, pattern(Tile::Drawn(3))),
+                4 => self.canvas.add_fill(&self.gpu, pattern(Tile::Image(tile.clone()))),
+                5 => {
+                    let v = Vector { paths: vec![Shape::rect([12.0, 12.0], [228.0, 148.0])], fill_on: true, fill: from, line_on: true, line: from, width: 8.0, ..Default::default() };
+                    self.canvas.add_vector(&self.gpu, v);
+                }
+                _ => self.place_file(&file),
+            }
+            // A file is read again on a thread of its own.
+            let look = |app: &mut App| {
+                app.wait_until(|a| a.canvas.file_layers().all(|(_, f)| !f.stale));
+                AT.map(|(x, y)| app.comp_px(x, y))
+            };
+            let is = |p: &[[u8; 4]; 3], c| p.iter().all(|p| near(*p, c, 2));
+            let start = look(self);
+            self.set_profile(icc::builtin(2), Some((Intent::Relative, true)));
+            let conv = look(self);
+            self.actions.push(Action::Undo);
+            self.test_frame();
+            let back = look(self);
+            self.actions.push(Action::Redo);
+            self.test_frame();
+            let again = look(self);
+            let mut ok = is(&start, FROM) && is(&conv, IN_ADOBE) && back == start && again == conv;
+            let mut more = String::new();
+            if let Some(Source::File(_)) = self.canvas.active_source() {
+                // The file says what its colours are, so they also stay when the document
+                // only gets another profile.
+                self.actions.push(Action::Undo);
+                self.test_frame();
+                self.set_profile(icc::builtin(2), None);
+                let assigned = look(self);
+                self.actions.push(Action::Undo);
+                self.test_frame();
+                let undone = look(self);
+                ok &= is(&assigned, IN_ADOBE) && undone == start;
+                more = format!(", assigning {:?}", assigned[0]);
+            }
+            check(r, ok, &format!("converting the profile converts a {what}, with undo and redo: {:?} to {:?} (LittleCMS {IN_ADOBE:?}){more}", start[0], conv[0]));
+        }
+        self.color_doc(0);
+    }
+
     fn color_doc(&mut self, profile: usize) {
         self.new_document(240, 160, Some(FROM.map(|v| v as f32 / 255.0)));
         self.canvas.profile = icc::builtin(profile);
@@ -331,6 +401,7 @@ impl App {
             &format!("Convert to colour profile works from the keyboard ({px:?}, {})", self.status),
         );
 
+        self.settings_convert(dir, r, check);
         self.display_checks(r, check);
         self.proof_checks(dir, r, check);
         self.press_checks(dir, r, check);

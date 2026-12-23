@@ -100,6 +100,8 @@ impl App {
             "Content-aware fill does not work in quick mask. Q goes back"
         } else if self.canvas.active_no_pixels() || self.canvas.edit_mask {
             "Pick a layer with pixels to fill"
+        } else if self.canvas.active_source().is_some() {
+            crate::source::LOCKED
         } else if self.canvas.active_hidden() {
             "The active layer is hidden"
         } else {

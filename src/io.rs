@@ -207,6 +207,9 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
             let b = a.encode();
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
             out.extend_from_slice(&b);
+        } else if l.rgba.is_empty() {
+            // A fill layer: its settings are in the blocks at the end.
+            out.extend_from_slice(&0u32.to_le_bytes());
         } else {
             // Stored premultiplied, exactly as the GPU holds it, so reopening never drifts.
             let png = encode_png(&l.rgba, doc.w, doc.h)?;
@@ -297,6 +300,8 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
             adjust = Some(crate::adjust::Adjust::decode(&bytes[start..end]).ok_or("an adjustment layer is damaged")?);
             c.set_position(end as u64);
+            Vec::new()
+        } else if version >= 5 && png_len == 0 {
             Vec::new()
         } else {
             let start = c.position() as usize;
@@ -601,8 +606,8 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         }
         // Section divider ("lsct"): 1 open group, 2 closed group, 3 end of a group.
         let lsct: Vec<u8> = match section {
-            // Its layer style goes in the same place.
-            None => crate::stylepsd::block(l.and_then(|l| l.extra.style.as_ref())),
+            // Its layer style and fill go in the same place.
+            None => l.map(|l| l.extra.psd_blocks(l.mask.is_some() && l.mask_on)).unwrap_or_default(),
             Some(kind) => {
                 let mut s = Vec::with_capacity(24);
                 s.extend_from_slice(b"8BIMlsct");
@@ -853,7 +858,7 @@ fn parse_psd_record(r: &mut Rd, gray: bool) -> Result<PsdRecord, String> {
                 if let Some(a) = crate::psd_adjust::decode(&key, d, gray, adjust.as_ref()) {
                     adjust = Some(a);
                 } else {
-                    crate::stylepsd::take_block(&key, d, &mut fx_rank, &mut extra);
+                    extra.take_psd(&key, d, &mut fx_rank);
                 }
             }
         }
@@ -1212,7 +1217,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             open: true,
             parent: None,
             rgba,
-            extra: rec.extra.clone(),
+            extra: rec.extra.settled(),
         });
         if let Some(top) = open.last_mut() {
             top.push(idx);

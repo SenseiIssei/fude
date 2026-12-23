@@ -21,12 +21,17 @@ const KOFI_URL: &str = "https://ko-fi.com/senseiissei";
 /// Opens a link in the default browser. The shell call can take a moment, so it runs on a
 /// short-lived thread and never stalls a frame.
 fn open_url(url: &'static str) {
+    shell_open(url.to_string());
+}
+
+/// Opens a link or a file with the program Windows has for it.
+pub(crate) fn shell_open(url: String) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (verb, target) = (wide("open"), wide(url));
+        let (verb, target) = (wide("open"), wide(&url));
         unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     });
     #[cfg(not(windows))]
@@ -926,6 +931,7 @@ impl App {
             self.item(ui, "Save as...", "Ctrl+Shift+S", Action::SaveAs);
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
+            self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
@@ -1021,6 +1027,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.fill_menu(ui);
             self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
@@ -1375,6 +1382,11 @@ impl App {
                 ui.selectable_value(&mut self.shape, ShapeKind::Rect, "Rectangle");
                 ui.selectable_value(&mut self.shape, ShapeKind::Ellipse, "Ellipse");
                 ui.separator();
+                ui.checkbox(&mut self.vector.shapes, "Shape layer").tip("Every shape gets a layer of its own and stays editable with the path tool");
+                if self.vector.shapes {
+                    self.vec_bar(ui);
+                    return;
+                }
                 ui.selectable_value(&mut self.shape_fill, false, "Outline with brush");
                 ui.add_enabled_ui(self.shape != ShapeKind::Line, |ui| {
                     ui.selectable_value(&mut self.shape_fill, true, "Filled");
@@ -1387,6 +1399,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(th().text_dim));
                 ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(th().text_dim));
             }
+            Tool::Path => self.vec_bar(ui),
             Tool::Gradient => {
                 ui.selectable_value(&mut self.grad_radial, false, "Linear");
                 ui.selectable_value(&mut self.grad_radial, true, "Radial");
@@ -2291,8 +2304,14 @@ ui.add_space(4.0);
             if theme::icon_button(ui, Icon::Folder, 26.0, false, &self.ka("Put the layer in a new group", Action::GroupLayer)).clicked() {
                 self.actions.push(Action::GroupLayer);
             }
-            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
+            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New fill or adjustment layer: a colour, gradient or pattern, or a change to the colours of everything below without touching their pixels");
             egui::Popup::menu(&r).show(|ui| {
+                for (k, name) in crate::fill::KINDS.iter().enumerate() {
+                    if ui.button(format!("{name} fill")).clicked() {
+                        self.actions.push(Action::NewFill(k as u8));
+                    }
+                }
+                ui.separator();
                 for (k, name) in crate::adjust::KINDS.iter().enumerate() {
                     if ui.button(*name).clicked() {
                         self.actions.push(Action::NewAdjust(k as u8));
@@ -2409,6 +2428,7 @@ ui.add_space(4.0);
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
                     if self.canvas.layers[i].adjust.is_some() {
                         theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
+                    } else if self.canvas.layers[i].fill.as_deref().is_some_and(|f| crate::fillui::swatch(&p, thumb, f)) {
                     } else if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
@@ -2489,6 +2509,11 @@ ui.add_space(4.0);
                     if let Some(s) = &self.canvas.layers[i].style {
                         info.push(if s.set.on { "fx" } else { "fx off" }.into());
                     }
+                    match self.canvas.layers[i].source.as_deref() {
+                        Some(crate::source::Source::File(f)) => info.push(f.name()),
+                        Some(crate::source::Source::Vector(_)) => info.push("shape".into()),
+                        None => {}
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2506,6 +2531,15 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].fill.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::EditFill);
+                    } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::OpenFile);
+                    } else if self.canvas.layers[i].source.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.tool = Tool::Path;
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);
@@ -2856,6 +2890,8 @@ ui.add_space(4.0);
         if !active.is_empty() {
             ants(&active, closed);
         }
+
+        self.vec_overlay(&painter, &to);
 
         // Gradient being dragged
         if let Some(g) = &self.canvas.grad {
@@ -3449,6 +3485,7 @@ ui.add_space(4.0);
                 }
             }
             Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
+            Dialog::Fill(set) => keep = self.fill_dialog(ctx, set),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));

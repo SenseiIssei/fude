@@ -71,7 +71,8 @@
 - Time lapse (File menu, off by default): writes down the strokes and steps instead of
   pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
   paints everything again, squeezed into the length you choose, as GIF, animated PNG or
-  PNG sequence. Undo and redo are part of the film. Fude files keep the recording.
+  PNG sequence. Undo and redo are part of the film, and so are fill, file and shape layers.
+  Fude files keep the recording.
 
 ### Layers
 
@@ -88,6 +89,29 @@
   turned into pixels. Photoshop files keep them in both directions; bevel, satin and
   gradient or pattern effects are named when a file is opened. Only layers with a style take
   memory for it, and only as much as their paint and the effect cover.
+- Fill layers (Layer menu and the half circle in the Layers panel): a colour, a gradient
+  (linear, radial, angle, reflected, diamond, up to 16 stops with opacity) or a repeating
+  pattern, with ten built in patterns, a picture file, or a pattern defined from the selection
+  (Edit, Define pattern). Double click changes the settings, painting on one paints its mask,
+  and they can be rasterized. They are worked out while drawing: a colour takes 4 bytes, a
+  gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour and gradient
+  fills stay fill layers in Photoshop files, in both directions, as long as they have no mask.
+- File layers (File, Place image as file layer): a layer that shows a picture file and
+  follows it. When another program saves the file, the layer changes by itself; Windows
+  reports the change, nothing is polled. Scaling, turning, perspective and warp always start
+  from the file, so a layer made small and big again is as sharp as before, and nothing is cut
+  off outside the canvas. Double click opens the file in its own program. The document keeps
+  the last picture, finds a file that moved along with it, and says when one is missing.
+- Shape layers: lines, rectangles, ellipses and free paths with a line and a fill that stay
+  editable. The shape tool makes them with "Shape layer" ticked; the new path tool (P) draws
+  them point by point and changes them later: drag points, handles and whole paths (Shift),
+  click an edge to add a point, Delete removes one, Alt+click switches between corner and
+  curve, a click on the end of an open path goes on drawing. Width, colours, pointed or round
+  corners and holes are in the options bar. Free transform, picture size and flips move the
+  points, so edges stay sharp. A layer holds pixels only as large as its shape.
+- Free transform averages more pixels when it makes something much smaller, so fine detail
+  no longer flickers. Undoing an image size change after idle layers were shrunk in memory
+  puts every layer back where it was.
 
 ### Files
 
@@ -109,8 +133,9 @@
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
   use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
   colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
-  steps. Placed and pasted pictures are converted, and every export says which colours it
-  holds.
+  steps. Converting reaches layer styles, fill layers and shapes too, and file layers are
+  read from their file again. Placed and pasted pictures are converted, and every export
+  says which colours it holds.
 - The canvas, its small pictures and the colour swatches are shown through the monitor's
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it

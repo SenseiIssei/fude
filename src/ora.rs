@@ -346,6 +346,9 @@ pub fn export_ora(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<Not
             } else {
                 None
             };
+            if l.extra.style.is_some() || l.extra.fill.is_some() {
+                notes.add("layer styles and fills baked into pixels");
+            }
             if l.lock_alpha {
                 notes.add("lock alpha left out");
             }
