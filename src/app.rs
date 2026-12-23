@@ -30,6 +30,8 @@ pub enum Tool {
     LassoFill,
     Gradient,
     Shape,
+    /// Shape layers, point by point (vectorui.rs).
+    Path,
     Picker,
     Move,
     RectSel,
@@ -50,7 +52,7 @@ pub enum Tool {
     Tone,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 19] = [
+pub const TOOLS: [(Tool, &str, &str); 20] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
@@ -60,6 +62,7 @@ pub const TOOLS: [(Tool, &str, &str); 19] = [
     (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
     (Tool::Shape, "Line and shapes", "U  (Shift: 15°, square, circle)"),
+    (Tool::Path, "Path", "P  (click points, drag curves, Enter ends, Alt+click: corner or curve)"),
     (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
     (Tool::Move, "Move layer", "V"),
     (Tool::RectSel, "Rectangle select", "M"),
@@ -97,7 +100,7 @@ pub(crate) struct Pointer {
     pub src: Src,
 }
 
-enum Drag {
+pub(crate) enum Drag {
     None,
     Stroke { erase: bool },
     Pan { start: [f32; 2], pan0: [f32; 2] },
@@ -116,6 +119,8 @@ enum Drag {
     Gradient { a: [f32; 2] },
     /// Line or shape tool: drawn from `a` to `b`.
     Draw { a: [f32; 2], b: [f32; 2] },
+    /// A point, handle or path of a shape layer.
+    Vector(Box<crate::vectorui::VecDrag>),
     /// A guide being placed or moved (index into `guides`).
     Guide { k: usize },
     /// A perspective vanishing point being moved.
@@ -230,6 +235,8 @@ const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hid
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
 const CLONE_NO_SOURCE: &str = "Alt+click where to copy from first";
 const ADJUST_NO_PIXELS: &str = "An adjustment layer has no pixels: paint on its mask with a brush or the eraser, or double-click it to change its settings";
+pub(crate) const TRANSFORM_HELP: &str = "Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels";
+const FILL_NO_PIXELS: &str = "A fill layer has no pixels of its own. Paint on it to paint its mask, or rasterize it first";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
@@ -297,6 +304,8 @@ pub enum Dialog {
     Tint(crate::adjust::Adjust),
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
+    /// The fill layer window with the settings shown.
+    Fill(Box<crate::fill::Fill>),
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
     /// being dragged.
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
@@ -353,6 +362,16 @@ pub enum Action {
     NewAdjust(u8),
     /// Opens the settings of the active adjustment layer.
     EditAdjust,
+    /// Fill layers (fillui.rs): a new one by kind, settings, pattern from the picture.
+    NewFill(u8),
+    EditFill,
+    DefinePattern,
+    RasterizeLayer,
+    /// File layers (files.rs).
+    PlaceFile,
+    OpenFile,
+    ReloadFile,
+    RelinkFile,
     /// Layer styles (styleui.rs).
     StyleDialog,
     CopyStyle,
@@ -559,6 +578,12 @@ pub struct App {
     /// The same for the layer style window, and the style copied last.
     pub style_old: Option<(u64, Option<crate::style::Style>)>,
     pub style_clip: Option<Box<crate::style::Style>>,
+    /// The same for the fill window, and the pattern defined last (PNG data).
+    pub fill_old: Option<crate::fillui::FillEdit>,
+    pub pattern: Option<std::sync::Arc<[u8]>>,
+    /// Watching and reading the files of file layers, while there are any.
+    pub(crate) files: Option<Box<crate::files::Files>>,
+    pub(crate) vector: crate::vectorui::VecTool,
     /// While the liquify window is open.
     pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
@@ -657,8 +682,8 @@ pub struct App {
     pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
-    drag: Drag,
-    drag_src: Option<Src>,
+    pub(crate) drag: Drag,
+    pub(crate) drag_src: Option<Src>,
     pub(crate) last_end: Option<Sample>,
     mouse: [f32; 2],
     pub(crate) mods: winit::keyboard::ModifiersState,
@@ -896,6 +921,10 @@ impl App {
             adj_old: None,
             style_old: None,
             style_clip: None,
+            fill_old: None,
+            pattern: None,
+            files: None,
+            vector: Default::default(),
             liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -1036,7 +1065,7 @@ impl App {
         }
     }
 
-    fn remember_color(&mut self) {
+    pub(crate) fn remember_color(&mut self) {
         let c = self.color;
         self.recent.retain(|r| (r[0] - c[0]).abs() + (r[1] - c[1]).abs() + (r[2] - c[2]).abs() > 0.01);
         self.recent.insert(0, c);
@@ -1148,7 +1177,7 @@ impl App {
         self.play_tick();
         self.export_tick();
         // Steps made with the pen or in a panel; a slider being dragged is not finished.
-        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() {
+        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() && self.style_old.is_none() && self.fill_old.is_none() {
             self.lapse_poll();
         }
         let now = Instant::now();
@@ -1669,7 +1698,7 @@ impl App {
             }
         }
         // Snap the starting point of selections and shapes.
-        let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Gradient) { self.snap_point(d) } else { d };
+        let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Path | Tool::Gradient) { self.snap_point(d) } else { d };
         // While transforming, every editing tool works the box; view tools stay view tools.
         if let Some(x) = &self.canvas.xform {
             if !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
@@ -1693,14 +1722,24 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        // Shapes on layers of their own do not care what the active layer is.
+        if tool == Tool::Path || (tool == Tool::Shape && self.vector.shapes) {
+            if tool == Tool::Path {
+                self.vec_press(self.view.screen_to_doc(p.pos, doc), d);
+            } else {
+                self.drag = Drag::Draw { a: d, b: d };
+            }
+            self.window.request_redraw();
+            return;
+        }
         if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
-        // An adjustment layer is painted on through its mask, made white on first use.
-        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
+        // An adjustment or fill layer is painted on through its mask, made white on first use.
+        if !self.canvas.qm_on && self.canvas.active_computed() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1708,7 +1747,7 @@ impl App {
                 _ => false,
             };
             if !paints {
-                self.say(ADJUST_NO_PIXELS);
+                self.say(self.no_pixels_msg());
                 self.drag_src = None;
                 self.window.request_redraw();
                 return;
@@ -1716,6 +1755,17 @@ impl App {
             if !self.canvas.painting_mask() {
                 self.canvas.add_mask_from(&self.gpu, false);
             }
+        }
+        // Pixels drawn from a file or a shape are not painted on, only their mask.
+        if self.canvas.active_source().is_some()
+            && !self.canvas.qm_on
+            && !self.canvas.painting_mask()
+            && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone)
+        {
+            self.say(crate::source::LOCKED);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
         }
         if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::LassoFill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
             self.say(MASK_NO_TOOL);
@@ -1791,6 +1841,8 @@ impl App {
                 self.persp_start = (self.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
+            // Went to the path tool above.
+            Tool::Path => {}
             Tool::Text => {
                 self.drag_src = None;
                 if self.canvas.active_no_pixels() || self.canvas.layers.is_empty() {
@@ -2041,9 +2093,13 @@ impl App {
                 let a = *a;
                 let nb = self.shape_end(a, snapped);
                 self.drag = Drag::Draw { a, b: nb };
-                if !self.shape_fill {
+                if !self.shape_fill && !self.vector.shapes {
                     self.preview_shape(a, nb);
                 }
+            }
+            Drag::Vector(_) => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                self.vec_move(d);
             }
             Drag::Gradient { a } => {
                 let a = *a;
@@ -2130,7 +2186,11 @@ impl App {
             Drag::Move { .. } => self.canvas.commit_move(&mut self.gpu),
             Drag::Draw { a, b } => {
                 let tiny = (b[0] - a[0]).abs() < 1.0 && (b[1] - a[1]).abs() < 1.0;
-                if self.shape_fill {
+                if self.vector.shapes {
+                    if !tiny {
+                        self.vec_shape(a, b);
+                    }
+                } else if self.shape_fill {
                     if !tiny && self.shape != ShapeKind::Line {
                         let poly = self.shape_path(a, b);
                         let mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
@@ -2182,6 +2242,7 @@ impl App {
                 }
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
+            Drag::Vector(d) => self.vec_release(*d),
             _ => {}
         }
         self.window.request_redraw();
@@ -2680,7 +2741,7 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if matches!(self.dialog, Dialog::None) && !repeat && self.poly_key(key) {
+        if matches!(self.dialog, Dialog::None) && !repeat && (self.poly_key(key) || self.vec_key(key)) {
             return;
         }
         if let Some(k) = Self::key_name(key) {
@@ -2723,6 +2784,7 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
+                    self.vec_cancel();
                     self.canvas.cancel_gradient();
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
@@ -2769,6 +2831,11 @@ impl App {
         {
             return;
         }
+        // A shape being changed is one step of its own before anything else happens.
+        if matches!(self.drag, Drag::Vector(_)) {
+            return;
+        }
+        self.vec_settle("Shape settings");
         // A running transform: undo throws it away, view changes leave it alone,
         // everything else commits it first.
         if self.canvas.xform.is_some() {
@@ -2833,10 +2900,11 @@ impl App {
             self.filter_done(Some("Adjustment settings"));
             self.dialog = Dialog::None;
         }
-        if self.style_old.is_some()
+        if (self.style_old.is_some() || self.fill_old.is_some())
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView)
         {
             self.style_done(true);
+            self.fill_done(true);
         }
         // Quick mask: the film is the only thing being edited; filters would change the
         // layer behind it, limited by a selection that is half visible.
@@ -2872,7 +2940,7 @@ impl App {
             self.say(GROUP_NO_PIXELS);
             return;
         }
-        if self.canvas.active_adjust().is_some()
+        if self.canvas.active_computed()
             && matches!(
                 a,
                 Action::Transform
@@ -2893,7 +2961,28 @@ impl App {
                     | Action::ApplyMask
             )
         {
-            self.say(ADJUST_NO_PIXELS);
+            self.say(self.no_pixels_msg());
+            return;
+        }
+        if self.canvas.active_source().is_some()
+            && (!self.canvas.painting_mask() || matches!(a, Action::ApplyMask | Action::Cut))
+            && matches!(
+                a,
+                Action::Cut
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Filter(_)
+                    | Action::Liquify
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::Tint(_)
+                    | Action::ApplyMask
+            )
+        {
+            self.say(crate::source::LOCKED);
             return;
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
@@ -2904,10 +2993,18 @@ impl App {
             return;
         }
         match a {
+            Action::Transform if self.canvas.active_vector().is_some() => {
+                if self.canvas.begin_vector_transform(&mut self.gpu) {
+                    self.say(TRANSFORM_HELP);
+                } else {
+                    self.say("Nothing to transform on this layer");
+                }
+            }
+            Action::Transform if self.canvas.active_source().is_some() => self.grab_file(),
             Action::Time(t) => self.time_act(t),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
-                    self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
+                    self.say(TRANSFORM_HELP);
                 } else if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                 } else {
@@ -3123,6 +3220,8 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
+            Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
             Action::Tint(k) => {
                 self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));
                 self.update_filter_preview();
@@ -3215,6 +3314,7 @@ impl App {
             }
             Action::Invert => self.canvas.apply_filter(&mut self.gpu, Filter::Invert, "Invert"),
             Action::Desaturate => self.canvas.apply_filter(&mut self.gpu, Filter::Desaturate, "Desaturate"),
+            Action::FlipLayerH | Action::FlipLayerV if self.canvas.active_source().is_some() => self.canvas.flip_source(&mut self.gpu, matches!(a, Action::FlipLayerH)),
             Action::FlipLayerH => self.canvas.apply_filter(&mut self.gpu, Filter::FlipH, "Flip layer"),
             Action::FlipLayerV => self.canvas.apply_filter(&mut self.gpu, Filter::FlipV, "Flip layer"),
             Action::Fit => self.animate_fit(),
@@ -3674,7 +3774,8 @@ impl App {
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
-        if self.style_old.take().is_some() {
+        self.vector.forget();
+        if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
         }
         self.goal = None;
@@ -3793,8 +3894,16 @@ impl App {
                 }
                 i
             } else {
-                let i = c.push_layer_raw(&self.gpu, &l.name);
-                c.upload_layer(&self.gpu, i, &l.rgba);
+                let i = if let Some(f) = &l.extra.fill {
+                    let g = c.create_fill(&self.gpu, &l.name, f.clone());
+                    c.layers.push(g);
+                    c.layers.len() - 1
+                } else {
+                    c.push_layer_raw(&self.gpu, &l.name)
+                };
+                if l.extra.fill.is_none() && !l.rgba.is_empty() {
+                    c.upload_layer(&self.gpu, i, &l.rgba);
+                }
                 if let Some(m) = &l.mask {
                     c.put_mask_raw(&self.gpu, i, m, l.mask_on);
                 }
@@ -3808,6 +3917,7 @@ impl App {
             layer.clip = l.clip;
             layer.open = l.open;
             layer.style = l.extra.style.clone().filter(|_| !l.group).map(crate::stylegpu::Styled::new);
+            layer.source = l.extra.source.clone().filter(|_| layer.pixels()).map(Box::new);
         }
         // Parents are stored as positions in the file; the canvas links by id.
         for (i, l) in doc.layers.iter().enumerate() {
@@ -3870,7 +3980,8 @@ impl App {
             }
         } else if ext == "fude" {
             match io::load_fude_ext(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
-                Ok((doc, ext)) => {
+                Ok((mut doc, ext)) => {
+                    crate::files::find_files(&mut doc, &p);
                     let note = crate::color::note(doc.note);
                     self.load_doc(doc);
                     self.load_guides_chunk(&ext);
@@ -3978,7 +4089,13 @@ impl App {
     }
 
     fn no_pixels_msg(&self) -> &'static str {
-        if self.canvas.active_adjust().is_some() { ADJUST_NO_PIXELS } else { GROUP_NO_PIXELS }
+        if self.canvas.active_fill().is_some() {
+            FILL_NO_PIXELS
+        } else if self.canvas.active_adjust().is_some() {
+            ADJUST_NO_PIXELS
+        } else {
+            GROUP_NO_PIXELS
+        }
     }
 
     pub fn collect_doc(&mut self) -> io::DocData {
@@ -3999,7 +4116,7 @@ impl App {
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
                     adjust: l.adjust.as_deref().cloned(),
-                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), ..Default::default() },
+                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), source: l.source.as_deref().cloned(), ..Default::default() },
                 }
             })
             .collect();
@@ -4047,14 +4164,19 @@ impl App {
         let (w, h) = (self.canvas.w, self.canvas.h);
         let merged = self.canvas.read_composite(&mut self.gpu);
         let mut doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
-        if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
-            self.bake_for_ora(d);
+        if let Some(d) = doc.as_mut() {
+            self.bake_for_export(d, ext == "psd");
         }
         let ext = ext.to_string();
         let profile = self.canvas.profile.clone();
+        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.is_some());
+        let left = move |t: Option<String>| {
+            let what = "files and shapes of layers (kept as pixels)";
+            if linked { Some(t.map_or(what.to_string(), |t| format!("{t}, {what}"))) } else { t }
+        };
         self.export_job(path, move |path| match (ext.as_str(), doc) {
-            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| None),
-            ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| n.text()),
+            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| left(None)),
+            ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| left(n.text())),
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
             ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
@@ -4079,6 +4201,8 @@ impl App {
     }
 
     pub(crate) fn poll_saves(&mut self) {
+        self.tend_files();
+        self.tend_vector();
         while let Ok(r) = self.save_rx.try_recv() {
             if r.path.is_some() || !r.ok {
                 self.saving = false;
@@ -4223,7 +4347,7 @@ impl App {
             }
             Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
             Drag::LassoFill { pts } => (pts.iter().map(to).collect(), true),
-            Drag::Draw { a, b } if self.shape_fill => (self.shape_path(*a, *b).iter().map(to).collect(), true),
+            Drag::Draw { a, b } if self.shape_fill || self.vector.shapes => (self.shape_path(*a, *b).iter().map(to).collect(), true),
             _ => (Vec::new(), false),
         };
         (outlines, active, closed)
@@ -4271,16 +4395,20 @@ impl App {
         let mut budget = 6;
         for i in 0..self.canvas.layers.len() {
             let l = &self.canvas.layers[i];
-            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!l.pixels() && l.mask.is_none()) {
+            // A pattern shows its tile.
+            let tile = crate::fillui::tile_view(l, tw as f32, th as f32);
+            let (pw, ph, k) = tile.unwrap_or((w, h, k));
+            let pixels = l.pixels() || tile.is_some();
+            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!pixels && l.mask.is_none()) {
                 continue;
             }
-            let key = if l.pixels() { l.id } else { l.id ^ MASK_THUMB };
+            let key = if pixels { l.id } else { l.id ^ MASK_THUMB };
             if self.thumbs.get(&key).map(|t| t.rev == l.rev).unwrap_or(false) {
                 continue;
             }
             budget -= 1;
             // An adjustment layer shows an icon; only its mask gets a picture.
-            if l.pixels() {
+            if pixels {
                 if !self.thumbs.contains_key(&l.id) {
                     let tex = Tex::new(
                         &self.gpu.device,
@@ -4295,10 +4423,10 @@ impl App {
                 }
                 // A layer kept small is drawn from its own corner, transparent around it.
                 let full = self.canvas.is_full(i);
-                let (o, size) = if full { ([0.0, 0.0], [w, h]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
+                let (o, size) = if full { ([0.0, 0.0], [pw, ph]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
                 let u = ViewUniform {
                     m: [k, 0.0, 0.0, k],
-                    t: [w * 0.5 - k * tw as f32 * 0.5 - o[0], h * 0.5 - k * th as f32 * 0.5 - o[1]],
+                    t: [pw * 0.5 - k * tw as f32 * 0.5 - o[0], ph * 0.5 - k * th as f32 * 0.5 - o[1]],
                     doc_size: size,
                     paste: [0.16, 0.165, 0.18, if full { 1.0 } else { 0.0 }],
                     target_size: [tw as f32, th as f32],

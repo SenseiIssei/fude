@@ -2,6 +2,7 @@
 //! later) is read and written, "lmfx" (several effects of a kind) and the old "lrFX" are
 //! read. Effects fude does not have are named, so the user knows what is missing.
 
+use crate::descriptor::{color, Val, R, W};
 use crate::extras::Extras;
 use crate::style::{self, Fx, Style};
 
@@ -14,73 +15,6 @@ const KEYS: [&str; style::COUNT] = ["DrSh", "OrGl", "SoFi", "IrGl", "IrSh", "FrF
 const STROKE_POS: [&str; 3] = ["OutF", "InsF", "CtrF"];
 
 // ---------- writing ----------
-
-/// Builds a descriptor's bytes.
-struct W(Vec<u8>);
-
-impl W {
-    fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_be_bytes());
-    }
-    /// A key: four character codes are written with length 0.
-    fn key(&mut self, k: &str) {
-        self.u32(if k.len() == 4 { 0 } else { k.len() as u32 });
-        self.0.extend_from_slice(k.as_bytes());
-    }
-    fn head(&mut self, class: &str, items: u32) {
-        // An empty name: one zero character.
-        self.u32(1);
-        self.0.extend_from_slice(&[0, 0]);
-        self.key(class);
-        self.u32(items);
-    }
-    fn item(&mut self, k: &str, ty: &[u8; 4]) {
-        self.key(k);
-        self.0.extend_from_slice(ty);
-    }
-    fn flag(&mut self, k: &str, v: bool) {
-        self.item(k, b"bool");
-        self.0.push(v as u8);
-    }
-    fn unit(&mut self, k: &str, unit: &[u8; 4], v: f32) {
-        self.item(k, b"UntF");
-        self.0.extend_from_slice(unit);
-        self.0.extend_from_slice(&(v as f64).to_be_bytes());
-    }
-    fn choice(&mut self, k: &str, ty: &str, v: &str) {
-        self.item(k, b"enum");
-        self.key(ty);
-        self.key(v);
-    }
-    fn number(&mut self, k: &str, v: f64) {
-        self.item(k, b"doub");
-        self.0.extend_from_slice(&v.to_be_bytes());
-    }
-    fn color(&mut self, c: [f32; 3]) {
-        self.item("Clr ", b"Objc");
-        self.head("RGBC", 3);
-        for (k, v) in ["Rd  ", "Grn ", "Bl  "].iter().zip(c) {
-            self.number(k, (v * 255.0).round() as f64);
-        }
-    }
-    /// The straight contour every shadow and glow carries.
-    fn contour(&mut self) {
-        self.item("TrnS", b"Objc");
-        self.head("ShpC", 2);
-        self.item("Nm  ", b"TEXT");
-        let name: Vec<u16> = "Linear\0".encode_utf16().collect();
-        self.u32(name.len() as u32);
-        name.iter().for_each(|c| self.0.extend_from_slice(&c.to_be_bytes()));
-        self.item("Crv ", b"VlLs");
-        self.u32(2);
-        for v in [0.0, 255.0] {
-            self.0.extend_from_slice(b"Objc");
-            self.head("CrPt", 2);
-            self.number("Hrzn", v);
-            self.number("Vrtc", v);
-        }
-    }
-}
 
 fn write_fx(w: &mut W, k: usize, f: &Fx) {
     let mode = MODES[(f.blend as usize).min(MODES.len() - 1)];
@@ -147,7 +81,7 @@ fn write_fx(w: &mut W, k: usize, f: &Fx) {
 /// The tagged "lfx2" block for a layer record; empty for a layer without a style.
 pub fn block(style: Option<&Style>) -> Vec<u8> {
     let Some(s) = style.filter(|s| s.any()) else { return Vec::new() };
-    let mut w = W(Vec::with_capacity(1024));
+    let mut w = W::default();
     w.u32(0);
     w.u32(16);
     let on: Vec<usize> = (0..style::COUNT).filter(|&k| s.fx[k].on).collect();
@@ -157,145 +91,10 @@ pub fn block(style: Option<&Style>) -> Vec<u8> {
     for k in on {
         write_fx(&mut w, k, &s.fx[k]);
     }
-    let mut d = w.0;
-    d.resize(d.len().next_multiple_of(4), 0);
-    let mut out = b"8BIMlfx2".to_vec();
-    out.extend_from_slice(&(d.len() as u32).to_be_bytes());
-    out.extend_from_slice(&d);
-    out
+    w.block(b"lfx2")
 }
 
 // ---------- reading ----------
-
-#[derive(Debug)]
-enum Val {
-    Obj(Vec<(String, Val)>),
-    List(Vec<Val>),
-    Num(f64),
-    Flag(bool),
-    Choice(String),
-    Other,
-}
-
-impl Val {
-    fn get(&self, k: &str) -> Option<&Val> {
-        match self {
-            Val::Obj(v) => v.iter().find(|(n, _)| n == k).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-    fn num(&self, k: &str) -> Option<f32> {
-        match self.get(k)? {
-            Val::Num(v) if v.is_finite() => Some(*v as f32),
-            _ => None,
-        }
-    }
-    fn flag(&self, k: &str) -> Option<bool> {
-        match self.get(k)? {
-            Val::Flag(v) => Some(*v),
-            _ => None,
-        }
-    }
-    fn choice(&self, k: &str) -> Option<&str> {
-        match self.get(k)? {
-            Val::Choice(v) => Some(v),
-            _ => None,
-        }
-    }
-}
-
-struct R<'a>(&'a [u8]);
-
-impl<'a> R<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (a, b) = self.0.split_at_checked(n)?;
-        self.0 = b;
-        Some(a)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?))
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn f64(&mut self) -> Option<f64> {
-        Some(f64::from_be_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn key(&mut self) -> Option<String> {
-        let n = self.u32()? as usize;
-        Some(self.take(if n == 0 { 4 } else { n })?.iter().map(|&b| b as char).collect())
-    }
-    fn text(&mut self) -> Option<()> {
-        let n = self.u32()? as usize;
-        self.take(n.checked_mul(2)?)?;
-        Some(())
-    }
-    fn object(&mut self, depth: u8) -> Option<Val> {
-        self.text()?;
-        self.key()?;
-        let n = self.u32()?;
-        let mut v = Vec::new();
-        for _ in 0..n {
-            let k = self.key()?;
-            v.push((k, self.value(depth)?));
-        }
-        Some(Val::Obj(v))
-    }
-    fn value(&mut self, depth: u8) -> Option<Val> {
-        if depth > 16 {
-            return None;
-        }
-        Some(match self.take(4)? {
-            b"Objc" | b"GlbO" => self.object(depth + 1)?,
-            b"VlLs" => {
-                let n = self.u32()?;
-                let mut v = Vec::new();
-                for _ in 0..n {
-                    v.push(self.value(depth + 1)?);
-                }
-                Val::List(v)
-            }
-            b"doub" => Val::Num(self.f64()?),
-            b"UntF" => {
-                self.take(4)?;
-                Val::Num(self.f64()?)
-            }
-            b"long" => Val::Num(self.u32()? as i32 as f64),
-            b"comp" => {
-                self.take(8)?;
-                Val::Other
-            }
-            b"bool" => Val::Flag(self.u8()? != 0),
-            b"enum" => {
-                self.key()?;
-                Val::Choice(self.key()?)
-            }
-            b"TEXT" => {
-                self.text()?;
-                Val::Other
-            }
-            b"type" | b"GlbC" => {
-                self.text()?;
-                self.key()?;
-                Val::Other
-            }
-            b"alis" | b"tdta" => {
-                let n = self.u32()? as usize;
-                self.take(n)?;
-                Val::Other
-            }
-            _ => return None,
-        })
-    }
-}
-
-fn color(v: &Val) -> Option<[f32; 3]> {
-    let c = v.get("Clr ")?;
-    Some([c.num("Rd  ")?, c.num("Grn ")?, c.num("Bl  ")?].map(|v| (v / 255.0).clamp(0.0, 1.0)))
-}
 
 fn read_fx(k: usize, v: &Val, base: Fx) -> Option<Fx> {
     let mode = v.choice("Md  ").and_then(|m| MODES.iter().position(|x| *x == m)).unwrap_or(0);

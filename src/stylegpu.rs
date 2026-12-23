@@ -280,13 +280,14 @@ impl crate::canvas::Canvas {
         }
         let (mut u, lmask) = self.layer_uniform(layer);
         u.flags |= cflag::BAKE;
-        u.offset = layer.origin;
+        let (view, org) = self.shown(layer);
+        u.offset = org;
         u.origin = [win.x0, win.y0];
         if lmask.is_some() {
             u.flags |= cflag::LMASK;
         }
         let off = gpu.arena.push(&u);
-        let bind = self.comp_bind(gpu, &gpu.white.view, self.shown(layer), None, lmask.map(|m| &m.view));
+        let bind = self.comp_bind(gpu, &gpu.white.view, view, None, lmask.map(|m| &m.view));
         let mut pass = gpu::load_pass(enc, target, "style source");
         pass.set_pipeline(&gpu.comp_pipeline);
         pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
@@ -458,6 +459,7 @@ impl crate::canvas::Canvas {
                     _ if live => self.full(),
                     Some(h) => h,
                     None if !self.is_full(i) => whole,
+                    None if l.fill.is_some() => self.fill_bounds(gpu, i),
                     None => crate::canvas::alpha_bounds(&gpu.read_rgba(&l.tex.texture, 0, 0, self.w, self.h), self.w),
                 };
                 Box::new(Baked { key, set: st.set.clone(), content, loose: live, behind: [None, None, None], front: None })
@@ -567,10 +569,14 @@ impl crate::canvas::Canvas {
         }
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
         let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
-        let px = gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.layers[i].tex.w, self.layers[i].tex.h);
+        let l = &self.layers[i];
+        let r = if l.fill.is_some() {
+            self.fill_bounds(gpu, i)
+        } else {
+            let px = gpu.read_rgba(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
+            grown(crate::canvas::alpha_bounds(&px, l.tex.w), 0, l.origin)
+        };
         let l = &mut self.layers[i];
-        let r = grown(crate::canvas::alpha_bounds(&px, l.tex.w), 0, l.origin);
-        drop(px);
         let Some(st) = &mut l.style else { return true };
         let Some(b) = &mut st.baked else { return true };
         b.loose = false;

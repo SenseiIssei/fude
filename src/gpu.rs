@@ -325,6 +325,8 @@ pub mod cflag {
     /// Layer styles: colours what is below and keeps its coverage; `below_tex` is as
     /// small as the target.
     pub const ATOP: u32 = 32768;
+    /// A fill layer: worked out from `color.yzw`, `pad` and the table or tile in `layer_tex`.
+    pub const FILL: u32 = 65536;
 }
 
 #[repr(C)]
