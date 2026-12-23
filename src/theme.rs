@@ -408,6 +408,17 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::closed_line(vec![at(0.36, 0.36), at(0.5, 0.22), at(0.78, 0.5), at(0.64, 0.64)], s));
             p.line_segment([at(0.5, 0.36), at(0.64, 0.5)], s);
         }
+        Tool::Tone => {
+            // Dodge and burn: a disc, one half filled.
+            p.circle_stroke(at(0.5, 0.5), r.width() * 0.38, s);
+            let half: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = (i as f32 / 16.0 - 0.5) * std::f32::consts::PI;
+                    at(0.5 + 0.38 * t.cos(), 0.5 + 0.38 * t.sin())
+                })
+                .collect();
+            p.add(Shape::convex_polygon(half, col, Stroke::NONE));
+        }
         Tool::LassoFill => {
             // A lasso loop, filled.
             let pts: Vec<Pos2> = (0..28)

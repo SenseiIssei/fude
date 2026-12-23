@@ -179,6 +179,7 @@ pub fn commands() -> Vec<Cmd> {
         c("t_eraser", "Tools", "Eraser", "E", "=", T(Tool::Eraser)),
         c("t_clone", "Tools", "Clone stamp", "S", "", T(Tool::Clone)),
         c("t_heal", "Tools", "Healing brush", "J", "", T(Tool::Heal)),
+        c("t_tone", "Tools", "Dodge, burn, sponge", "O", "", T(Tool::Tone)),
         c("t_fill", "Tools", "Fill", "G", "F", T(Tool::Fill)),
         c("t_gradient", "Tools", "Gradient", "Shift+G", "G", T(Tool::Gradient)),
         c("t_picker", "Tools", "Eyedropper", "I", "P", T(Tool::Picker)),

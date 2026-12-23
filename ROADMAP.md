@@ -69,7 +69,8 @@ Painting and files:
 - [ ] Fill layers, vector layers, file layers
 - [ ] 16 and 32 bit per channel, CMYK
 - [ ] Ellipse, curve and ruler assistants, wrap around mode
-- [ ] Dual brush, dodge and burn tools, colour range selection
+- [x] Dodge, burn and sponge
+- [ ] Dual brush, colour range selection
 - [ ] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)

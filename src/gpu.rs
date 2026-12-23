@@ -133,6 +133,8 @@ pub struct Gpu {
     pub dynamics: std::cell::OnceCell<crate::dynamics::DynGpu>,
     /// Clone stamp and healing brush pipeline, made the first time one paints.
     pub clone_gpu: std::cell::OnceCell<crate::clone::CloneGpu>,
+    /// Dodge, burn and sponge pipeline, made the first time one paints.
+    pub tone_gpu: std::cell::OnceCell<crate::tone::ToneGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -695,6 +697,7 @@ impl Gpu {
             stamp_layout,
             dynamics: std::cell::OnceCell::new(),
             clone_gpu: std::cell::OnceCell::new(),
+            tone_gpu: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

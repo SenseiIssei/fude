@@ -209,7 +209,7 @@ pub(crate) struct ActiveStroke {
 /// A smudge stroke works on the layer directly, dab by dab.
 pub(crate) struct Smudge {
     /// The layer as it was before the stroke; cropped into the undo step at the end.
-    orig: Tex,
+    pub(crate) orig: Tex,
     /// Copy of one dab's surroundings, grown when a dab needs more room.
     tmp: Tex,
     tmp_size: u32,
@@ -221,6 +221,8 @@ pub(crate) struct Smudge {
     travel: f32,
     /// Clone stamp or healing brush: copy from `orig` at this offset instead of smudging.
     clone: Option<crate::clone::Source>,
+    /// Dodge, burn or sponge: the dabs go through the stroke mask instead.
+    pub(crate) tone: Option<crate::tone::ToneStroke>,
 }
 
 /// A gradient being dragged out on the active layer.
@@ -1958,7 +1960,7 @@ impl Canvas {
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
-        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone };
+        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone, tone: None };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None });
         true
     }
@@ -1969,6 +1971,9 @@ impl Canvas {
 
     /// The history name of the dab by dab stroke in progress.
     pub fn smudge_label(&self) -> &'static str {
+        if let Some(t) = self.toning() {
+            return t.label();
+        }
         match self.stroke.as_ref().and_then(|s| s.smudge.as_ref()).and_then(|s| s.clone) {
             Some(c) if c.heal => "Healing brush",
             Some(_) => "Clone stamp",
@@ -1977,7 +1982,7 @@ impl Canvas {
     }
 
     pub fn add_stamps(&mut self, gpu: &mut Gpu, stamps: &[StampInstance]) {
-        if self.smudging() {
+        if self.smudging() && self.toning().is_none() {
             self.smudge_stamps(gpu, stamps);
             return;
         }
@@ -2075,7 +2080,7 @@ impl Canvas {
     /// Ends a smudge stroke: the undo step keeps only what the stroke touched.
     fn end_smudge(&mut self, gpu: &mut Gpu, st: ActiveStroke, label: &'static str) {
         let Some(sm) = st.smudge else { return };
-        let r = st.bounds.intersect(&self.full());
+        let r = self.sel_clip(st.bounds.intersect(&self.full()));
         let Some(i) = self.index_of(st.layer) else { return };
         if r.is_empty() {
             return;
@@ -2110,6 +2115,9 @@ impl Canvas {
             pass.set_bind_group(0, &gpu.stamp_bind, &[]);
             pass.set_vertex_buffer(0, self.stamp_buf.slice(..));
             pass.draw(0..6, 0..self.pending.len() as u32);
+        }
+        if let (Some(t), Some(i)) = (self.toning(), self.stroke.as_ref().and_then(|s| self.index_of(s.layer))) {
+            t.draw(gpu, enc, &self.layers[i].tex.view, self.sel_clip(r.intersect(&self.full())));
         }
         self.pending.clear();
         self.mark_dirty(r);

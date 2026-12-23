@@ -204,7 +204,7 @@ impl App {
     }
 
     /// A straight line at one pressure.
-    fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
+    pub(super) fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
         self.pointer_down(self.pen(a, pressure));
         for k in 1..=40 {
             let t = k as f32 / 40.0;

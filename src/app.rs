@@ -46,13 +46,16 @@ pub enum Tool {
     Clone,
     /// Like the clone stamp, with the copy taking on the colour and light of the spot.
     Heal,
+    /// Dodge, burn and sponge (tone.rs).
+    Tone,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 18] = [
+pub const TOOLS: [(Tool, &str, &str); 19] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
     (Tool::Heal, "Healing brush", "J  (Alt+click sets the source)"),
+    (Tool::Tone, "Dodge, burn, sponge", "O  (again: the next one, Alt swaps)"),
     (Tool::Fill, "Fill", "G"),
     (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
@@ -493,6 +496,8 @@ pub struct App {
     /// started from it, the offset every later stroke keeps (aligned, as in Photoshop).
     pub clone_src: Option<[f32; 2]>,
     pub clone_off: Option<[f32; 2]>,
+    /// Dodge, burn and sponge settings.
+    pub tone: crate::tone::Tone,
     pub(crate) poly: Option<crate::seltools::Poly>,
     /// Alt was down when the freehand lasso started (so it subtracts, not straight lines).
     poly_alt0: bool,
@@ -828,6 +833,7 @@ impl App {
             sym_pick: false,
             clone_src: None,
             clone_off: None,
+            tone: crate::tone::Tone::load(&settings),
             poly: None,
             poly_alt0: false,
             ui_hidden: false,
@@ -1650,14 +1656,14 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
+        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
         // An adjustment layer is painted on through its mask, made white on first use.
-        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
+        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1681,12 +1687,13 @@ impl App {
             return;
         }
         match tool {
-            t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) => {
+            t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) => {
                 let erase = t == Tool::Eraser;
                 let clone = matches!(t, Tool::Clone | Tool::Heal);
-                let b = if erase { self.eraser.clone() } else if clone { Brush { smudge: false, ..self.brush.clone() } } else { self.brush.clone() };
+                let tone = t == Tool::Tone;
+                let b = if erase { self.eraser.clone() } else if clone || tone { Brush { smudge: false, ..self.brush.clone() } } else { self.brush.clone() };
                 let smudge = !erase && (b.smudge || clone);
-                if smudge && (self.canvas.painting_mask() || self.canvas.qm_on) {
+                if (smudge || tone) && (self.canvas.painting_mask() || self.canvas.qm_on) {
                     self.say(MASK_NO_TOOL);
                     self.drag_src = None;
                     return;
@@ -1702,7 +1709,11 @@ impl App {
                 } else {
                     None
                 };
-                let ok = if smudge {
+                let ok = if tone {
+                    let style = self.brush_style(&b, false);
+                    let t = if self.mods.alt_key() { self.tone.swapped() } else { self.tone };
+                    self.canvas.begin_tone(&self.gpu, style, t)
+                } else if smudge {
                     self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], if clone { 0.0 } else { b.paint_load }], source)
                 } else {
                     let style = self.brush_style(&b, erase);
@@ -2507,6 +2518,9 @@ impl App {
     }
 
     fn set_opacity(&mut self, v: f32) {
+        if self.tone_exposure(v) {
+            return;
+        }
         self.current_brush_mut().opacity = v;
         self.say(format!("Opacity {}%", (v * 100.0).round() as i32));
     }
@@ -2535,6 +2549,11 @@ impl App {
         match t {
             Target::Act(a) => self.actions.push(a),
             Target::Tool(tool) => {
+                // The key again picks the next of dodge, burn and sponge.
+                if tool == Tool::Tone && self.tool == Tool::Tone {
+                    self.tone.next();
+                    self.say(self.tone.label());
+                }
                 // The lasso key again switches between freehand and polygon.
                 self.tool = match (tool, self.tool) {
                     (Tool::Lasso, Tool::Lasso) => Tool::PolyLasso,
@@ -3048,7 +3067,7 @@ impl App {
             }
             Action::Opacity(n) => self.set_opacity(n as f32 / 10.0),
             Action::OpacityStep(up) => {
-                let v = self.current_brush_mut().opacity;
+                let v = if self.tool == Tool::Tone { self.tone.exposure } else { self.current_brush().opacity };
                 self.set_opacity(((v * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(1.0, 10.0) / 10.0);
             }
             Action::SelectAll => {
@@ -3973,6 +3992,7 @@ impl App {
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);
         s.set("string_len", self.string_len);
+        self.tone.store(s);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);

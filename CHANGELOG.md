@@ -25,6 +25,9 @@
 - Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
   keep the same offset. The healing brush lets the copy take on the colour and light of the
   spot it covers, so a blemish disappears without a patch.
+- Dodge, burn and sponge (O, again for the next one, Alt swaps dodge and burn): lighten or
+  darken the shadows, midtones or highlights with an exposure of 1 to 100 %, or take colour
+  away or add it at the same brightness. The number keys set the exposure.
 
 ### Layers
 

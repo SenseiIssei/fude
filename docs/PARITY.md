@@ -41,7 +41,7 @@ line are the P2 items.
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
 | Clone stamp / healing brush | yes | yes (clone, heal) | yes: Alt+click sets the source, aligned offset, the healing brush matches colour and light of the spot (classic, no AI) | Done |
 | Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |
-| Dodge / burn tools | yes | yes | blend modes only | P3 |
+| Dodge, burn and sponge tools | yes | yes (as brush engines and blend modes) | yes, one tool (O): shadows, midtones or highlights with exposure, the sponge takes colour away or adds it; works with every tip, pressure and symmetry. Not yet: Photoshop's "protect tones" | Done |
 
 ## Fill and selection
 
@@ -123,7 +123,7 @@ line are the P2 items.
 | TIFF, WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |
