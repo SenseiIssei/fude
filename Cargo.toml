@@ -63,3 +63,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# For daily work: optimised, but without LTO and rebuilt in parts. Releases use "release".
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
