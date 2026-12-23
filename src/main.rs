@@ -3,11 +3,22 @@
 //! Fude: a lean, low latency painting app for pen tablets.
 
 mod abr;
+mod abr_presets;
 mod adjust;
+mod anim;
+mod blendkeys;
 mod clone;
+mod colour_range;
+mod content_fill;
+mod onion;
 mod ora;
+mod pack;
+mod psd_adjust;
+mod tiff;
+mod webp;
 mod zip;
 mod descriptor;
+mod dual;
 mod dynamics;
 mod extras;
 mod files;
@@ -17,7 +28,14 @@ mod fillui;
 mod app;
 mod brush;
 mod canvas;
+mod cmyk;
+mod color;
+mod display;
+mod frames;
+mod gif;
 mod gpu;
+mod histogram;
+mod icc;
 mod io;
 mod keys;
 mod liquify;
@@ -25,12 +43,19 @@ mod text;
 mod frame;
 mod lat;
 mod theme;
+mod tint;
 mod tips;
+mod timeline;
+mod tone;
+mod patchmatch;
 mod pen;
 mod quickmask;
 mod selhist;
 mod source;
 mod splitview;
+mod assist;
+mod tile;
+mod penload;
 mod seltools;
 mod raster;
 mod reference;
@@ -83,6 +108,8 @@ fn parse_args() -> Args {
         match arg.to_str() {
             Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
+            // Only one part of the self test (1 to 6); the parts can run at the same time.
+            Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
@@ -283,6 +310,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 if let Some(t) = app.compact_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.play_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.

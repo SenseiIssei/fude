@@ -194,7 +194,7 @@ impl App {
             theme::footer(ui, "Apply", Some("Cancel"), &[])
         });
         if pick {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+            if let Some(f) = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file() {
                 match self.load_tile(&f) {
                     Ok(png) => {
                         if let Fill::Pattern(p) = set {
@@ -227,13 +227,14 @@ impl App {
 
     /// A picture file as pattern data: PNG, no larger than a texture can be.
     fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
-        let img = image::open(path).map_err(|e| e.to_string())?.into_rgba8();
-        let (w, h) = img.dimensions();
+        let crate::io::Picture { w, h, rgba: mut px, color } = crate::io::import_image(path)?;
         let max = self.gpu.max_tex.min(4096);
         if w > max || h > max {
             return Err(format!("a pattern can be at most {max} px wide and high"));
         }
-        crate::io::encode_png(img.as_raw(), w, h).map(Into::into)
+        crate::icc::convert_pixels(&mut px, &color.profile, &self.canvas.profile)?;
+        crate::io::unpremultiply(&mut px);
+        crate::io::encode_png(&px, w, h).map(Into::into)
     }
 
     /// Closes the fill window: keeps the settings as one step, or puts the old ones back.

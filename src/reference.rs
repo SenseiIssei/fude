@@ -45,7 +45,13 @@ pub fn color_at(rgb: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 3] {
 impl Reference {
     /// Decodes a picture file and scales it down to `MAX_SIDE`.
     pub fn load(ctx: &egui::Context, path: &Path) -> Result<Self, String> {
-        let img = image::open(path).map_err(|e| e.to_string())?;
+        let img = if crate::io::is_tiff(path) {
+            let (w, h, mut px) = crate::tiff::load(path)?;
+            crate::io::unpremultiply(&mut px);
+            image::RgbaImage::from_raw(w, h, px).ok_or("the picture is damaged")?.into()
+        } else {
+            image::open(path).map_err(|e| e.to_string())?
+        };
         let (w, h) = fit_size(img.width(), img.height(), MAX_SIDE);
         let img = if (w, h) == (img.width(), img.height()) { img } else { img.resize_exact(w, h, image::imageops::FilterType::Triangle) };
         let name = crate::io::file_stem(path);

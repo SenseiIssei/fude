@@ -9,9 +9,17 @@ use winit::window::Window;
 
 use crate::app::{Action, App};
 use crate::gpu::Tex;
+use crate::icc::DocProfile;
 use crate::source::{FileLayer, Source, Stamp, stamp};
 
-type Picture = (Stamp, u32, u32, Vec<u8>);
+/// A picture as a layer needs it: its colours are those of the profile it was read for.
+struct Picture {
+    stamp: Stamp,
+    size: [u32; 2],
+    px: Vec<u8>,
+    profile: DocProfile,
+    note: Option<&'static str>,
+}
 
 enum Msg {
     /// A file has this version now, or is gone.
@@ -32,13 +40,16 @@ pub struct Files {
     grab: Option<u64>,
 }
 
-/// Reads a picture that fits a texture; a bigger one is averaged down.
-fn load(p: &Path, max: u32) -> Result<Picture, String> {
-    let s = stamp(p).ok_or("the file is missing")?;
-    let (w, h, px) = crate::io::import_image(p)?;
+/// Reads a picture for a document with `profile`, small enough for a texture: a bigger
+/// one is averaged down.
+fn load(p: &Path, max: u32, profile: &DocProfile) -> Result<Picture, String> {
+    let stamp = stamp(p).ok_or("the file is missing")?;
+    let crate::io::Picture { w, h, rgba: mut px, color } = crate::io::import_image(p)?;
+    crate::icc::convert_pixels(&mut px, &color.profile, profile)?;
+    let (profile, note) = (profile.clone(), color.note);
     let k = w.max(h).div_ceil(max);
     if k <= 1 {
-        return Ok((s, w, h, px));
+        return Ok(Picture { stamp, size: [w, h], px, profile, note });
     }
     let (nw, nh) = ((w / k).max(1), (h / k).max(1));
     let mut out = Vec::with_capacity((nw * nh * 4) as usize);
@@ -55,7 +66,7 @@ fn load(p: &Path, max: u32) -> Result<Picture, String> {
             out.extend(sum.map(|v| ((v + n / 2) / n) as u8));
         }
     }
-    Ok((s, nw, nh, out))
+    Ok(Picture { stamp, size: [nw, nh], px: out, profile, note })
 }
 
 impl Files {
@@ -68,14 +79,14 @@ impl Files {
         self.seen.iter().find(|s| &*s.0 == p).and_then(|s| s.1)
     }
 
-    fn read(&mut self, path: Arc<Path>, max: u32, window: &Arc<Window>) {
+    fn read(&mut self, path: Arc<Path>, max: u32, profile: &DocProfile, window: &Arc<Window>) {
         if self.busy.contains(&path) {
             return;
         }
         self.busy.push(path.clone());
-        let (tx, window) = (self.tx.clone(), window.clone());
+        let (tx, window, profile) = (self.tx.clone(), window.clone(), profile.clone());
         let _ = std::thread::Builder::new().name("file layer".into()).spawn(move || {
-            let r = load(&path, max);
+            let r = load(&path, max, &profile);
             let _ = tx.send(Msg::Loaded(path, r));
             window.request_redraw();
         });
@@ -111,9 +122,14 @@ impl App {
                 }
                 Msg::Loaded(p, r) => {
                     files.busy.retain(|b| *b != p);
+                    if r.as_ref().is_ok_and(|pic| pic.profile != self.canvas.profile) {
+                        // The document's colours mean something else by now.
+                        files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
+                        continue;
+                    }
                     let grab = files.grab.take_if(|id| self.canvas.file_layers().any(|(i, f)| i == *id && f.path == p));
                     match r {
-                        Ok((s, w, h, px)) => {
+                        Ok(Picture { stamp: s, size: [w, h], px, .. }) => {
                             let src = Tex::layer(&self.gpu.device, "file", w, h);
                             self.gpu.write_rgba(&src.texture, 0, 0, w, h, &px, 4);
                             drop(px);
@@ -147,7 +163,7 @@ impl App {
             .map(|(_, f)| f.path.clone())
             .collect();
         for p in due {
-            files.read(p, self.max_texture(), &self.window);
+            files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
         }
         self.files = Some(files);
     }
@@ -166,7 +182,7 @@ impl App {
         let (path, id) = (f.path.clone(), self.canvas.layers[self.canvas.active].id);
         let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
         files.grab = Some(id);
-        files.read(path, self.max_texture(), &self.window);
+        files.read(path, self.max_texture(), &self.canvas.profile, &self.window);
         self.files = Some(files);
         self.say("Reading the picture...");
     }
@@ -176,7 +192,7 @@ impl App {
             Some(Source::File(f)) => Some(f.path.clone()),
             _ => None,
         };
-        let pick = || rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file();
+        let pick = || rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file();
         match (a, link) {
             (Action::PlaceFile, _) => {
                 if let Some(p) = pick() {
@@ -206,25 +222,25 @@ impl App {
                 f.stale |= f.path == p;
             }
         }
-        files.read(p, self.max_texture(), &self.window);
+        files.read(p, self.max_texture(), &self.canvas.profile, &self.window);
         self.files = Some(files);
     }
 
     /// Adds a layer that shows a file.
     pub(crate) fn place_file(&mut self, p: &Path) {
-        match load(p, self.max_texture()) {
-            Ok((s, w, h, px)) => {
-                let f = FileLayer::new(p, [w, h], s, [self.canvas.w, self.canvas.h]);
+        match load(p, self.max_texture(), &self.canvas.profile) {
+            Ok(Picture { stamp, size, px, note, .. }) => {
+                let f = FileLayer::new(p, size, stamp, [self.canvas.w, self.canvas.h]);
                 self.canvas.add_file_layer(&mut self.gpu, f, &px);
-                self.say(format!("{} placed. The layer follows the file", p.display()));
+                self.say(format!("{} placed. The layer follows the file{}", p.display(), crate::color::note(note)));
             }
             Err(e) => self.say(format!("Could not place the file: {e}")),
         }
     }
 
     pub(crate) fn relink_file(&mut self, p: &Path) {
-        match load(p, self.max_texture()) {
-            Ok((s, w, h, px)) => self.canvas.relink(&mut self.gpu, p, s, [w, h], &px),
+        match load(p, self.max_texture(), &self.canvas.profile) {
+            Ok(Picture { stamp, size, px, .. }) => self.canvas.relink(&mut self.gpu, p, stamp, size, &px),
             Err(e) => self.say(format!("Could not read the file: {e}")),
         }
     }

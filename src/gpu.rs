@@ -138,6 +138,12 @@ pub struct Gpu {
     pub dynamics: std::cell::OnceCell<crate::dynamics::DynGpu>,
     /// Clone stamp and healing brush pipeline, made the first time one paints.
     pub clone_gpu: std::cell::OnceCell<crate::clone::CloneGpu>,
+    /// Dodge, burn and sponge pipeline, made the first time one paints.
+    pub tone_gpu: std::cell::OnceCell<crate::tone::ToneGpu>,
+    /// Second tip of dual brushes, made the first time one paints.
+    pub dual_gpu: std::cell::OnceCell<crate::dual::DualGpu>,
+    /// Histogram panel, made the first time it shows.
+    pub hist_gpu: std::cell::OnceCell<crate::histogram::HistGpu>,
     /// Layer style pipelines, made with the first layer style.
     pub style_gpu: std::cell::OnceCell<crate::stylegpu::StyleGpu>,
     pub stamp_globals: wgpu::Buffer,
@@ -201,6 +207,18 @@ pub(crate) fn fullscreen_pipeline(
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
+    fullscreen_pipeline_at(device, label, module, layouts, format, blend, "fs_main")
+}
+
+pub(crate) fn fullscreen_pipeline_at(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    entry: &str,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: layouts,
@@ -217,7 +235,7 @@ pub(crate) fn fullscreen_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
@@ -254,8 +272,13 @@ pub struct StampGlobals {
     pub tip: u32,
     /// 0: built-in noise grain, 1: the paper texture.
     pub paper: u32,
-    pub pad: [u32; 2],
+    /// How the texture cuts in (dual.rs, `MODES`), and whether it is inverted.
+    pub grain_mode: u32,
+    pub grain_invert: u32,
 }
+
+/// The stamp shader with the texture modes it uses.
+pub const STAMP_WGSL: &str = concat!(include_str!("shaders/texmode.wgsl"), include_str!("shaders/stamp.wgsl"));
 
 /// Size of the brush tip texture (square, one byte per pixel).
 pub const TIP_SIZE: u32 = 128;
@@ -487,7 +510,7 @@ impl Gpu {
         // Stamps
         let stamp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stamp"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stamp.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(STAMP_WGSL.into()),
         });
         let stamp_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stamp"),
@@ -711,6 +734,9 @@ impl Gpu {
             stamp_layout,
             dynamics: std::cell::OnceCell::new(),
             clone_gpu: std::cell::OnceCell::new(),
+            tone_gpu: std::cell::OnceCell::new(),
+            dual_gpu: std::cell::OnceCell::new(),
+            hist_gpu: std::cell::OnceCell::new(),
             style_gpu: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,

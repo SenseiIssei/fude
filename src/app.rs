@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -48,13 +48,16 @@ pub enum Tool {
     Clone,
     /// Like the clone stamp, with the copy taking on the colour and light of the spot.
     Heal,
+    /// Dodge, burn and sponge (tone.rs).
+    Tone,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 19] = [
+pub const TOOLS: [(Tool, &str, &str); 20] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
     (Tool::Heal, "Healing brush", "J  (Alt+click sets the source)"),
+    (Tool::Tone, "Dodge, burn, sponge", "O  (again: the next one, Alt swaps)"),
     (Tool::Fill, "Fill", "G"),
     (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
@@ -122,6 +125,8 @@ pub(crate) enum Drag {
     Guide { k: usize },
     /// A perspective vanishing point being moved.
     Vp { k: usize },
+    /// An assistant's handle being moved, with the assistants from before for undo.
+    Assist { k: usize, h: usize, before: Vec<crate::assist::Assist> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -275,11 +280,17 @@ pub enum After {
 
 pub enum Dialog {
     None,
-    NewDoc { w: u32, h: u32, bg: usize },
+    NewDoc { w: u32, h: u32, bg: usize, prof: Box<crate::color::Picker> },
+    /// Assign or convert to a profile.
+    Profile(Box<crate::color::ProfileDialog>),
+    Proof(Box<crate::color::ProofDialog>),
+    Press(Box<crate::color::PressDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
     SelModify { kind: u8, r: f32 },
+    ColourRange(Box<crate::colour_range::State>),
+    ContentFill(Box<crate::content_fill::State>),
     /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
@@ -289,6 +300,8 @@ pub enum Dialog {
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// The liquify window; its state lives in `App::liquify`.
     Liquify,
+    /// Colour balance or photo filter.
+    Tint(crate::adjust::Adjust),
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
     /// The fill layer window with the settings shown.
@@ -300,6 +313,8 @@ pub enum Dialog {
     Preferences { tab: usize },
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
+    /// Animation export: what kind and the size in percent; shows progress once running.
+    ExportFrames { kind: crate::frames::Kind, pct: u32 },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -317,6 +332,10 @@ pub enum Action {
     ExportJpeg,
     ExportPsd,
     ExportOra,
+    ExportTiff,
+    ExportWebp,
+    /// The animation as GIF, APNG or PNG files (frames.rs).
+    ExportFrames,
     PlaceImage,
     Close,
     Undo,
@@ -357,7 +376,12 @@ pub enum Action {
     ToggleStyle,
     RasterizeStyle,
     CurvesDialog,
+    /// Colour balance or photo filter on the layer's pixels, by its place in `adjust::KINDS`.
+    Tint(u8),
     ToggleClip,
+    /// Blend mode of the active layer, by index, and one step on or back in the menu.
+    Blend(u32),
+    BlendStep(bool),
     Copy,
     CopyMerged,
     Cut,
@@ -369,6 +393,8 @@ pub enum Action {
     CropToSelection,
     /// Opens the grow (0), shrink (1) or feather (2) dialog.
     SelModifyDialog(u8),
+    ColourRange,
+    ContentFill,
     ModifySel { r: f32, soft: bool },
     Transform,
     TransformApply,
@@ -426,6 +452,11 @@ pub enum Action {
     ClearGuides,
     /// Perspective guide: 0 off, 1 one vanishing point, 2 two, 3 three.
     Perspective(u8),
+    /// A drawing assistant in the middle of the view, or all of them away.
+    AddAssist(crate::assist::Kind),
+    ClearAssists,
+    /// Tile mode: the picture repeats around itself and strokes wrap over the edges.
+    TileMode,
     /// The selected part of the picture becomes the brush tip / the paper texture.
     DefineTip,
     DefineTexture,
@@ -449,6 +480,9 @@ pub enum Action {
     /// Asks for a name and keeps the current layout under it.
     SaveWorkspaceDialog,
     DeleteWorkspace(String),
+    Color(crate::color::Cmd),
+    /// Timeline and animation (timeline.rs).
+    Time(crate::timeline::Act),
 }
 
 pub struct Thumb {
@@ -521,6 +555,8 @@ pub struct App {
     /// started from it, the offset every later stroke keeps (aligned, as in Photoshop).
     pub clone_src: Option<[f32; 2]>,
     pub clone_off: Option<[f32; 2]>,
+    /// Dodge, burn and sponge settings.
+    pub tone: crate::tone::Tone,
     pub(crate) poly: Option<crate::seltools::Poly>,
     /// Alt was down when the freehand lasso started (so it subtracts, not straight lines).
     poly_alt0: bool,
@@ -564,7 +600,7 @@ pub struct App {
     pub ui: crate::ui::UiState,
     /// Animated view change in progress.
     pub goal: Option<ViewGoal>,
-    last_tick: Instant,
+    pub last_tick: Instant,
     /// Short on-canvas notice (zoom, rotation, brush size) and when it was shown.
     pub osd: Option<(String, Instant)>,
     /// Start screen instead of a document.
@@ -592,6 +628,8 @@ pub struct App {
     pub wand_merged: bool,
     /// Where the last copy came from, so pasting the same size lands in the same place.
     last_copy: Option<crate::canvas::IRect>,
+    /// Canvas colours on the way to this monitor.
+    pub(crate) display: crate::display::Display,
     /// The self test copies here instead of the system clipboard.
     pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
     /// Shortcuts, and the command waiting for a new key in the preferences.
@@ -621,6 +659,8 @@ pub struct App {
     /// it follows.
     persp_start: Option<[f32; 2]>,
     persp_dir: Option<[f32; 2]>,
+    /// The assistant a stroke follows.
+    pub(crate) assist_lock: Option<crate::assist::Lock>,
     /// Preferences.
     pub autosave_min: f32,
     pub undo_mb: u32,
@@ -647,14 +687,18 @@ pub struct App {
     pub(crate) mods: winit::keyboard::ModifiersState,
     space: bool,
     rkey: bool,
-    save_tx: mpsc::Sender<SaveResult>,
-    save_rx: mpsc::Receiver<SaveResult>,
+    pub(crate) save_tx: mpsc::Sender<SaveResult>,
+    pub(crate) save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
     last_busy: Instant,
+    /// Histogram panel.
+    pub hist: crate::histogram::State,
     title: String,
     needs_fit: bool,
+    pub timeline: crate::timeline::Timeline,
+    pub(crate) frame_export: Option<crate::frames::Export>,
 }
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -865,6 +909,7 @@ impl App {
             sym_pick: false,
             clone_src: None,
             clone_off: None,
+            tone: crate::tone::Tone::load(&settings),
             poly: None,
             poly_alt0: false,
             ui_hidden: false,
@@ -907,6 +952,7 @@ impl App {
             grad_clear: false,
             grad_opacity: 1.0,
             last_copy: None,
+            display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5, App::saved_proof(&settings)),
             test_clipboard: None,
             shape: ShapeKind::Line,
             shape_fill: false,
@@ -931,6 +977,7 @@ impl App {
             persp_snap: true,
             persp_start: None,
             persp_dir: None,
+            assist_lock: None,
             autosave_min: settings.f32("autosave_min", 2.0).clamp(0.5, 60.0),
             undo_mb: settings.usize("undo_mb", 320).clamp(64, 4096) as u32,
             ui_scale,
@@ -962,8 +1009,11 @@ impl App {
             saving: false,
             last_autosave: Instant::now(),
             last_busy: Instant::now(),
+            hist: Default::default(),
             title: String::new(),
             needs_fit: true,
+            timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
+            frame_export: None,
             settings,
             gpu,
         }
@@ -971,6 +1021,11 @@ impl App {
 
     pub fn doc_size(&self) -> [f32; 2] {
         [self.canvas.w as f32, self.canvas.h as f32]
+    }
+
+    /// How long no pointer or command has changed anything.
+    pub fn idle_for(&self) -> Duration {
+        self.last_busy.elapsed()
     }
 
     pub fn ppp(&self) -> f32 {
@@ -1119,6 +1174,8 @@ impl App {
 
     /// Advances the view animation. Returns true while it still runs.
     pub fn tick(&mut self) -> bool {
+        self.play_tick();
+        self.export_tick();
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1362,51 +1419,6 @@ impl App {
         }).unwrap_or(dir)
     }
 
-    /// Adds every picture tip in an .abr file as a brush preset and picks the first.
-    /// Returns how many came in.
-    pub(crate) fn import_abr(&mut self, path: &std::path::Path) -> usize {
-        let bytes = match std::fs::metadata(path) {
-            Ok(m) if m.len() > 512 << 20 => Err("the file is larger than 512 MB".to_string()),
-            Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        let first = self.brushes.len();
-        let mut failed = None;
-        let mut k = 0;
-        let read = bytes.and_then(|b| {
-            crate::abr::parse(&b, &mut |t| {
-                k += 1;
-                match crate::tips::save_tip_gray(&t.px, t.w, t.h, k) {
-                    Ok(file) => self.brushes.push(Brush {
-                        size: t.w.max(t.h).clamp(1, 1000) as f32,
-                        hardness: 1.0,
-                        spacing: t.spacing.unwrap_or(0.25),
-                        size_pressure: 0.5,
-                        flow_pressure: 0.6,
-                        smoothing: 0.2,
-                        tip: brush::TIP_IMAGE,
-                        tip_file: file,
-                        ..Brush::base(&t.name)
-                    }),
-                    Err(e) => failed = Some(e),
-                }
-            })
-        });
-        let n = self.brushes.len() - first;
-        if n > 0 {
-            self.brush_idx = first;
-            self.brush = self.brushes[first].clone();
-            self.tool = Tool::Brush;
-            self.store_presets();
-        }
-        match (read, failed) {
-            (Err(e), _) => self.say(format!("Could not read the brushes: {e}")),
-            (_, Some(e)) if n == 0 => self.say(format!("Could not save the brush tips: {e}")),
-            _ => self.say(format!("Imported {n} brush{} from {}", if n == 1 { "" } else { "es" }, io::file_stem(path))),
-        }
-        n
-    }
-
     /// Writes the brush and eraser presets to disk (not in the self test).
     pub(crate) fn store_presets(&mut self) {
         if !self.persist {
@@ -1450,6 +1462,9 @@ impl App {
             grain_scale: b.grain_scale,
             tip: self.tip_on,
             paper: self.paper_on,
+            grain_mode: b.grain_mode,
+            grain_invert: b.grain_invert,
+            dual: crate::dual::style(&self.gpu, b),
             extra: crate::dynamics::Wants {
                 ceiling: b.opacity_pressure > 0.0,
                 colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
@@ -1489,6 +1504,7 @@ impl App {
         }
         self.engine.end(&brush, &mut self.stamps);
         self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+        self.canvas.add_second(self.engine.second_dabs());
     }
 
     /// Selects by colour around a document point, combined with the current selection.
@@ -1556,15 +1572,34 @@ impl App {
     }
 
     /// No drag is going on (pointer up, nothing being dragged on the canvas).
+    /// Space or R is held: a press moves the view.
+    pub(crate) fn view_keys_down(&self) -> bool {
+        self.space || self.rkey
+    }
+
     pub(crate) fn pointer_idle(&self) -> bool {
         matches!(self.drag, Drag::None)
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
         self.alt_tap = false;
+        self.play_yields_to_press(&p);
         let ppp = self.ppp();
         self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
+        // The colour range window samples where the picture is pressed.
+        if matches!(self.dialog, Dialog::ColourRange(_)) {
+            if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+                self.colour_range_click(self.view.screen_to_doc(p.pos, self.doc_size()));
+            }
+            return;
+        }
+        // The fill window moves the place to copy from.
+        if matches!(self.dialog, Dialog::ContentFill(_)) {
+            let plain = matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space;
+            self.content_fill_press(plain.then(|| self.view.screen_to_doc(p.pos, self.doc_size())));
+            return;
+        }
         // The liquify window takes plain presses on the canvas.
         if self.liquify.is_some() {
             if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
@@ -1660,6 +1695,11 @@ impl App {
                 self.window.request_redraw();
                 return;
             }
+            if let Some((k, h)) = self.assist_hit(p.pos) {
+                self.drag = Drag::Assist { k, h, before: self.canvas.assists.clone() };
+                self.window.request_redraw();
+                return;
+            }
             if tool == Tool::Move {
                 if let Some(k) = self.guide_hit(p.pos) {
                     self.drag = Drag::Guide { k };
@@ -1703,14 +1743,14 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
+        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();
             return;
         }
         // An adjustment or fill layer is painted on through its mask, made white on first use.
-        if !self.canvas.qm_on && self.canvas.active_computed() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
+        if !self.canvas.qm_on && self.canvas.active_computed() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1731,7 +1771,7 @@ impl App {
         if self.canvas.active_source().is_some()
             && !self.canvas.qm_on
             && !self.canvas.painting_mask()
-            && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal)
+            && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone)
         {
             self.say(crate::source::LOCKED);
             self.drag_src = None;
@@ -1745,12 +1785,13 @@ impl App {
             return;
         }
         match tool {
-            t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) => {
+            t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) => {
                 let erase = t == Tool::Eraser;
                 let clone = matches!(t, Tool::Clone | Tool::Heal);
-                let b = if erase { self.eraser.clone() } else if clone { Brush { smudge: false, ..self.brush.clone() } } else { self.brush.clone() };
+                let tone = t == Tool::Tone;
+                let b = if erase { self.eraser.clone() } else if clone || tone { Brush { smudge: false, ..self.brush.clone() } } else { self.brush.clone() };
                 let smudge = !erase && (b.smudge || clone);
-                if smudge && (self.canvas.painting_mask() || self.canvas.qm_on) {
+                if (smudge || tone) && (self.canvas.painting_mask() || self.canvas.qm_on) {
                     self.say(MASK_NO_TOOL);
                     self.drag_src = None;
                     return;
@@ -1766,7 +1807,11 @@ impl App {
                 } else {
                     None
                 };
-                let ok = if smudge {
+                let ok = if tone {
+                    let style = self.brush_style(&b, false);
+                    let t = if self.mods.alt_key() { self.tone.swapped() } else { self.tone };
+                    self.canvas.begin_tone(&self.gpu, style, t)
+                } else if smudge {
                     self.canvas.begin_smudge(&self.gpu, b.opacity, [self.color[0], self.color[1], self.color[2], if clone { 0.0 } else { b.paint_load }], source)
                 } else {
                     let style = self.brush_style(&b, erase);
@@ -1782,7 +1827,12 @@ impl App {
                 self.engine.mirror_x = self.sym_x.then_some(c[0]).filter(|_| !smudge);
                 self.engine.mirror_y = self.sym_y.then_some(c[1]).filter(|_| !smudge);
                 self.canvas.radial = self.radial_now().filter(|_| !smudge);
-                let s = self.sample(&p);
+                let mut s = self.sample(&p);
+                if let Some(q) = self.assist_begin([s.x, s.y]).filter(|_| !smudge) {
+                    (s.x, s.y) = (q[0], q[1]);
+                } else {
+                    self.assist_lock = None;
+                }
                 self.stamps.clear();
                 // A Shift line goes straight to the pen; the string applies from there on.
                 self.engine.string = 0.0;
@@ -1796,9 +1846,10 @@ impl App {
                 }
                 self.engine.string = self.string_doc_len();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 self.last_end = Some(s);
                 self.persp_dir = None;
-                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge).then_some([s.x, s.y]);
+                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
             // Went to the path tool above.
@@ -1889,6 +1940,9 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if self.content_fill_drag(self.view.screen_to_doc(p.pos, doc)) {
+            return;
+        }
         // Snapped position for the drags that use it (selections, shapes, guides).
         let snapped = if matches!(self.drag, Drag::Shape { .. } | Drag::Draw { .. }) { self.snap_point(self.view.screen_to_doc(p.pos, doc)) } else { [0.0; 2] };
         match &mut self.drag {
@@ -1896,6 +1950,9 @@ impl App {
             Drag::Stroke { erase } => {
                 let erase = *erase;
                 let mut s = self.sample(&p);
+                if let Some(q) = self.assist_snap([s.x, s.y]) {
+                    (s.x, s.y) = (q[0], q[1]);
+                }
                 if let Some(o) = self.persp_start {
                     // Perspective: once the pen has moved a little, the stroke keeps to the
                     // guide line closest to its direction.
@@ -1919,6 +1976,7 @@ impl App {
                 let b = if erase { &self.eraser } else { &self.brush };
                 self.engine.add(s, b, &mut self.stamps);
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 self.last_end = Some(s);
             }
             Drag::Xform { grab, start, center0, sx0, sy0, rot0, pts0 } => {
@@ -2080,6 +2138,10 @@ impl App {
                 let k = *k;
                 self.vps[k] = self.view.screen_to_doc(p.pos, doc);
             }
+            Drag::Assist { k, h, .. } => {
+                let (k, h) = (*k, *h);
+                self.assist_drag(k, h, p.pos);
+            }
             Drag::Lasso { pts, .. } | Drag::LassoFill { pts } => {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let last = *pts.last().unwrap();
@@ -2100,10 +2162,15 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if self.content_fill_press(None) {
+            return;
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.drag_src = None;
         self.persp_start = None;
+        self.assist_lock = None;
         match drag {
+            Drag::Assist { k, before, .. } => self.assist_drop(k, p.pos, before),
             Drag::Guide { k } => {
                 // Dropped back on a ruler or outside the canvas: the guide goes away.
                 let r = self.canvas_rect.get();
@@ -2120,6 +2187,7 @@ impl App {
                 self.engine.end(b, &mut self.stamps);
                 let smudge = self.canvas.smudging();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 let label = if smudge { self.canvas.smudge_label() } else if erase { "Erase" } else { "Brush stroke" };
                 self.canvas.end_stroke(&mut self.gpu, label);
                 if !erase && !smudge {
@@ -2406,6 +2474,9 @@ impl App {
 
     /// Window events the canvas cares about. egui has already seen them.
     pub fn on_window_event(&mut self, event: &WindowEvent) {
+        if self.display.on_event(&self.window, event) {
+            self.window.request_redraw();
+        }
         match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
@@ -2582,6 +2653,9 @@ impl App {
     }
 
     fn set_opacity(&mut self, v: f32) {
+        if self.tone_exposure(v) {
+            return;
+        }
         self.current_brush_mut().opacity = v;
         self.say(format!("Opacity {}%", (v * 100.0).round() as i32));
     }
@@ -2610,6 +2684,11 @@ impl App {
         match t {
             Target::Act(a) => self.actions.push(a),
             Target::Tool(tool) => {
+                // The key again picks the next of dodge, burn and sponge.
+                if tool == Tool::Tone && self.tool == Tool::Tone {
+                    self.tone.next();
+                    self.say(self.tone.label());
+                }
                 // The lasso key again switches between freehand and polygon.
                 self.tool = match (tool, self.tool) {
                     (Tool::Lasso, Tool::Lasso) => Tool::PolyLasso,
@@ -2750,12 +2829,14 @@ impl App {
         if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
             return;
         }
+        self.play_yields_to(&a);
         // The start screen has no document: only what leads to one, or out.
         if self.home
             && !matches!(
                 a,
                 Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery | Action::Preferences
                     | Action::CommandPalette | Action::Theme(_) | Action::Shortcuts | Action::About | Action::FocusMode
+                    | Action::Color(crate::color::Cmd::PickFile)
             )
         {
             return;
@@ -2794,6 +2875,9 @@ impl App {
                 | Action::ToggleNavigator
                 | Action::OpenReference
                 | Action::Perspective(_)
+                | Action::AddAssist(_)
+                | Action::ClearAssists
+                | Action::TileMode
                 | Action::CommandPalette
                 | Action::Theme(_)
                 | Action::ToggleDock
@@ -2812,6 +2896,12 @@ impl App {
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView | Action::BrushSize(_) | Action::Liquify)
         {
             self.liquify_done(true);
+        }
+        // The picture changes under a fill that is being worked out: drop it.
+        if matches!(self.dialog, Dialog::ContentFill(_))
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView | Action::ToggleUi)
+        {
+            self.dialog = Dialog::None;
         }
         // Another dialog or layer action takes over: keep the adjustment edited so far.
         if self.adj_old.is_some()
@@ -2851,6 +2941,7 @@ impl App {
                     | Action::ToggleClip
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::AddMask
                     | Action::ApplyMask
                     | Action::InvertMask
@@ -2876,6 +2967,7 @@ impl App {
                     | Action::FlipLayerV
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::ApplyMask
             )
         {
@@ -2896,6 +2988,7 @@ impl App {
                     | Action::Desaturate
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::ApplyMask
             )
         {
@@ -2904,7 +2997,7 @@ impl App {
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
+            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
@@ -2918,6 +3011,7 @@ impl App {
                 }
             }
             Action::Transform if self.canvas.active_source().is_some() => self.grab_file(),
+            Action::Time(t) => self.time_act(t),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
@@ -2951,6 +3045,8 @@ impl App {
                     self.say("Nothing is selected");
                 }
             }
+            Action::ColourRange => self.open_colour_range(),
+            Action::ContentFill => self.open_content_fill(),
             Action::ModifySel { r, soft } => self.modify_selection(r, soft),
             Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
                 Some(r) if !r.is_empty() => {
@@ -2960,6 +3056,8 @@ impl App {
                 }
                 _ => self.say("Select the area to crop to first"),
             },
+            Action::Blend(m) => self.set_layer_blend(m),
+            Action::BlendStep(next) => self.step_layer_blend(next),
             Action::ToggleClip => {
                 if self.canvas.active == 0 {
                     self.say("The bottom layer has nothing below to clip to");
@@ -2976,7 +3074,8 @@ impl App {
                     self.run_action(Action::NewConfirmed);
                 }
             }
-            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0 },
+            Action::Color(c) => self.color_cmd(c),
+            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) },
             Action::Open => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::Open };
@@ -2986,7 +3085,7 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg"])
+                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
                     .add_filter("Fude", &["fude"])
                     .add_filter("Photoshop", &["psd"])
                     .add_filter("OpenRaster", &["ora"])
@@ -3016,11 +3115,13 @@ impl App {
                     self.save_to(p, false);
                 }
             }
-            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra => {
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff | Action::ExportWebp => {
                 let (ext, label) = match a {
                     Action::ExportPng => ("png", "PNG"),
                     Action::ExportJpeg => ("jpg", "JPEG"),
                     Action::ExportOra => ("ora", "OpenRaster"),
+                    Action::ExportTiff => ("tif", "TIFF"),
+                    Action::ExportWebp => ("webp", "WebP"),
                     _ => ("psd", "Photoshop"),
                 };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -3028,13 +3129,14 @@ impl App {
                     self.export(io::ensure_ext(p, ext), ext);
                 }
             }
+            Action::ExportFrames => self.export_dialog(),
             Action::OpenReference => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.open_reference(&p);
                 }
             }
             Action::PlaceImage => {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.place_image(p);
                 }
             }
@@ -3129,6 +3231,10 @@ impl App {
             Action::EditAdjust => self.edit_adjust(),
             Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
             Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
+            Action::Tint(k) => {
+                self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));
+                self.update_filter_preview();
+            }
             Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
@@ -3166,7 +3272,7 @@ impl App {
             }
             Action::Opacity(n) => self.set_opacity(n as f32 / 10.0),
             Action::OpacityStep(up) => {
-                let v = self.current_brush_mut().opacity;
+                let v = if self.tool == Tool::Tone { self.tone.exposure } else { self.current_brush().opacity };
                 self.set_opacity(((v * 10.0).round() + if up { 1.0 } else { -1.0 }).clamp(1.0, 10.0) / 10.0);
             }
             Action::SelectAll => {
@@ -3326,9 +3432,10 @@ impl App {
             }
             Action::RestoreRecovery => {
                 let p = settings::recovery_path();
-                match io::load_fude(&p) {
-                    Ok(doc) => {
+                match io::load_fude_ext(&p) {
+                    Ok((doc, ext)) => {
                         self.load_doc(doc);
+                        self.load_guides_chunk(&ext);
                         self.path = None;
                         self.saved_revision = u64::MAX;
                         self.say("Recovered your unsaved work. Save it to keep it.");
@@ -3385,6 +3492,12 @@ impl App {
             Action::ClearGuides => {
                 self.guides.clear();
                 self.say("Guides cleared");
+            }
+            Action::AddAssist(k) => self.assist_add(k),
+            Action::ClearAssists => self.assist_clear(),
+            Action::TileMode => {
+                self.canvas.wrap = !self.canvas.wrap;
+                self.say(if self.canvas.wrap { "Tile mode: the picture repeats, strokes wrap over the edges" } else { "Tile mode off" });
             }
             Action::Perspective(n) => {
                 let n = n.min(3);
@@ -3476,6 +3589,7 @@ impl App {
         Some(match &self.dialog {
             Dialog::Levels { v, .. } => Adjust::Levels(*v),
             Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
+            Dialog::Tint(a) => a.clone(),
             Dialog::Filter { kind, a, b, c } => match kind {
                 FilterKind::HueSat => Adjust::HueSat([*a, *b, *c]),
                 FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
@@ -3523,6 +3637,7 @@ impl App {
             Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
             Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
             Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
+            Adjust::ColourBalance { .. } | Adjust::PhotoFilter { .. } => Dialog::Tint(a.clone()),
             Adjust::Invert | Adjust::BlackWhite => return,
         };
         self.adj_old = Some((id, a));
@@ -3607,6 +3722,12 @@ impl App {
             }
             return;
         }
+        if let Dialog::Tint(a) = &self.dialog {
+            let (table, keep) = (a.table(), a.shade() == crate::adjust::SHADE_KEEP);
+            self.canvas.set_lut(&self.gpu, &table);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep });
+            return;
+        }
         let lut = match &self.dialog {
             Dialog::Levels { v, .. } => {
                 let t = raster::levels_table(*v);
@@ -3620,7 +3741,7 @@ impl App {
         };
         if let Some(lut) = lut {
             self.canvas.set_lut(&self.gpu, &lut);
-            self.canvas.preview_filter(&mut self.gpu, Filter::Lut);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep: false });
             return;
         }
         if let Dialog::Filter { kind: FilterKind::GradientMap, a, b, .. } = self.dialog {
@@ -3653,11 +3774,13 @@ impl App {
 
     /// Swaps in another document. Layer thumbnails belong to the old one, so free them.
     fn replace_canvas(&mut self, c: Canvas) {
+        self.stop_playing();
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
         self.canvas = c;
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+        self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
         self.vector.forget();
@@ -3748,10 +3871,12 @@ impl App {
         self.gpu.queue.submit(std::iter::once(enc.finish()));
         let mut px = self.gpu.read_rgba(&tex.texture, 0, 0, tw, th);
         drop(tex);
+        let profile = self.canvas.profile.clone();
         let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
             for p in px.chunks_exact_mut(4) {
                 p[3] = 255;
             }
+            let _ = crate::icc::convert_pixels(&mut px, &profile, &None);
             if let Some(d) = dest.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -3763,6 +3888,7 @@ impl App {
         self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
         let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
         c.remove_all_layers();
+        c.profile = doc.profile.clone();
         for l in &doc.layers {
             let i = if l.group {
                 let g = c.create_group(&self.gpu, &l.name);
@@ -3813,6 +3939,9 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
+        if let Some(a) = doc.extra.anim {
+            c.set_anim_data(&self.gpu, a);
+        }
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
@@ -3836,24 +3965,28 @@ impl App {
             }
         } else if ext == "psd" {
             match io::load_psd(&p) {
-                Ok(doc) => {
+                Ok((doc, notes)) => {
                     let n = doc.layers.len();
-                    let left = crate::extras::lost(&doc.layers).map(|t| format!(". Left out: {t}")).unwrap_or_default();
+                    let left = [notes.text(), crate::extras::lost(&doc.layers)].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                    let left = if left.is_empty() { left } else { format!(". Left out: {left}") };
+                    let note = crate::color::note(doc.note);
                     self.load_doc(doc);
                     // Saving goes to a .fude file next to it, never over the PSD.
                     self.path = None;
-                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}", p.display()));
+                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
                 }
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         } else if ext == "fude" {
-            match io::load_fude(&p) {
-                Ok(mut doc) => {
+            match io::load_fude_ext(&p) {
+                Ok((mut doc, ext)) => {
                     crate::files::find_files(&mut doc, &p);
+                    let note = crate::color::note(doc.note);
                     self.load_doc(doc);
-                    self.say(format!("Opened {}", p.display()));
+                    self.load_guides_chunk(&ext);
+                    self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p.clone());
                     self.path = Some(p);
@@ -3862,12 +3995,14 @@ impl App {
             }
         } else {
             match io::import_image(&p) {
-                Ok((w, h, data)) => {
-                    self.new_document(w, h, None);
-                    self.canvas.upload_layer(&self.gpu, 0, &data);
+                Ok(pic) => {
+                    self.new_document(pic.w, pic.h, None);
+                    self.canvas.upload_layer(&self.gpu, 0, &pic.rgba);
+                    self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    self.say(format!("Opened {}", p.display()));
+                    let note = io::import_note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
+                    self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
                 }
@@ -3878,10 +4013,12 @@ impl App {
 
     /// Copies the selection (or everything painted) to the clipboard as a picture.
     fn copy(&mut self, merged: bool, cut: bool) {
-        let Some((r, px)) = self.canvas.copy_pixels(&mut self.gpu, merged) else {
+        let Some((r, mut px)) = self.canvas.copy_pixels(&mut self.gpu, merged) else {
             self.say("Nothing to copy here");
             return;
         };
+        // Other programs take the clipboard for sRGB.
+        let _ = crate::icc::convert_straight(&mut px, &self.canvas.profile, &None);
         let (w, h) = (r.w(), r.h());
         if self.persist {
             let img = arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Owned(px) };
@@ -3917,6 +4054,7 @@ impl App {
             self.say("The clipboard holds no picture");
             return;
         };
+        let _ = crate::icc::convert_straight(&mut px, &None, &self.canvas.profile);
         io::premultiply(&mut px);
         let fits = |r: &crate::canvas::IRect| r.w() == w && r.h() == h && r.x1 <= self.canvas.w as i32 && r.y1 <= self.canvas.h as i32;
         let at = match self.last_copy.filter(fits) {
@@ -3931,12 +4069,15 @@ impl App {
         self.say(format!("Pasted {w} x {h} px as a new layer. Ctrl+T transforms it"));
     }
 
-    fn place_image(&mut self, p: PathBuf) {
+    pub(crate) fn place_image(&mut self, p: PathBuf) {
         match io::import_image(&p) {
-            Ok((w, h, data)) => {
-                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), w, h, &data);
-                if w > self.canvas.w || h > self.canvas.h {
+            Ok(mut pic) => {
+                let _ = crate::icc::convert_pixels(&mut pic.rgba, &pic.color.profile, &self.canvas.profile);
+                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), pic.w, pic.h, &pic.rgba);
+                if pic.w > self.canvas.w || pic.h > self.canvas.h {
                     self.say("The image is larger than the canvas and was cropped");
+                } else if let Some(n) = pic.color.note {
+                    self.say(format!("Placed: {n}"));
                 }
             }
             Err(e) => self.say(format!("Could not place image: {e}")),
@@ -3975,7 +4116,8 @@ impl App {
                 }
             })
             .collect();
-        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers }
+        let extra = io::Extra { anim: self.canvas.anim_data() };
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
     pub fn save_to(&mut self, path: PathBuf, recovery: bool) {
@@ -3991,6 +4133,7 @@ impl App {
             self.thumb_due = Some(path.clone());
         }
         let doc = self.collect_doc();
+        let ext = self.guides_chunk();
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let revision = self.canvas.revision;
@@ -4001,7 +4144,7 @@ impl App {
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let r = io::save_fude(&path, &doc);
+            let r = io::save_fude_ext(&path, &doc, &ext);
             drop(doc);
             let res = match r {
                 Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery },
@@ -4019,26 +4162,32 @@ impl App {
         if let Some(d) = doc.as_mut() {
             self.bake_for_export(d, ext == "psd");
         }
+        let ext = ext.to_string();
+        let profile = self.canvas.profile.clone();
+        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.is_some());
+        let left = move |t: Option<String>| {
+            let what = "files and shapes of layers (kept as pixels)";
+            if linked { Some(t.map_or(what.to_string(), |t| format!("{t}, {what}"))) } else { t }
+        };
+        self.export_job(path, move |path| match (ext.as_str(), doc) {
+            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| left(None)),
+            ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| left(n.text())),
+            ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
+            ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
+            ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
+            _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
+        });
+    }
+
+    /// Writes a file on a thread. The job returns what it had to leave out.
+    pub(crate) fn export_job(&mut self, path: PathBuf, job: impl FnOnce(&Path) -> Result<Option<String>, String> + Send + 'static) {
         let tx = self.save_tx.clone();
         let window = self.window.clone();
-        let ext = ext.to_string();
         let revision = self.canvas.revision;
-        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.is_some());
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
-            let mut left = None;
-            let r = match (ext.as_str(), doc) {
-                ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
-                ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
-                ("jpg", _) => io::export_jpeg(&path, merged, w, h),
-                _ => io::export_png(&path, merged, w, h),
-            };
-            if linked {
-                let what = "files and shapes of layers (kept as pixels)";
-                left = Some(left.map_or(what.to_string(), |l| format!("{l}, {what}")));
-            }
-            let message = match &r {
-                Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
+            let message = match job(&path) {
+                Ok(left) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
             let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });
@@ -4127,10 +4276,12 @@ impl App {
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);
         s.set("string_len", self.string_len);
+        self.tone.store(s);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);
         s.set("autosave_min", self.autosave_min);
+        s.set("monitor_colors", self.display.on as u8);
         s.set("undo_mb", self.undo_mb);
         s.set("ui_size", self.ui_scale);
         s.remove("ui_scale");
@@ -4281,7 +4432,7 @@ impl App {
                 let t = self.thumbs.get_mut(&l.id).unwrap();
                 t.rev = l.rev;
                 let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
-                pass.set_pipeline(&self.gpu.thumb_pipeline);
+                self.display.set_thumb(&mut pass, &self.gpu);
                 pass.set_bind_group(0, &bind, &[off]);
                 pass.draw(0..3, 0..1);
                 drop(pass);
@@ -4322,7 +4473,7 @@ impl App {
             }
         }
         // Navigator: the whole picture, redrawn after each change (not during a stroke).
-        let rev = self.canvas.revision;
+        let rev = self.canvas.revision.wrapping_add(self.canvas.anim.as_ref().map_or(0, |a| (a.frame as u64) << 32));
         if ids.last() == Some(&NAV_THUMB) && self.thumbs.get(&NAV_THUMB).is_none_or(|t| t.rev != rev.wrapping_add(1)) && stroke_layer.is_none() {
             let [nw, nh] = NAV_SIZE;
             if !self.thumbs.contains_key(&NAV_THUMB) {
@@ -4352,7 +4503,7 @@ impl App {
             let t = self.thumbs.get_mut(&NAV_THUMB).unwrap();
             t.rev = rev.wrapping_add(1);
             let mut pass = gpu::load_pass(enc, &t.tex.view, "navigator");
-            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            self.display.set_thumb(&mut pass, &self.gpu);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);
         }
@@ -4372,12 +4523,17 @@ impl App {
         let m = [fx * c / z, fx * s / z, -s / z, c / z];
         let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
         let p = v.pan;
+        let mut paste = crate::theme::editor_rgba();
+        if self.canvas.wrap {
+            // Tells the view shader to repeat the picture.
+            paste[3] = 2.0;
+        }
         let t = [w * 0.5 - (m[0] * p[0] + m[1] * p[1]), h * 0.5 - (m[2] * p[0] + m[3] * p[1])];
         ViewUniform {
             m,
             t,
             doc_size: [w, h],
-            paste: crate::theme::editor_rgba(),
+            paste,
             target_size: [0.0, 0.0],
             scale: 1.0 / z,
             checker: 8.0 * self.ppp(),
@@ -4425,8 +4581,15 @@ impl App {
         }
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
+            if self.display.prepare(&self.gpu, &self.window, &self.canvas.profile) {
+                // The small pictures and the swatches follow.
+                self.thumbs.values_mut().for_each(|t| t.rev = u64::MAX);
+                self.window.request_redraw();
+            }
             self.canvas.render(&mut self.gpu, &mut enc);
-            self.update_thumbs(&mut enc);
+            if !self.playing() {
+                self.update_thumbs(&mut enc);
+            }
         }
         let bind = (!self.home).then(|| {
             let vu = self.view_uniform();
@@ -4456,7 +4619,7 @@ impl App {
                 multiview_mask: None,
             });
             if let Some((off, bind)) = &bind {
-                pass.set_pipeline(&self.gpu.view_pipeline);
+                self.display.set_view(&mut pass, &self.gpu);
                 if let Some((off2, (x, y, w, h), _)) = panes.filter(|p| p.1 .2 > 0 && p.1 .3 > 0) {
                     pass.set_scissor_rect(x, y, w, h);
                     pass.set_bind_group(0, bind, &[off2]);

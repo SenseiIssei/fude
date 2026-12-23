@@ -28,7 +28,7 @@ What the self test cannot do, because it needs the real window in front, a mouse
 
 - [ ] Switch dark and light (sun/moon in the title bar): the window border follows; sun and moon look sharp.
 - [ ] View menu on a small window or at 150 %: it scrolls instead of being cut off; ticked entries show a check mark.
-- [ ] View > Theme like Windows, then switch Windows between light and dark (Settings > Personalization > Colors): fude follows at once.
+- [ ] View > Theme > Like Windows, then switch Windows between light and dark (Settings > Personalization > Colors): fude follows at once.
 - [ ] Workspaces Painting and Editing; save one of your own, switch, delete it.
 - [ ] Focus mode F11: only the picture; Esc or F11 brings everything back.
 - [ ] Preferences, interface size 100 to 200 %: the options bar wraps instead of being cut off.
@@ -69,3 +69,19 @@ What the self test cannot do, because it needs the real window in front, a mouse
 ## Idle
 
 - [ ] With fude in the background, moving the mouse over other windows does not show CPU for fude in Task Manager.
+
+## Assistants and tile mode
+
+- [ ] View, Guides and assistants, Ruler: a stroke anywhere lands on its line. Ellipse and curve the same; concentric ellipses follow the one through where the stroke starts.
+- [ ] Drag a round handle: the shape changes; the square moves it; dropped off the picture it goes away. Ctrl+Z brings each change back.
+- [ ] Save, close, open: the assistants and the perspective guide are still there.
+- [ ] View, Tile mode: the picture repeats around itself; a stroke over the right edge comes in on the left.
+
+## Wintab only once the pen is there (real tablet)
+
+- [ ] Start fude with `--wakes` and the pen away from the tablet: no "wintab load" line, and in Process Explorer wintab32.dll is not in the fude process.
+- [ ] Bring the pen near the tablet without touching: a "wintab load after PenSeen" line within a moment, fude does not stutter.
+- [ ] First stroke right after picking up the pen: no jump, no doubled first dab, pressure from the start. The next stroke reports 8192 levels (Pen panel).
+- [ ] Touch down without hovering first (pen straight onto the tablet): the stroke is whole, Wintab only loads after it.
+- [ ] Preferences, Tablet, Wintab off and on again: no reload while the pen is away; after it comes back, Wintab works again.
+- [ ] In the driver, switch Windows Ink off and start fude: Wintab loads at start or after the first click on the canvas, the strokes after that have pressure.

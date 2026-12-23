@@ -42,6 +42,11 @@ pub struct Brush {
     pub paint_load: f32,
     pub grain: f32,
     pub grain_scale: f32,
+    /// How the texture cuts into the paint: one of `dual::MODES`.
+    pub grain_mode: u32,
+    pub grain_invert: bool,
+    /// A second tip that masks the first (dual brush).
+    pub dual: crate::dual::Dual,
     pub scatter: f32,
     pub size_jitter: f32,
     pub angle_jitter: f32,
@@ -98,6 +103,9 @@ impl Brush {
             paint_load: 0.0,
             grain: 0.0,
             grain_scale: 2.0,
+            grain_mode: 0,
+            grain_invert: false,
+            dual: crate::dual::Dual::default(),
             scatter: 0.0,
             size_jitter: 0.0,
             angle_jitter: 0.0,
@@ -117,15 +125,16 @@ impl Brush {
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
             self.angle_jitter, self.smoothing, self.opacity_pressure, self.hue_jitter, self.sat_jitter, self.val_jitter,
-            self.bg_jitter, self.paint_load,
+            self.bg_jitter, self.paint_load, self.grain_mode as f32, self.grain_invert as u8 as f32,
         ];
-        let nums: Vec<String> = f.iter().map(|v| format!("{v}")).collect();
+        let nums: Vec<String> = f.iter().chain(&self.dual.to_nums()).map(|v| format!("{v}")).collect();
         let mode = match self.angle_mode {
             AngleMode::Fixed => 0,
             AngleMode::Direction => 1,
             AngleMode::Tilt => 2,
         };
-        format!("{name}\t{}\t{mode}\t{}\t{}\t{}\t{}\t{}", nums.join(","), self.smudge as u8, self.tip, self.texture, self.tip_file, self.texture_file)
+        let d = &self.dual;
+        format!("{name}\t{}\t{mode}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", nums.join(","), self.smudge as u8, self.tip, self.texture, self.tip_file, self.texture_file, d.tip, d.tip_file)
     }
 
     /// Reads a line written by `to_line`; None for a broken line.
@@ -163,6 +172,9 @@ impl Brush {
             val_jitter: f.get(18).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             bg_jitter: f.get(19).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             paint_load: f.get(20).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            grain_mode: (f.get(21).copied().unwrap_or(0.0).max(0.0) as u32).min(crate::dual::MODES.len() as u32 - 1),
+            grain_invert: f.get(22).is_some_and(|v| *v > 0.5),
+            dual: f.get(23..).and_then(|f| crate::dual::Dual::from_nums(f, num(8), txt(9))).unwrap_or_default(),
             angle_mode: match num(2) {
                 1 => AngleMode::Direction,
                 2 => AngleMode::Tilt,
@@ -231,6 +243,11 @@ pub fn presets() -> Vec<Brush> {
         Brush { size: 40.0, hardness: 0.3, opacity: 0.85, flow_pressure: 0.8, size_pressure: 0.3, spacing: 0.06, smoothing: 0.2, smudge: true, ..Brush::base("Smudge") },
         Brush { size: 60.0, hardness: 0.0, opacity: 0.45, flow_pressure: 0.9, size_pressure: 0.2, spacing: 0.05, smoothing: 0.2, smudge: true, ..Brush::base("Blender") },
         Brush { size: 36.0, hardness: 0.6, opacity: 0.9, flow_pressure: 0.6, size_pressure: 0.4, spacing: 0.04, smoothing: 0.2, smudge: true, paint_load: 0.5, ..Brush::base("Wet Mix") },
+        Brush {
+            size: 48.0, hardness: 0.7, flow_pressure: 0.9, size_pressure: 0.2, spacing: 0.05, smoothing: 0.2, texture: 3, grain: 0.9, grain_scale: 1.0, grain_mode: 8,
+            dual: crate::dual::Dual { on: true, tip: 2, size: 1.1, spacing: 0.06, scatter: 0.02, ..Default::default() },
+            ..Brush::base("Dry Paint")
+        },
     ]
 }
 
@@ -318,11 +335,15 @@ pub struct StrokeEngine {
     pub string: f32,
     /// The brush end of the string.
     nozzle: Option<Sample>,
+    /// Dual brush: the second tip's brush and its own run along the same line.
+    second: Option<Box<(Brush, StrokeEngine)>>,
+    /// The second tip's dabs since they were last taken.
+    second_out: Vec<StampInstance>,
 }
 
 impl Default for StrokeEngine {
     fn default() -> Self {
-        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None }
+        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None, second: None, second_out: Vec::new() }
     }
 }
 
@@ -340,7 +361,21 @@ impl StrokeEngine {
         (x >> 8) as f32 / (1u32 << 24) as f32
     }
 
+    /// The second tip's dabs of a dual brush, to be drained after every call.
+    pub fn second_dabs(&mut self) -> &mut Vec<StampInstance> {
+        &mut self.second_out
+    }
+
     pub fn begin(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        self.second_out.clear();
+        self.second = (b.dual.on && !b.smudge).then(|| {
+            // Other random numbers than the first tip, or both would scatter alike.
+            let e = StrokeEngine { rng: self.rng.rotate_left(13) ^ 0x5bd1_e995, mirror_x: self.mirror_x, mirror_y: self.mirror_y, ..Default::default() };
+            Box::new((crate::dual::Dual::brush(b), e))
+        });
+        if let Some(d) = self.second.as_mut() {
+            d.1.begin(s, &d.0, &mut self.second_out);
+        }
         self.prev = Some(s);
         self.smooth = Some(s);
         self.raw_last = Some(s);
@@ -380,6 +415,11 @@ impl StrokeEngine {
     }
 
     pub fn add(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        if let Some(d) = self.second.as_mut() {
+            d.0.smoothing = b.smoothing;
+            d.1.string = self.string;
+            d.1.add(s, &d.0, &mut self.second_out);
+        }
         self.raw_last = Some(s);
         let Some(s) = self.pull(s) else { return };
         let k = Self::smooth_factor(b);
@@ -398,6 +438,10 @@ impl StrokeEngine {
 
     /// Lets the stabilised point catch up with the pen so the line ends where the pen left.
     pub fn end(&mut self, b: &Brush, out: &mut Vec<StampInstance>) {
+        if let Some(mut d) = self.second.take() {
+            d.1.string = self.string;
+            d.1.end(&d.0, &mut self.second_out);
+        }
         if let Some(raw) = self.raw_last {
             if b.smoothing > 0.0 || self.string > 0.0 {
                 for _ in 0..60 {
@@ -530,6 +574,40 @@ mod tests {
         let back = Brush::from_line(&b.to_line()).unwrap();
         assert_eq!((back.tip, back.tip_file.as_str(), back.texture, back.name.as_str()), (TIP_IMAGE, "tip-1.png", 2, "Withtab"));
         assert!(Brush::from_line("broken").is_none());
+    }
+
+    /// A line as fude 0.2 wrote it reads as the same brush: no dual tip, texture as before.
+    #[test]
+    fn presets_from_before_dual_brushes_stay_as_they_were() {
+        let old = "Chalk\t40,1,0.8,0.55,0.12,1,0,0.3,0.7,0.9,3,0.12,0.2,1,0.1\t0\t0\t0\t2\t\t";
+        let b = Brush::from_line(old).unwrap();
+        assert_eq!((b.size, b.grain, b.grain_scale, b.scatter, b.texture), (40.0, 0.9, 3.0, 0.12, 2));
+        assert_eq!((b.grain_mode, b.grain_invert, b.dual.on), (0, false, false));
+        assert_eq!(b.dual, crate::dual::Dual::default());
+        assert_eq!(Brush::from_line(&b.to_line()).unwrap().to_line(), b.to_line());
+    }
+
+    #[test]
+    fn the_second_tip_follows_the_same_line_with_its_own_spacing() {
+        let dual = crate::dual::Dual { on: true, size: 0.5, spacing: 1.0, scatter: 0.0, ..Default::default() };
+        let b = Brush { size: 20.0, size_pressure: 0.0, spacing: 0.1, smoothing: 0.4, dual, ..Brush::base("Test") };
+        let mut e = StrokeEngine::default();
+        let mut out = Vec::new();
+        let mut second = Vec::new();
+        let at = |x: f32| Sample { x, y: 0.5 * x, pressure: 1.0, tilt: [0.0, 0.0] };
+        e.begin(at(0.0), &b, &mut out);
+        second.append(e.second_dabs());
+        for k in 1..=20 {
+            e.add(at(k as f32 * 10.0), &b, &mut out);
+            second.append(e.second_dabs());
+        }
+        e.end(&b, &mut out);
+        second.append(e.second_dabs());
+        assert!(second.len() * 4 < out.len() && second.len() > 15, "{} {}", second.len(), out.len());
+        assert!(second.iter().all(|d| d.radius == 5.0 && (d.pos[1] - 0.5 * d.pos[0]).abs() < 0.01));
+        assert!((second.last().unwrap().pos[0] - out.last().unwrap().pos[0]).abs() < 11.0);
+        e.begin(at(0.0), &Brush { dual: Default::default(), ..b.clone() }, &mut out);
+        assert!(e.second_dabs().is_empty());
     }
 
     #[test]

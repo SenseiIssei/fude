@@ -42,13 +42,13 @@ impl App {
         }
         self.canvas.update_transform();
         self.test_frame();
-        let shown = self.look();
+        let shown = self.flat();
         self.actions.push(Action::TransformApply);
         self.test_frame();
-        self.canvas.xform.is_none().then(|| biggest_diff(&shown, &self.look()))
+        self.canvas.xform.is_none().then(|| biggest_diff(&shown, &self.flat()))
     }
 
-    fn look(&mut self) -> Vec<u8> {
+    fn flat(&mut self) -> Vec<u8> {
         self.canvas.read_composite(&mut self.gpu)
     }
 
@@ -65,12 +65,12 @@ impl App {
         let _ = std::fs::create_dir_all(&home);
         let file = home.join("part.png");
         picture(&file, 120, 80, 40);
-        let (w0, h0, data) = crate::io::import_image(&file).unwrap_or_default();
+        let (w0, h0, data) = crate::io::import_image(&file).map(|p| (p.w, p.h, p.rgba)).unwrap_or_default();
         self.place_file(&file);
         self.test_frame();
         let l = &self.canvas.layers[self.canvas.active];
         let (bytes, at) = (l.tex.bytes(), l.origin);
-        let shown = self.look();
+        let shown = self.flat();
         let exact = |shown: &[u8], x0: usize, y0: usize| (0..h0 as usize).all(|y| shown[((y0 + y) * 400 + x0) * 4..][..w0 as usize * 4] == data[y * w0 as usize * 4..][..w0 as usize * 4]);
         check(
             r,
@@ -80,14 +80,14 @@ impl App {
 
         // ---------- locked ----------
         self.tool = Tool::Brush;
-        self.brush.size = 40.0;
+        self.brush = crate::brush::Brush { size: 40.0, smoothing: 0.0, ..crate::brush::Brush::base("Test") };
         self.test_stroke(150.0, 150.0, 250.0, 150.0);
         self.test_frame();
         let refused = self.status.contains("Rasterize");
         self.status.clear();
         self.step(Action::Filter(FilterKind::Blur));
         let locked = self.status.contains("Rasterize");
-        let same = biggest_diff(&shown, &self.look());
+        let same = biggest_diff(&shown, &self.flat());
         check(r, refused && locked && same == 0, "painting and filters leave a file layer alone and say why");
         self.step(Action::AddMask);
         self.set_color([0.0; 3]);
@@ -96,12 +96,12 @@ impl App {
         let masked = self.comp_px(200, 150);
         self.step(Action::Undo);
         self.step(Action::Undo);
-        let back = biggest_diff(&shown, &self.look());
+        let back = biggest_diff(&shown, &self.flat());
         check(r, near(masked, [255; 3], 2) && back == 0, &format!("its mask can be painted ({masked:?}, undo {back})"));
 
         // ---------- lossless ----------
         let small = self.file_transform(|x| (x.sx, x.sy, x.rot) = (0.1, 0.1, 0.7));
-        let tiny = self.look();
+        let tiny = self.flat();
         let warped = self.file_transform(|x| {
             x.set_mode(crate::canvas::XMode::Perspective);
             x.points_mut()[1] = [330.0, 20.0];
@@ -109,7 +109,7 @@ impl App {
         let there = self.file_transform(|x| {
             x.points_mut().copy_from_slice(&[[140.0, 110.0], [260.0, 110.0], [260.0, 190.0], [140.0, 190.0]]);
         });
-        let again = self.look();
+        let again = self.flat();
         let steps = self.canvas.undo.len();
         check(
             r,
@@ -117,9 +117,9 @@ impl App {
             &format!("scaled to a tenth, turned, put in perspective and back: every pixel is there again (worst {}), and the preview looked like it (off by {small:?}, {warped:?}, {there:?})", biggest_diff(&shown, &again)),
         );
         (0..2).for_each(|_| self.step(Action::Undo));
-        let undone = biggest_diff(&tiny, &self.look());
+        let undone = biggest_diff(&tiny, &self.flat());
         (0..2).for_each(|_| self.step(Action::Redo));
-        let redone = biggest_diff(&shown, &self.look());
+        let redone = biggest_diff(&shown, &self.flat());
         check(r, undone == 0 && redone == 0 && self.canvas.undo.len() == steps, &format!("undo and redo of a file layer's transform (worst {undone}, {redone})"));
 
         // ---------- moved out and back ----------
@@ -129,7 +129,7 @@ impl App {
             self.canvas.commit_move(&mut self.gpu);
             self.settled();
         }
-        let back = self.look();
+        let back = self.flat();
         check(r, exact(&back, 140, 110), "moved half off the canvas and back, nothing is cut off");
 
         // ---------- the file changes ----------
@@ -152,10 +152,10 @@ impl App {
         check(r, pts == [[140.0, 70.0], [260.0, 70.0], [260.0, 230.0], [140.0, 230.0]] && self.comp_px(200, 75)[2] == 90, &format!("a picture of another shape keeps its width and middle ({pts:?})"));
 
         // ---------- whole picture turned, mirrored, scaled ----------
-        let before = self.look();
+        let before = self.flat();
         self.step(Action::FlipLayerH);
         let fine = self.settled();
-        let flipped = self.look();
+        let flipped = self.flat();
         self.file_transform(|x| x.center[1] += 0.0);
         let row = |p: &[u8], y: usize| p[y * 1600..(y + 1) * 1600].as_chunks::<4>().0.to_vec();
         let ok = (0..300).all(|y| {
@@ -167,20 +167,20 @@ impl App {
         self.settled();
         self.step(Action::Reorient(3));
         self.settled();
-        let turned = biggest_diff(&flipped, &self.look());
+        let turned = biggest_diff(&flipped, &self.flat());
         check(r, fine && ok && turned == 0, &format!("flipping the layer and turning the picture carry the file along ({turned})"));
         self.canvas.resize(&mut self.gpu, 40, 30, None, "Image size");
         let a = self.settled();
         self.canvas.resize(&mut self.gpu, 400, 300, None, "Image size");
         let b = self.settled();
-        let now = self.look();
+        let now = self.flat();
         // The paper itself fades at its edges when enlarged, so only the file is compared.
         let at = |y: usize| (y * 400 + 140) * 4..(y * 400 + 260) * 4;
         let scaled = (70..230).map(|y| biggest_diff(&flipped[at(y)], &now[at(y)])).max().unwrap_or(255);
         check(r, a && b && scaled <= 2, &format!("the picture made ten times smaller and bigger again keeps the file sharp ({scaled})"));
         (0..5).for_each(|_| self.step(Action::Undo));
         self.settled();
-        let undone = biggest_diff(&before, &self.look());
+        let undone = biggest_diff(&before, &self.flat());
         check(r, undone == 0, &format!("and all of it can be undone ({undone})"));
 
         // ---------- saving, moved folder, missing file ----------
@@ -194,7 +194,7 @@ impl App {
         self.open_path(moved.join("doc.fude"));
         self.settled();
         let found = self.canvas.file_layers().next().is_some_and(|(_, f)| *f.path == *moved.join("part.png"));
-        let same = biggest_diff(&before, &self.look());
+        let same = biggest_diff(&before, &self.flat());
         // The file of the document before is gone from its folder: no longer a concern.
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
@@ -204,7 +204,7 @@ impl App {
         let quiet = !self.status.contains("missing");
         let _ = std::fs::remove_file(moved.join("part.png"));
         let told = self.wait_until(|a| a.status.contains("missing")).is_some();
-        let kept = biggest_diff(&before, &self.look());
+        let kept = biggest_diff(&before, &self.flat());
         self.step(Action::Transform);
         let sorry = self.wait_until(|a| a.status.contains("Could not read")).is_some() && self.canvas.xform.is_none();
         check(r, found && same == 0 && quiet, &format!("saved, moved to another folder with its file and opened again ({same}, no word about the old place: {quiet})"));
@@ -218,16 +218,16 @@ impl App {
 
         // ---------- plain pixels again ----------
         self.step(Action::DuplicateLayer);
-        let look = self.look();
+        let look = self.flat();
         let two = self.canvas.file_layers().count() == 2;
         self.step(Action::MergeDown);
-        let merged = biggest_diff(&look, &self.look()) <= 1 && self.canvas.file_layers().count() == 0;
+        let merged = biggest_diff(&look, &self.flat()) <= 1 && self.canvas.file_layers().count() == 0;
         self.step(Action::Undo);
         self.step(Action::Undo);
-        let look = self.look();
+        let look = self.flat();
         let one = self.canvas.file_layers().count() == 1;
         self.step(Action::RasterizeLayer);
-        let plain = self.canvas.active_source().is_none() && biggest_diff(&look, &self.look()) == 0;
+        let plain = self.canvas.active_source().is_none() && biggest_diff(&look, &self.flat()) == 0;
         let asleep = self.files.is_none();
         self.step(Action::Undo);
         let linked = matches!(self.canvas.active_source(), Some(Source::File(_))) && self.files.is_some();
@@ -275,11 +275,11 @@ impl App {
         self.test_stroke(300.0, 200.0, 340.0, 200.0);
         self.test_frame();
         self.canvas.active = 0;
-        let look = self.look();
+        let look = self.flat();
         self.canvas.resize(&mut self.gpu, 200, 150, None, "Image size");
         while self.canvas.compact_idle(&self.gpu) {}
         self.step(Action::Undo);
-        let same = biggest_diff(&look, &self.look());
+        let same = biggest_diff(&look, &self.flat());
         check(r, same == 0, &format!("undoing an image size change after idle layers were shrunk ({same})"));
     }
 }

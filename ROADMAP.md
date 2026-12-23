@@ -44,7 +44,7 @@ Painting and files:
 ## 0.3: non-destructive editing and better brushes
 
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
-- [ ] Adjustment layers in PSD files
+- [x] Adjustment layers and layer masks in PSD files
 - [x] Liquify
 - [x] ABR brush import
 - [x] Opacity from pressure, separate from flow
@@ -58,10 +58,11 @@ Painting and files:
 
 - [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [x] Layer styles: stroke, drop shadow, glow, inner shadow, colour overlay
-- [ ] Colour management with ICC profiles, soft proofing
-- [ ] ORA and KRA, TIFF and WebP
+- [x] Colour management with ICC profiles, soft proofing
+- [x] ORA and KRA, TIFF and WebP
 - [x] Second view of the same document
-- [ ] Frame animation with a timeline and onion skin
+- [x] Frame animation with a timeline
+- [x] Onion skin
 
 ## Later
 
@@ -69,10 +70,13 @@ Painting and files:
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
 - [x] Shape layers: lines, shapes and curves edited with the path tool
-- [ ] 16 and 32 bit per channel, CMYK
-- [ ] Ellipse, curve and ruler assistants, wrap around mode
-- [ ] Dual brush, dodge and burn tools, colour range selection
-- [ ] Content aware fill with classic patch matching
+- [ ] 16 and 32 bit per channel
+- [x] CMYK export and import
+- [x] Ellipse, curve and ruler assistants, wrap around mode
+- [x] Dodge, burn and sponge
+- [x] Dual brush and texture modes, also from .abr files
+- [x] Colour range selection
+- [x] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 - [ ] Scripting

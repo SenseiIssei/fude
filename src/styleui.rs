@@ -35,7 +35,7 @@ fn fx_settings(ui: &mut Ui, k: usize, f: &mut Fx, fg: [f32; 3]) {
             f.color = fg;
         }
     });
-    ui.spacing_mut().slider_width = 150.0;
+    ui.spacing_mut().slider_width = 140.0;
     percent(ui, &mut f.opacity, "Opacity");
     if k == style::OVERLAY {
         return;
@@ -76,9 +76,12 @@ fn style_body(ui: &mut Ui, set: &mut Style, sel: &mut usize, fg: [f32; 3]) -> Bt
                 });
             }
         });
+        ui.add_space(10.0);
         ui.vertical(|ui| {
             // One height for every effect, so the window does not jump.
-            ui.set_min_size(vec2(250.0, 170.0));
+            ui.set_min_size(vec2(270.0, 190.0));
+            // Which effect these settings belong to.
+            ui.label(egui::RichText::new(style::NAMES[*sel]).strong());
             ui.add_enabled_ui(set.fx[*sel].on, |ui| fx_settings(ui, *sel, &mut set.fx[*sel], fg));
         });
     });
@@ -104,7 +107,7 @@ impl App {
     pub(crate) fn style_dialog(&mut self, ctx: &egui::Context, set: &mut Style, sel: &mut usize) -> bool {
         let before = set.clone();
         let fg = self.color;
-        let (closed, b) = tool_dialog(ctx, "layerstyle", "Layer style", 420.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| style_body(ui, set, sel, fg));
+        let (closed, b) = tool_dialog(ctx, "layerstyle", "Layer style", 470.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| style_body(ui, set, sel, fg));
         match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
             Btn::Primary => {
                 self.style_done(true);

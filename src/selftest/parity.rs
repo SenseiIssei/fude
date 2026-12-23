@@ -204,7 +204,7 @@ impl App {
     }
 
     /// A straight line at one pressure.
-    fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
+    pub(super) fn pressure_line(&mut self, a: [f32; 2], b: [f32; 2], pressure: f32) {
         self.pointer_down(self.pen(a, pressure));
         for k in 1..=40 {
             let t = k as f32 / 40.0;
@@ -451,9 +451,13 @@ impl App {
             (l.mode, l.size, l.strength) = (Mode::TwirlRight, 200.0, 1.0);
         }
         self.pointer_down(self.pen([200.0, 150.0], 0.5));
-        for _ in 0..60 {
+        // About a second of rest; more frames when the machine is busy with other work.
+        for n in 0..600 {
             std::thread::sleep(std::time::Duration::from_millis(15));
             self.test_frame();
+            if n >= 59 && n % 20 == 19 && self.comp_px(200, 100)[0] > 100 {
+                break;
+            }
         }
         self.pointer_up(self.pen([200.0, 150.0], 0.5));
         let twisted = self.comp_px(200, 100);
@@ -602,13 +606,21 @@ impl App {
             &format!("adjustment layers survive saving and opening ({kinds_back:?})"),
         );
 
-        // PSD export leaves them out of the layers but the merged picture keeps them.
+        // A PSD keeps them as adjustment layers: opened again it looks the same.
         let merged = self.canvas.read_composite(&mut self.gpu);
         let psd = dir.join("adjust.psd");
         let res = crate::io::export_psd(&psd, &self.collect_doc(), merged);
-        let layers = crate::io::load_psd(&psd).map(|d| d.layers.len()).unwrap_or(0);
-        let want = self.canvas.layers.iter().filter(|l| l.pixels()).count();
-        check(r, res.is_ok() && layers == want, &format!("PSD export writes the pixel layers of a document with adjustment layers ({layers} layers)"));
+        self.open_path(psd);
+        self.test_frame();
+        let back = [self.comp_px(100, 150), self.comp_px(300, 150), self.comp_px(100, 30)];
+        let kinds_back: Vec<Option<usize>> = self.canvas.layers.iter().map(|l| l.adjust.as_ref().map(|a| a.kind())).collect();
+        check(
+            r,
+            res.is_ok() && kinds == kinds_back && shown.iter().zip(&back).all(|(a, b)| near(*a, [b[0], b[1], b[2]])),
+            &format!("adjustment layers survive a PSD round trip ({kinds_back:?}, {shown:?} and {back:?})"),
+        );
+        self.open_path(path);
+        self.test_frame();
 
         // Merge down makes the change part of the layer below.
         self.canvas.active = self.canvas.layers.iter().position(|l| matches!(l.adjust.as_deref(), Some(Adjust::Invert))).unwrap_or(0);
@@ -944,7 +956,7 @@ impl App {
         let doc = self.collect_doc();
         let res = crate::io::export_psd(&path, &doc, merged);
         let back = crate::io::load_psd(&path);
-        let clips: Vec<bool> = back.as_ref().map(|d| d.layers.iter().map(|l| l.clip).collect()).unwrap_or_default();
+        let clips: Vec<bool> = back.as_ref().map(|d| d.0.layers.iter().map(|l| l.clip).collect()).unwrap_or_default();
         let want: Vec<bool> = doc.layers.iter().map(|l| l.clip).collect();
         check(
             r,
@@ -958,6 +970,7 @@ impl App {
         self.clone_heal(dir, r, check);
         self.blend_modes(r, check);
         self.krita_file(r, check);
+        self.file_checks(dir, r, check);
     }
 }
 

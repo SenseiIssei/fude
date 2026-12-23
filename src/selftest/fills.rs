@@ -56,8 +56,7 @@ impl App {
 
         // ---------- mask ----------
         self.tool = Tool::Brush;
-        self.brush.size = 60.0;
-        self.brush.opacity = 1.0;
+        self.brush = crate::brush::Brush { size: 60.0, smoothing: 0.0, ..crate::brush::Brush::base("Test") };
         self.set_color([0.0; 3]);
         self.test_stroke(150.0, 50.0, 350.0, 0.0);
         self.test_frame();
