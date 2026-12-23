@@ -31,7 +31,7 @@ impl App {
         let want = self.canvas.read_composite(&mut self.gpu);
         let p = dir.join("export.tif");
         let t0 = Instant::now();
-        let res = crate::tiff::export(&p, &want, 1200, 800);
+        let res = crate::tiff::export(&p, &want, 1200, 800, &None);
         let out = t0.elapsed().as_secs_f32() * 1000.0;
         let t0 = Instant::now();
         self.open_path(p.clone());

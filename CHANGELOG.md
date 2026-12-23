@@ -74,6 +74,16 @@
   saturation, brightness / contrast, invert, posterize, gradient map and black and white.
   Threshold and colorize open as gradient maps. What fude does not have is named in the
   status line.
+- Colour profiles: PNG, JPEG, PSD, OpenRaster, Krita and .fude files keep their ICC
+  profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
+  use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
+  colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
+  steps. Placed and pasted pictures are converted, and every export says which colours it
+  holds.
+- The canvas, its small pictures and the colour swatches are shown through the monitor's
+  own profile from Windows, per monitor, also after the window moved or the profile
+  changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
+  off.
 
 ### Fixed
 

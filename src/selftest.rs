@@ -13,6 +13,7 @@ use crate::gpu::Tex;
 mod demo;
 mod files;
 mod brushes;
+mod color;
 mod parity;
 mod styles;
 
@@ -207,6 +208,7 @@ impl App {
         self.dialog = crate::app::Dialog::None;
         // Never touch the user's settings, recent list or preview cache from here.
         self.persist = false;
+        self.display.plain();
         // Same pictures whatever Windows uses: start dark, as the checks expect.
         crate::theme::set_light(&self.ctx, false);
         self.recent_files.clear();
@@ -236,6 +238,9 @@ impl App {
         }
         if part(4) {
             self.layer_styles(dir, &mut r, &mut check);
+        }
+        if part(5) {
+            self.color_checks(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -1048,8 +1053,8 @@ impl App {
             let _ = std::fs::remove_file(&p);
             let merged = self.canvas.read_composite(&mut self.gpu);
             let res = match a {
-                "png" => crate::io::export_png(&p, merged, self.canvas.w, self.canvas.h),
-                "jpg" => crate::io::export_jpeg(&p, merged, self.canvas.w, self.canvas.h),
+                "png" => crate::io::export_png(&p, merged, self.canvas.w, self.canvas.h, &None),
+                "jpg" => crate::io::export_jpeg(&p, merged, self.canvas.w, self.canvas.h, &None),
                 "ora" => {
                     let doc = self.collect_doc();
                     let t0 = Instant::now();
@@ -1517,6 +1522,8 @@ impl App {
                 ("curves", Some(A::CurvesDialog)),
                 ("hue-sat", Some(A::Filter(FilterKind::HueSat))),
                 ("blur", Some(A::Filter(FilterKind::Blur))),
+                ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
+                ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),
                 ("shortcuts", Some(A::Shortcuts)),
                 ("about", Some(A::About)),
                 ("save-workspace", Some(A::SaveWorkspaceDialog)),
@@ -1720,7 +1727,7 @@ impl App {
         }
 
         // ---- Dialogs in the house style.
-        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0 };
+        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) };
         settle(self);
         let _ = self.shot(&dir.join("new-canvas.png"));
         self.dialog = crate::app::Dialog::None;

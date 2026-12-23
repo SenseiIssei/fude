@@ -273,7 +273,9 @@ pub enum After {
 
 pub enum Dialog {
     None,
-    NewDoc { w: u32, h: u32, bg: usize },
+    NewDoc { w: u32, h: u32, bg: usize, prof: Box<crate::color::Picker> },
+    /// Assign or convert to a profile.
+    Profile(Box<crate::color::ProfileDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
@@ -444,6 +446,7 @@ pub enum Action {
     /// Asks for a name and keeps the current layout under it.
     SaveWorkspaceDialog,
     DeleteWorkspace(String),
+    Color(crate::color::Cmd),
 }
 
 pub struct Thumb {
@@ -583,6 +586,8 @@ pub struct App {
     pub wand_merged: bool,
     /// Where the last copy came from, so pasting the same size lands in the same place.
     last_copy: Option<crate::canvas::IRect>,
+    /// Canvas colours on the way to this monitor.
+    pub(crate) display: crate::display::Display,
     /// The self test copies here instead of the system clipboard.
     pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
     /// Shortcuts, and the command waiting for a new key in the preferences.
@@ -897,6 +902,7 @@ impl App {
             grad_clear: false,
             grad_opacity: 1.0,
             last_copy: None,
+            display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5),
             test_clipboard: None,
             shape: ShapeKind::Line,
             shape_fill: false,
@@ -2351,6 +2357,9 @@ impl App {
 
     /// Window events the canvas cares about. egui has already seen them.
     pub fn on_window_event(&mut self, event: &WindowEvent) {
+        if self.display.on_event(&self.window, event) {
+            self.window.request_redraw();
+        }
         match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
@@ -2708,6 +2717,7 @@ impl App {
                 a,
                 Action::New | Action::NewConfirmed | Action::Open | Action::OpenConfirmed | Action::OpenPath(_) | Action::Quit | Action::RestoreRecovery | Action::DiscardRecovery | Action::Preferences
                     | Action::CommandPalette | Action::Theme(_) | Action::Shortcuts | Action::About | Action::FocusMode
+                    | Action::Color(crate::color::Cmd::PickFile)
             )
         {
             return;
@@ -2899,7 +2909,8 @@ impl App {
                     self.run_action(Action::NewConfirmed);
                 }
             }
-            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0 },
+            Action::Color(c) => self.color_cmd(c),
+            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) },
             Action::Open => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::Open };
@@ -3675,10 +3686,12 @@ impl App {
         self.gpu.queue.submit(std::iter::once(enc.finish()));
         let mut px = self.gpu.read_rgba(&tex.texture, 0, 0, tw, th);
         drop(tex);
+        let profile = self.canvas.profile.clone();
         let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
             for p in px.chunks_exact_mut(4) {
                 p[3] = 255;
             }
+            let _ = crate::icc::convert_pixels(&mut px, &profile, &None);
             if let Some(d) = dest.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -3690,6 +3703,7 @@ impl App {
         self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
         let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
         c.remove_all_layers();
+        c.profile = doc.profile.clone();
         for l in &doc.layers {
             let i = if l.group {
                 let g = c.create_group(&self.gpu, &l.name);
@@ -3758,10 +3772,11 @@ impl App {
                     let n = doc.layers.len();
                     let left = [notes.text(), crate::extras::lost(&doc.layers)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                     let left = if left.is_empty() { left } else { format!(". Left out: {left}") };
+                    let note = crate::color::note(doc.note);
                     self.load_doc(doc);
                     // Saving goes to a .fude file next to it, never over the PSD.
                     self.path = None;
-                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}", p.display()));
+                    self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
                 }
@@ -3770,9 +3785,10 @@ impl App {
         } else if ext == "fude" {
             match io::load_fude_ext(&p) {
                 Ok((doc, ext)) => {
+                    let note = crate::color::note(doc.note);
                     self.load_doc(doc);
                     self.load_guides_chunk(&ext);
-                    self.say(format!("Opened {}", p.display()));
+                    self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p.clone());
                     self.path = Some(p);
@@ -3781,12 +3797,13 @@ impl App {
             }
         } else {
             match io::import_image(&p) {
-                Ok((w, h, data)) => {
-                    self.new_document(w, h, None);
-                    self.canvas.upload_layer(&self.gpu, 0, &data);
+                Ok(pic) => {
+                    self.new_document(pic.w, pic.h, None);
+                    self.canvas.upload_layer(&self.gpu, 0, &pic.rgba);
+                    self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    let note = crate::tiff::note(&p).map(|n| format!(": {n}")).unwrap_or_default();
+                    let note = crate::tiff::note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
                     self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
@@ -3798,10 +3815,12 @@ impl App {
 
     /// Copies the selection (or everything painted) to the clipboard as a picture.
     fn copy(&mut self, merged: bool, cut: bool) {
-        let Some((r, px)) = self.canvas.copy_pixels(&mut self.gpu, merged) else {
+        let Some((r, mut px)) = self.canvas.copy_pixels(&mut self.gpu, merged) else {
             self.say("Nothing to copy here");
             return;
         };
+        // Other programs take the clipboard for sRGB.
+        let _ = crate::icc::convert_straight(&mut px, &self.canvas.profile, &None);
         let (w, h) = (r.w(), r.h());
         if self.persist {
             let img = arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Owned(px) };
@@ -3837,6 +3856,7 @@ impl App {
             self.say("The clipboard holds no picture");
             return;
         };
+        let _ = crate::icc::convert_straight(&mut px, &None, &self.canvas.profile);
         io::premultiply(&mut px);
         let fits = |r: &crate::canvas::IRect| r.w() == w && r.h() == h && r.x1 <= self.canvas.w as i32 && r.y1 <= self.canvas.h as i32;
         let at = match self.last_copy.filter(fits) {
@@ -3851,12 +3871,15 @@ impl App {
         self.say(format!("Pasted {w} x {h} px as a new layer. Ctrl+T transforms it"));
     }
 
-    fn place_image(&mut self, p: PathBuf) {
+    pub(crate) fn place_image(&mut self, p: PathBuf) {
         match io::import_image(&p) {
-            Ok((w, h, data)) => {
-                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), w, h, &data);
-                if w > self.canvas.w || h > self.canvas.h {
+            Ok(mut pic) => {
+                let _ = crate::icc::convert_pixels(&mut pic.rgba, &pic.color.profile, &self.canvas.profile);
+                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), pic.w, pic.h, &pic.rgba);
+                if pic.w > self.canvas.w || pic.h > self.canvas.h {
                     self.say("The image is larger than the canvas and was cropped");
+                } else if let Some(n) = pic.color.note {
+                    self.say(format!("Placed: {n}"));
                 }
             }
             Err(e) => self.say(format!("Could not place image: {e}")),
@@ -3889,7 +3912,7 @@ impl App {
                 }
             })
             .collect();
-        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers }
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None }
     }
 
     pub fn save_to(&mut self, path: PathBuf, recovery: bool) {
@@ -3937,6 +3960,7 @@ impl App {
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let ext = ext.to_string();
+        let profile = self.canvas.profile.clone();
         let revision = self.canvas.revision;
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
@@ -3944,9 +3968,9 @@ impl App {
             let r = match (ext.as_str(), doc) {
                 ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
                 ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
-                ("jpg", _) => io::export_jpeg(&path, merged, w, h),
-                ("tif", _) => crate::tiff::export(&path, &merged, w, h),
-                _ => io::export_png(&path, merged, w, h),
+                ("jpg", _) => io::export_jpeg(&path, merged, w, h, &profile),
+                ("tif", _) => crate::tiff::export(&path, &merged, w, h, &profile),
+                _ => io::export_png(&path, merged, w, h, &profile),
             };
             let message = match &r {
                 Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
@@ -4041,6 +4065,7 @@ impl App {
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);
         s.set("autosave_min", self.autosave_min);
+        s.set("monitor_colors", self.display.on as u8);
         s.set("undo_mb", self.undo_mb);
         s.set("ui_size", self.ui_scale);
         s.remove("ui_scale");
@@ -4187,7 +4212,7 @@ impl App {
                 let t = self.thumbs.get_mut(&l.id).unwrap();
                 t.rev = l.rev;
                 let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
-                pass.set_pipeline(&self.gpu.thumb_pipeline);
+                self.display.set_thumb(&mut pass, &self.gpu);
                 pass.set_bind_group(0, &bind, &[off]);
                 pass.draw(0..3, 0..1);
                 drop(pass);
@@ -4258,7 +4283,7 @@ impl App {
             let t = self.thumbs.get_mut(&NAV_THUMB).unwrap();
             t.rev = rev.wrapping_add(1);
             let mut pass = gpu::load_pass(enc, &t.tex.view, "navigator");
-            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            self.display.set_thumb(&mut pass, &self.gpu);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);
         }
@@ -4336,6 +4361,11 @@ impl App {
         }
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
+            if self.display.prepare(&self.gpu, &self.window, &self.canvas.profile) {
+                // The small pictures and the swatches follow.
+                self.thumbs.values_mut().for_each(|t| t.rev = u64::MAX);
+                self.window.request_redraw();
+            }
             self.canvas.render(&mut self.gpu, &mut enc);
             self.update_thumbs(&mut enc);
         }
@@ -4367,7 +4397,7 @@ impl App {
                 multiview_mask: None,
             });
             if let Some((off, bind)) = &bind {
-                pass.set_pipeline(&self.gpu.view_pipeline);
+                self.display.set_view(&mut pass, &self.gpu);
                 if let Some((off2, (x, y, w, h), _)) = panes.filter(|p| p.1 .2 > 0 && p.1 .3 > 0) {
                     pass.set_scissor_rect(x, y, w, h);
                     pass.set_bind_group(0, bind, &[off2]);

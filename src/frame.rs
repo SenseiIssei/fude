@@ -269,6 +269,11 @@ mod imp {
                 // Windows shows the snap layouts from here.
                 unsafe { DefSubclassProc(h, msg, wparam, lparam) }
             }
+            WM_DISPLAYCHANGE => {
+                crate::display::displays_changed();
+                invalidate(h);
+                unsafe { DefSubclassProc(h, msg, wparam, lparam) }
+            }
             WM_NCMOUSELEAVE => {
                 if HOVER.swap(false, std::sync::atomic::Ordering::Relaxed) | PRESSED.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     invalidate(h);

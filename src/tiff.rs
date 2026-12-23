@@ -169,9 +169,10 @@ pub fn write<W: Write + Seek>(out: &mut W, s: &Spec, mut row: impl FnMut(u32, &m
 }
 
 /// The flat picture (premultiplied RGBA) as 8 bit RGB, with alpha only where it is needed.
-pub fn export(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
+pub fn export(path: &Path, rgba: &[u8], w: u32, h: u32, profile: &crate::icc::DocProfile) -> Result<(), String> {
     let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
-    let spec = Spec { w, h, color: Color::Rgb, alpha: if opaque { Alpha::None } else { Alpha::Straight }, bits: 8, icc: None, dpi: 72.0 };
+    let profile = crate::icc::or_srgb(profile);
+    let spec = Spec { w, h, color: Color::Rgb, alpha: if opaque { Alpha::None } else { Alpha::Straight }, bits: 8, icc: Some(&profile.bytes), dpi: 72.0 };
     let stride = w as usize * 4;
     crate::io::write_atomic_with(path, |f| {
         write(f, &spec, |y, line| {
@@ -199,8 +200,7 @@ pub struct Tiff {
     pub float: bool,
     /// Samples per pixel in the file, colour first; may be more than colour and alpha.
     pub samples: usize,
-    /// Read for colour management, which does not use it yet.
-    #[allow(dead_code)]
+    /// The colour profile.
     pub icc: Option<Vec<u8>>,
     /// How the picture is turned, 1 to 8 as in EXIF.
     pub orientation: u16,
@@ -543,7 +543,15 @@ fn packbits(src: &[u8], out: &mut Vec<u8>, max: usize) {
 /// Opens a TIFF as premultiplied 8 bit RGBA, turned upright. CMYK is converted without a
 /// profile; float samples are taken as linear light, as Photoshop writes them.
 pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+    load_with_profile(path).map(|(w, h, px, ..)| (w, h, px))
+}
+
+/// The same with the picture's ICC profile, and whether it is grey. Float pictures are
+/// linear and come out as sRGB, so their profile is left out.
+#[allow(clippy::type_complexity)]
+pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u8>>, bool), String> {
     let mut t = Tiff::open(path)?;
+    let (icc, gray) = (t.icc.take().filter(|_| !t.float), matches!(t.color, Color::Gray | Color::GrayInverted));
     let (w, h) = (t.w as usize, t.h as usize);
     let turned = (5..=8).contains(&t.orientation);
     let (ow, oh) = if turned { (h, w) } else { (w, h) };
@@ -607,7 +615,7 @@ pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
             out[(dy * ow + dx) * 4..][..4].copy_from_slice(&[px[0], px[1], px[2], a]);
         }
     })?;
-    Ok((ow as u32, oh as u32, out))
+    Ok((ow as u32, oh as u32, out, icc, gray))
 }
 
 #[cfg(test)]
@@ -665,7 +673,7 @@ mod tests {
         for a in [255u8, 90] {
             let mut px: Vec<u8> = (0..64u32 * 40).flat_map(|i| [(i * 3) as u8, (i / 7) as u8, 200, a]).collect();
             crate::io::premultiply(&mut px);
-            export(&path, &px, 64, 40).unwrap();
+            export(&path, &px, 64, 40, &None).unwrap();
             assert_eq!(Tiff::open(&path).unwrap().alpha == Alpha::None, a == 255);
             let (w, h, back) = load(&path).unwrap();
             assert_eq!((w, h), (64, 40));
@@ -743,7 +751,7 @@ mod tests {
         let mut n = 0;
         for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| crate::io::is_tiff(p)) {
             let (w, h, got) = load(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-            let (ww, wh, want) = crate::io::import_image(&f.with_extension("png")).unwrap();
+            let crate::io::Picture { w: ww, h: wh, rgba: want, .. } = crate::io::import_image(&f.with_extension("png")).unwrap();
             assert_eq!((w, h), (ww, wh), "{}", f.display());
             let off = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(off <= 1, "{}: off by {off}", f.display());
@@ -756,7 +764,7 @@ mod tests {
     fn damaged_files_say_so() {
         let path = temp("bad");
         let px = vec![200u8; 50 * 50 * 4];
-        export(&path, &px, 50, 50).unwrap();
+        export(&path, &px, 50, 50, &None).unwrap();
         let whole = std::fs::read(&path).unwrap();
         // Any cut and any flipped byte gives a message or a picture, never a panic.
         for i in 0..whole.len() {
