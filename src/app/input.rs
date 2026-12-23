@@ -9,7 +9,7 @@ use crate::brush::{Brush, Sample};
 use crate::canvas::{StrokeStyle, XMode};
 use crate::pen::{self, PenPhase};
 use crate::raster::{self, SelMode};
-use super::{Action, App, BarrelAction, Dialog, Drag, GROUP_NO_PIXELS, Grab, MAX_ZOOM, MIN_ZOOM, Pointer, RULER, ShapeKind, Src, Tool, rot_label, wrap_pi, zoom_label};
+use super::{Action, App, BarrelAction, Dialog, Drag, Grab, GROUP_NO_PIXELS, MAX_ZOOM, MIN_ZOOM, Pointer, rot_label, RULER, ShapeKind, Src, Tool, wrap_pi, zoom_label};
 
 const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hides, white shows)";
 

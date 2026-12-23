@@ -9,7 +9,7 @@ use crate::canvas::{Filter, StrokeStyle};
 use crate::depth::Depth;
 use crate::io;
 use crate::settings;
-use super::{Action, After, App, Dialog, Drag, GROUP_NO_PIXELS, TRANSFORM_HELP, Tool, next_zoom, wrap_pi};
+use super::{Action, After, App, Dialog, Drag, GROUP_NO_PIXELS, next_zoom, Tool, TRANSFORM_HELP, wrap_pi};
 
 impl App {
     fn set_opacity(&mut self, v: f32) {
