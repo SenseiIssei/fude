@@ -133,7 +133,7 @@ impl Builder {
 
     fn finish(self) -> DocData {
         let n = self.layers.len();
-        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers }
+        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, extra: Default::default() }
     }
 }
 
@@ -668,6 +668,7 @@ mod tests {
             adjust: None,
         };
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 1,

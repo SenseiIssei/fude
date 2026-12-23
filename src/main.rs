@@ -14,6 +14,8 @@ mod dynamics;
 mod app;
 mod brush;
 mod canvas;
+mod frames;
+mod gif;
 mod gpu;
 mod io;
 mod keys;

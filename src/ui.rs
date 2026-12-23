@@ -926,6 +926,7 @@ impl App {
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
+            self.item(ui, "Export animation...", "", Action::ExportFrames);
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
@@ -3537,6 +3538,14 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::ExportFrames { kind, pct } => match modal(ctx, "exportframes", "Export animation", 340.0, |ui| self.export_body(ui, kind, pct)) {
+                Some(true) => {
+                    self.export_frames(*kind, *pct);
+                    keep = !self.exporting();
+                }
+                Some(false) => keep = false,
+                None => {}
+            },
             Dialog::SaveWorkspace { name } => {
                 let saved = crate::ui::Dock::saved_names(&self.settings);
                 let b = modal(ctx, "saveworkspace", "Save workspace", 340.0, |ui| {

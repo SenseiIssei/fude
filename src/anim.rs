@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::canvas::{Canvas, IRect, Layer, Op};
 use crate::gpu::{Gpu, Tex};
 use crate::onion::Onion;
-use crate::pack::Cel;
+use crate::pack::{Cel, take_u32};
 
 pub const MAX_FPS: u32 = 60;
 /// Longest timeline, in frames.
@@ -603,6 +603,84 @@ pub struct TrackData {
     pub keys: Vec<(u32, Arc<Cel>)>,
     /// Which key's drawing is in the layer's pixels.
     pub live: usize,
+    pub onion: bool,
+}
+
+/// In a file: the drawing is the layer's own picture.
+const IN_LAYER: u32 = u32::MAX;
+
+impl AnimData {
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let mut n = |v: u32| out.extend_from_slice(&v.to_le_bytes());
+        let d = &self.doc;
+        let [[r0, g0, b0], [r1, g1, b1]] = d.onion.tint;
+        // The layout's number, for later changes.
+        for v in [1, d.fps, d.frame, d.start, d.end, d.looped as u32, d.onion.count[0], d.onion.count[1], d.onion.opacity] {
+            n(v);
+        }
+        n(u32::from_le_bytes([r0, g0, b0, 0]));
+        n(u32::from_le_bytes([r1, g1, b1, 0]));
+        // Drawings used by several keys are stored once.
+        let mut cels: Vec<&Arc<Cel>> = Vec::new();
+        n(self.tracks.len() as u32);
+        for t in &self.tracks {
+            for v in [t.layer as u32, t.onion as u32, t.keys.len() as u32] {
+                n(v);
+            }
+            for (k, (at, c)) in t.keys.iter().enumerate() {
+                n(*at);
+                n(if k == t.live {
+                    IN_LAYER
+                } else {
+                    cels.iter().position(|x| Arc::ptr_eq(x, c)).unwrap_or_else(|| {
+                        cels.push(c);
+                        cels.len() - 1
+                    }) as u32
+                });
+            }
+        }
+        n(cels.len() as u32);
+        for c in cels {
+            c.write(out);
+        }
+    }
+
+    /// None when it is damaged. A layout from a later version counts as damaged too.
+    pub fn read(b: &mut &[u8], w: u32, h: u32, layers: usize) -> Option<Self> {
+        if take_u32(b)? != 1 {
+            return None;
+        }
+        let mut n = || take_u32(b);
+        let (fps, frame, start, end, looped) = (n()?, n()?, n()?, n()?, n()? != 0);
+        let count = [n()?, n()?].map(|v| v.min(crate::onion::MAX_SIDE));
+        let opacity = n()?.min(100);
+        let tint = [n()?, n()?].map(|v| v.to_le_bytes()).map(|[r, g, b, _]| [r, g, b]);
+        if fps == 0 || fps > MAX_FPS || start > end || end > MAX_FRAMES || frame > MAX_FRAMES {
+            return None;
+        }
+        let doc = Anim { fps, frame, start, end, looped, onion: Onion { count, opacity, tint } };
+        let mut refs = Vec::new();
+        for _ in 0..n()? {
+            let (layer, onion, keys) = (n()? as usize, n()? != 0, n()?);
+            if layer >= layers || keys == 0 || keys > MAX_FRAMES + 1 {
+                return None;
+            }
+            let keys: Vec<(u32, u32)> = (0..keys).map(|_| Some((n()?, n()?))).collect::<Option<_>>()?;
+            if keys.last()?.0 > MAX_FRAMES || keys.windows(2).any(|k| k[0].0 >= k[1].0) {
+                return None;
+            }
+            refs.push((layer, onion, keys));
+        }
+        let cels: Vec<Arc<Cel>> = (0..n()?).map(|_| Cel::read(b, w, h).map(Arc::new)).collect::<Option<_>>()?;
+        let empty = Arc::new(Cel::empty());
+        let track = |(layer, onion, keys): (usize, bool, Vec<(u32, u32)>)| {
+            let live = keys.iter().position(|k| k.1 == IN_LAYER)?;
+            let cel = |c: u32| if c == IN_LAYER { Some(empty.clone()) } else { cels.get(c as usize).cloned() };
+            let keys = keys.into_iter().map(|(at, c)| Some((at, cel(c)?))).collect::<Option<_>>()?;
+            Some(TrackData { layer, keys, live, onion })
+        };
+        Some(Self { doc, tracks: refs.into_iter().map(track).collect::<Option<_>>()? })
+    }
 }
 
 impl Canvas {
@@ -612,7 +690,7 @@ impl Canvas {
         let track = |(layer, l): (usize, &Layer)| {
             let t = l.track.as_ref()?;
             let live = t.keys.iter().position(|k| k.id == t.live).unwrap_or(0);
-            Some(TrackData { layer, keys: t.keys.iter().map(|k| (k.at, k.cel.clone())).collect(), live })
+            Some(TrackData { layer, keys: t.keys.iter().map(|k| (k.at, k.cel.clone())).collect(), live, onion: t.onion })
         };
         Some(AnimData { doc, tracks: self.layers.iter().enumerate().filter_map(track).collect() })
     }
@@ -623,7 +701,7 @@ impl Canvas {
             let Some(l) = self.layers.get_mut(t.layer).filter(|l| l.pixels()) else { continue };
             let keys: Vec<Key> = t.keys.into_iter().map(|(at, c)| Key::new(at, c)).collect();
             let Some(live) = keys.get(t.live).map(|k| k.id) else { continue };
-            l.track = Some(Box::new(Track::new(keys, live)));
+            l.track = Some(Box::new(Track { onion: t.onion, ..Track::new(keys, live) }));
         }
         if self.layers.iter().any(|l| l.track.is_some()) {
             let f = data.doc.frame;
@@ -644,6 +722,28 @@ mod tests {
 
     fn at(t: &Track) -> Vec<u32> {
         t.keys.iter().map(|k| k.at).collect()
+    }
+
+    #[test]
+    fn files_keep_the_timeline() {
+        let shared = Arc::new(Cel::pack(&[255; 4 * 4 * 3], 4, [2, 1]));
+        let track = TrackData { layer: 1, live: 1, onion: true, keys: vec![(0, shared.clone()), (2, Arc::new(Cel::empty())), (7, shared.clone())] };
+        let doc = Anim { fps: 24, frame: 3, start: 1, end: 9, looped: false, onion: Onion { count: [3, 0], opacity: 25, tint: [[1, 2, 3], [4, 5, 6]] } };
+        let mut b = Vec::new();
+        AnimData { doc: doc.clone(), tracks: vec![track] }.write(&mut b);
+        let back = AnimData::read(&mut b.as_slice(), 10, 10, 2).unwrap();
+        assert_eq!(back.doc, doc);
+        let t = &back.tracks[0];
+        assert_eq!((t.layer, t.live, t.onion), (1, 1, true));
+        assert_eq!(t.keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 2, 7]);
+        assert!(Arc::ptr_eq(&t.keys[0].1, &t.keys[2].1));
+        assert_eq!(t.keys[0].1.unpack_doc(10, 10), shared.unpack_doc(10, 10));
+        // Damaged: a layer that is not there, a drawing outside the picture, a cut end.
+        assert!(AnimData::read(&mut b.as_slice(), 10, 10, 1).is_none());
+        assert!(AnimData::read(&mut b.as_slice(), 4, 10, 2).is_none());
+        for cut in 0..b.len() {
+            assert!(AnimData::read(&mut &b[..cut], 10, 10, 2).is_none(), "cut at {cut}");
+        }
     }
 
     #[test]

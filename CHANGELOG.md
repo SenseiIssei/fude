@@ -39,6 +39,9 @@
   and after shine through below the layer, each side with its own number and tint, fainter
   the further away they are. On or off per layer. Export, colour picker and fill see only
   the picture itself.
+- Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
+  100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
+  from before open as they did.
 
 ### Layers
 

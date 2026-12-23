@@ -289,6 +289,8 @@ pub enum Dialog {
     Preferences { tab: usize },
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
+    /// Animation export: what kind and the size in percent; shows progress once running.
+    ExportFrames { kind: crate::frames::Kind, pct: u32 },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -306,6 +308,8 @@ pub enum Action {
     ExportJpeg,
     ExportPsd,
     ExportOra,
+    /// The animation as GIF, APNG or PNG files (frames.rs).
+    ExportFrames,
     PlaceImage,
     Close,
     Undo,
@@ -612,7 +616,7 @@ pub struct App {
     pub(crate) mods: winit::keyboard::ModifiersState,
     space: bool,
     rkey: bool,
-    save_tx: mpsc::Sender<SaveResult>,
+    pub(crate) save_tx: mpsc::Sender<SaveResult>,
     save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
@@ -621,6 +625,7 @@ pub struct App {
     title: String,
     needs_fit: bool,
     pub timeline: crate::timeline::Timeline,
+    pub(crate) frame_export: Option<crate::frames::Export>,
 }
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -925,6 +930,7 @@ impl App {
             title: String::new(),
             needs_fit: true,
             timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
+            frame_export: None,
             settings,
             gpu,
         }
@@ -1081,6 +1087,7 @@ impl App {
     /// Advances the view animation. Returns true while it still runs.
     pub fn tick(&mut self) -> bool {
         self.play_tick();
+        self.export_tick();
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -2926,6 +2933,7 @@ impl App {
                     self.export(io::ensure_ext(p, ext), ext);
                 }
             }
+            Action::ExportFrames => self.export_dialog(),
             Action::OpenReference => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file() {
                     self.open_reference(&p);
@@ -3694,6 +3702,9 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
+        if let Some(a) = doc.extra.anim {
+            c.set_anim_data(&self.gpu, a);
+        }
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
@@ -3847,7 +3858,8 @@ impl App {
                 }
             })
             .collect();
-        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers }
+        let extra = io::Extra { anim: self.canvas.anim_data() };
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, extra }
     }
 
     pub fn save_to(&mut self, path: PathBuf, recovery: bool) {

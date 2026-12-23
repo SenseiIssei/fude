@@ -75,6 +75,7 @@ pub fn commands() -> Vec<Cmd> {
         c("export_png", "File", "Export PNG", "Ctrl+Alt+Shift+W", "=", Act(A::ExportPng)),
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
+        c("export_frames", "File", "Export animation", "", "", Act(A::ExportFrames)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
         c("close", "File", "Close", "Ctrl+W", "=", Act(A::Close)),
         c("prefs", "File", "Preferences", "Ctrl+K", "=", Act(A::Preferences)),

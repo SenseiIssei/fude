@@ -15,6 +15,7 @@ impl App {
         self.anim_steps(r, check);
         self.anim_document(r, check);
         self.onion_skin(dir, r, check);
+        self.anim_files(dir, r, check);
         self.anim_play(dir, r, check);
         self.anim_ui(dir, r, check);
         self.stop_playing();
@@ -278,6 +279,108 @@ impl App {
             red(next[2]) > 20 && next[0] == white && fewer[0] == white && fewer[3] == white && back && bytes > 0 && playing == (true, 0) && again && gone,
             &format!("onion skin: follows the frame and undo ({back}), rests while playing ({playing:?}), {} KB while on, nothing when off ({gone})", bytes / 1024),
         );
+    }
+
+    fn wait_export(&mut self) -> String {
+        let t0 = Instant::now();
+        self.status.clear();
+        while !self.status.starts_with("Export") && t0.elapsed().as_secs() < 30 {
+            self.test_frame();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.status.clone()
+    }
+
+    /// Saving, opening and the three kinds of export.
+    fn anim_files(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::frames::Kind;
+        self.new_document(256, 192, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        // The paper goes, so frames have see-through parts.
+        self.canvas.layers[0].visible = false;
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.mark(0);
+        for n in 1..4 {
+            self.cmd(Cmd::New);
+            self.mark(n);
+        }
+        self.cmd(Cmd::Duplicate);
+        self.cmd(Cmd::SetHold(3));
+        self.time(Act::Goto(1));
+        self.cmd(Cmd::Hold(true));
+        self.cmd(Cmd::Fps(10));
+        self.time(Act::Onion);
+        // Painted after the last frame change: only in the layer so far.
+        self.mark(8);
+        let before = self.look();
+        let doc = self.canvas.anim.as_deref().cloned();
+        let path = dir.join("anim.fude");
+        let data = self.collect_doc();
+        let saved = crate::io::save_fude(&path, &data);
+        drop(data);
+        self.new_document(64, 64, None);
+        self.test_frame();
+        let bare = self.canvas.anim.is_none();
+        self.open_path(path.clone());
+        self.test_frame();
+        let same = self.look() == before && self.canvas.anim.as_deref().cloned() == doc;
+        let onion = self.canvas.layers.iter().any(|l| l.track.as_ref().is_some_and(|t| t.onion));
+        check(
+            r,
+            saved.is_ok() && bare && same && onion && self.canvas.undo.is_empty(),
+            &format!("animation: a .fude file keeps every frame, holds, range, rate and onion skin ({} KB, {saved:?}, {same}, {onion})", std::fs::metadata(&path).map_or(0, |m| m.len() / 1024)),
+        );
+
+        // Every timeline frame as pictures to compare the exports with.
+        let end = self.canvas.anim.as_ref().map_or(0, |a| a.end);
+        let mut wanted = Vec::new();
+        for f in 0..=end {
+            self.canvas.anim_goto(&self.gpu, f);
+            let mut px = self.canvas.read_composite(&mut self.gpu);
+            crate::io::unpremultiply(&mut px);
+            wanted.push(px);
+        }
+        self.canvas.anim_goto(&self.gpu, 2);
+        let _ = std::fs::remove_dir_all(dir.join("walk"));
+        self.start_export(dir.join("walk.png"), Kind::Png, 100);
+        let said = self.wait_export();
+        let files = std::fs::read_dir(dir.join("walk")).map_or(0, |d| d.count());
+        let good = wanted.iter().enumerate().filter(|(k, w)| image::open(dir.join(format!("walk/walk_{:04}.png", k + 1))).is_ok_and(|i| i.into_rgba8().as_raw() == *w)).count();
+        let back = self.canvas.anim.as_ref().map(|a| a.frame) == Some(2) && self.canvas.undo.is_empty();
+        check(
+            r,
+            said.starts_with("Exported") && files == wanted.len() && good == files && back && !self.exporting() && matches!(self.dialog, crate::app::Dialog::None),
+            &format!("animation: PNG sequence has every timeline frame, held ones too ({good} of {} right), the frame shown stays ({back})", wanted.len()),
+        );
+        self.start_export(dir.join("walk.gif"), Kind::Gif, 100);
+        let gif = self.wait_export();
+        self.start_export(dir.join("walk-apng.png"), Kind::Apng, 50);
+        let apng = self.wait_export();
+        let g = std::fs::read(dir.join("walk.gif")).unwrap_or_default();
+        let a = std::fs::read(dir.join("walk-apng.png")).unwrap_or_default();
+        let first = image::load_from_memory(&a).map(|i| (i.width(), i.height())).ok();
+        check(
+            r,
+            gif.starts_with("Exported") && apng.starts_with("Exported") && g.starts_with(b"GIF89a") && g.last() == Some(&0x3B) && a.windows(4).any(|w| w == b"acTL") && first == Some((128, 96)),
+            &format!("animation: GIF ({} bytes) and animated PNG at half size ({} bytes, {first:?}) are written", g.len(), a.len()),
+        );
+        // Esc in the middle.
+        self.start_export(dir.join("cancelled.gif"), Kind::Gif, 100);
+        self.test_frame();
+        let running = self.exporting();
+        let _ = self.shot(&dir.join("export-running.png"));
+        self.dialog = crate::app::Dialog::None;
+        let said = self.wait_export();
+        let clean = !dir.join("cancelled.gif").exists() && !dir.join("cancelled.tmp-save").exists();
+        check(r, running && said == "Export cancelled" && clean && !self.exporting(), &format!("animation: closing the window cancels the export and leaves no file ({said})"));
+        self.export_dialog();
+        for _ in 0..15 {
+            self.test_frame();
+        }
+        let _ = self.shot(&dir.join("export-dialog.png"));
+        self.dialog = crate::app::Dialog::None;
+        self.test_frame();
     }
 
     /// Playback on a large canvas: the right frames at the right time, within its memory.

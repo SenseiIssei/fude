@@ -31,6 +31,45 @@ pub struct DocData {
     pub active: usize,
     /// Bottom to top.
     pub layers: Vec<LayerData>,
+    pub extra: Extra,
+}
+
+/// What only Fude files hold. Each part is a block of its own after the layers: a tag of
+/// four letters, a length and the content. Readers skip tags they do not know, and files
+/// without any are the same as before, so this needs no new version number.
+#[derive(Default)]
+pub struct Extra {
+    /// "ANIM"
+    pub anim: Option<crate::anim::AnimData>,
+}
+
+impl Extra {
+    fn write(&self, out: &mut Vec<u8>) {
+        if let Some(a) = &self.anim {
+            block(out, b"ANIM", |out| a.write(out));
+        }
+    }
+
+    fn read(mut b: &[u8], w: u32, h: u32, layers: usize) -> Result<Self, String> {
+        use crate::pack::{take, take_u32};
+        let mut e = Self::default();
+        while let Some(tag) = take(&mut b, 4) {
+            let mut data = take_u32(&mut b).and_then(|n| take(&mut b, n as usize)).ok_or("file is truncated")?;
+            if tag == b"ANIM" {
+                e.anim = Some(crate::anim::AnimData::read(&mut data, w, h, layers).ok_or("the animation is damaged")?);
+            }
+        }
+        Ok(e)
+    }
+}
+
+fn block(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
+    out.extend_from_slice(tag);
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    f(out);
+    let n = (out.len() - at - 4) as u32;
+    out[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
 const MAGIC: &[u8; 4] = b"FUDE";
@@ -129,6 +168,7 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
             None => out.extend_from_slice(&0u32.to_le_bytes()),
         }
     }
+    doc.extra.write(&mut out);
     write_atomic(path, &out)
 }
 
@@ -231,7 +271,8 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             rgba,
         });
     }
-    Ok(DocData { w, h, active: active.min(n.saturating_sub(1)), layers })
+    let extra = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len())?;
+    Ok(DocData { w, h, active: active.min(n.saturating_sub(1)), layers, extra })
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
@@ -1094,7 +1135,7 @@ fn parse_psd(b: &[u8]) -> Result<DocData, String> {
         layers.push(read_psd_merged(&b[r.p..], nch, gray, merged_alpha, bpc, w, h)?);
     }
     let active = layers.iter().rposition(|l| !l.group).unwrap_or(0);
-    Ok(DocData { w: w as u32, h: h as u32, active, layers })
+    Ok(DocData { w: w as u32, h: h as u32, active, layers, extra: Default::default() })
 }
 
 /// Loads PNG/JPEG into premultiplied RGBA.
@@ -1153,7 +1194,7 @@ mod tests {
         a.mask = Some((0..w * h).map(|i| (i * 10) as u8).collect());
         a.mask_on = false;
         let b = layer("Plain", 0.5, 2, true, false, None, pattern(w, h, 2));
-        let doc = DocData { w, h, active: 1, layers: vec![a, b] };
+        let doc = DocData { w, h, active: 1, layers: vec![a, b], extra: Default::default() };
         let path = std::env::temp_dir().join(format!("fude-mask-test-{}.fude", std::process::id()));
         save_fude(&path, &doc).unwrap();
         let back = load_fude(&path).unwrap();
@@ -1169,7 +1210,7 @@ mod tests {
         let (w, h) = (2u32, 1u32);
         let mut a = layer("Masked", 1.0, 0, true, false, None, vec![255, 0, 0, 255, 255, 0, 0, 255]);
         a.mask = Some(vec![255, 0]);
-        let doc = DocData { w, h, active: 0, layers: vec![a] };
+        let doc = DocData { w, h, active: 0, layers: vec![a], extra: Default::default() };
         let path = std::env::temp_dir().join(format!("fude-mask-psd-{}.psd", std::process::id()));
         export_psd(&path, &doc, vec![255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
         let back = load_psd(&path).unwrap();
@@ -1206,7 +1247,7 @@ mod tests {
     fn psd_keeps_every_blend_mode() {
         let (w, h) = (2u32, 2u32);
         let layers: Vec<LayerData> = (0..=LAST_BLEND).map(|m| layer(&format!("m{m}"), 1.0, m, true, false, None, pattern(w, h, 1))).collect();
-        let doc = DocData { w, h, active: 0, layers };
+        let doc = DocData { w, h, active: 0, layers, extra: Default::default() };
         let path = temp("blend_modes");
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
@@ -1222,6 +1263,7 @@ mod tests {
         let mut detail = layer("Detail", 0.25, 3, true, true, Some(2), pattern(w, h, 3));
         detail.lock_alpha = true;
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 0,

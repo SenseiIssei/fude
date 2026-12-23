@@ -107,6 +107,7 @@ line are the P2 items.
 |---|---|---|---|---|
 | Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated | Done |
 | Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
+| Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
 | Time lapse recording | no | yes (recorder) | no | P3 |
 
 ## Files and workflow
