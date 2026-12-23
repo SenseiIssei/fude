@@ -293,6 +293,8 @@ pub enum Dialog {
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// The liquify window; its state lives in `App::liquify`.
     Liquify,
+    /// Colour balance or photo filter.
+    Tint(crate::adjust::Adjust),
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
@@ -322,6 +324,7 @@ pub enum Action {
     ExportPsd,
     ExportOra,
     ExportTiff,
+    ExportWebp,
     /// The animation as GIF, APNG or PNG files (frames.rs).
     ExportFrames,
     PlaceImage,
@@ -354,6 +357,8 @@ pub enum Action {
     ToggleStyle,
     RasterizeStyle,
     CurvesDialog,
+    /// Colour balance or photo filter on the layer's pixels, by its place in `adjust::KINDS`.
+    Tint(u8),
     ToggleClip,
     /// Blend mode of the active layer, by index, and one step on or back in the menu.
     Blend(u32),
@@ -663,6 +668,8 @@ pub struct App {
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
     last_busy: Instant,
+    /// Histogram panel.
+    pub hist: crate::histogram::State,
     title: String,
     needs_fit: bool,
     pub timeline: crate::timeline::Timeline,
@@ -973,6 +980,7 @@ impl App {
             saving: false,
             last_autosave: Instant::now(),
             last_busy: Instant::now(),
+            hist: Default::default(),
             title: String::new(),
             needs_fit: true,
             timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
@@ -984,6 +992,11 @@ impl App {
 
     pub fn doc_size(&self) -> [f32; 2] {
         [self.canvas.w as f32, self.canvas.h as f32]
+    }
+
+    /// How long no pointer or command has changed anything.
+    pub fn idle_for(&self) -> Duration {
+        self.last_busy.elapsed()
     }
 
     pub fn ppp(&self) -> f32 {
@@ -2860,6 +2873,7 @@ impl App {
                     | Action::ToggleClip
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::AddMask
                     | Action::ApplyMask
                     | Action::InvertMask
@@ -2885,6 +2899,7 @@ impl App {
                     | Action::FlipLayerV
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::ApplyMask
             )
         {
@@ -2893,7 +2908,7 @@ impl App {
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
+            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
@@ -2973,7 +2988,7 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff"])
+                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
                     .add_filter("Fude", &["fude"])
                     .add_filter("Photoshop", &["psd"])
                     .add_filter("OpenRaster", &["ora"])
@@ -3003,12 +3018,13 @@ impl App {
                     self.save_to(p, false);
                 }
             }
-            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff => {
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff | Action::ExportWebp => {
                 let (ext, label) = match a {
                     Action::ExportPng => ("png", "PNG"),
                     Action::ExportJpeg => ("jpg", "JPEG"),
                     Action::ExportOra => ("ora", "OpenRaster"),
                     Action::ExportTiff => ("tif", "TIFF"),
+                    Action::ExportWebp => ("webp", "WebP"),
                     _ => ("psd", "Photoshop"),
                 };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -3116,6 +3132,10 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::Tint(k) => {
+                self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));
+                self.update_filter_preview();
+            }
             Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
@@ -3469,6 +3489,7 @@ impl App {
         Some(match &self.dialog {
             Dialog::Levels { v, .. } => Adjust::Levels(*v),
             Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
+            Dialog::Tint(a) => a.clone(),
             Dialog::Filter { kind, a, b, c } => match kind {
                 FilterKind::HueSat => Adjust::HueSat([*a, *b, *c]),
                 FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
@@ -3516,6 +3537,7 @@ impl App {
             Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
             Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
             Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
+            Adjust::ColourBalance { .. } | Adjust::PhotoFilter { .. } => Dialog::Tint(a.clone()),
             Adjust::Invert | Adjust::BlackWhite => return,
         };
         self.adj_old = Some((id, a));
@@ -3600,6 +3622,12 @@ impl App {
             }
             return;
         }
+        if let Dialog::Tint(a) = &self.dialog {
+            let (table, keep) = (a.table(), a.shade() == crate::adjust::SHADE_KEEP);
+            self.canvas.set_lut(&self.gpu, &table);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep });
+            return;
+        }
         let lut = match &self.dialog {
             Dialog::Levels { v, .. } => {
                 let t = raster::levels_table(*v);
@@ -3613,7 +3641,7 @@ impl App {
         };
         if let Some(lut) = lut {
             self.canvas.set_lut(&self.gpu, &lut);
-            self.canvas.preview_filter(&mut self.gpu, Filter::Lut);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep: false });
             return;
         }
         if let Dialog::Filter { kind: FilterKind::GradientMap, a, b, .. } = self.dialog {
@@ -3652,6 +3680,7 @@ impl App {
         }
         self.canvas = c;
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+        self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
         if self.style_old.take().is_some() {
@@ -3861,7 +3890,7 @@ impl App {
                     self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    let note = crate::tiff::note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
+                    let note = io::import_note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
                     self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
@@ -4023,6 +4052,7 @@ impl App {
             ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| n.text()),
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
+            ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
             _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
         });
     }

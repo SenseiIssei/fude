@@ -1,4 +1,4 @@
-//! Self test: TIFF files, blend modes from the keyboard, adjustment layers in PSD files.
+//! Self test: TIFF and WebP files, blend modes from the keyboard, adjustment layers in PSD files.
 
 use std::path::Path;
 use std::time::Instant;
@@ -15,12 +15,12 @@ fn apart(a: &[u8], b: &[u8]) -> u8 {
 
 impl App {
     pub(super) fn file_checks(&mut self, dir: &Path, r: &mut String, check: Check) {
-        self.tiff_file(dir, r, check);
+        self.flat_files(dir, r, check);
         self.blend_keys(r, check);
     }
 
-    /// The open document out as TIFF and in again, solid and see-through.
-    fn tiff_file(&mut self, dir: &Path, r: &mut String, check: Check) {
+    /// A see-through picture out as TIFF and as WebP and in again.
+    fn flat_files(&mut self, dir: &Path, r: &mut String, check: Check) {
         self.new_document(1200, 800, None);
         self.test_frame();
         self.fill_rect([100.0, 80.0], [900.0, 500.0], [0.8, 0.3, 0.1]);
@@ -29,17 +29,20 @@ impl App {
         self.tool = Tool::Brush;
         self.pressure_line([300.0, 600.0], [1000.0, 650.0], 0.6);
         let want = self.canvas.read_composite(&mut self.gpu);
-        let p = dir.join("export.tif");
-        let t0 = Instant::now();
-        let res = crate::tiff::export(&p, &want, 1200, 800, &None);
-        let out = t0.elapsed().as_secs_f32() * 1000.0;
-        let t0 = Instant::now();
-        self.open_path(p.clone());
-        self.test_frame();
-        let back = t0.elapsed().as_secs_f32() * 1000.0;
-        let off = apart(&self.canvas.read_composite(&mut self.gpu), &want);
-        let kb = std::fs::metadata(&p).map(|m| m.len() / 1024).unwrap_or(0);
-        check(r, res.is_ok() && off <= 1 && self.path.is_none(), &format!("TIFF with transparency: written in {out:.0} ms ({kb} KB), opens in {back:.0} ms, off by {off}/255 at most"));
+        for ext in ["tif", "webp"] {
+            let p = dir.join(format!("export.{ext}"));
+            let t0 = Instant::now();
+            let res = if ext == "tif" { crate::tiff::export(&p, &want, 1200, 800, &None) } else { crate::webp::export(&p, want.clone(), 1200, 800, &None) };
+            let out = t0.elapsed().as_secs_f32() * 1000.0;
+            let t0 = Instant::now();
+            self.open_path(p.clone());
+            self.test_frame();
+            let back = t0.elapsed().as_secs_f32() * 1000.0;
+            let off = apart(&self.canvas.read_composite(&mut self.gpu), &want);
+            let kb = std::fs::metadata(&p).map(|m| m.len() / 1024).unwrap_or(0);
+            let ok = res.is_ok() && off <= 1 && self.path.is_none();
+            check(r, ok, &format!("{ext} with transparency: written in {out:.0} ms ({kb} KB), opens in {back:.0} ms, off by {off}/255 at most"));
+        }
     }
 
     /// Shift+Alt+letter sets the layer's blend mode, Shift+Plus and Minus step through.

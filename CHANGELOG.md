@@ -47,6 +47,9 @@
 - Content-aware fill (Shift+F5, Edit menu): fills the selection with matching pieces of what
   is around it, or patches it from a place you drag the outline to. Classic patch matching
   in the background, with progress and Cancel.
+- Colour balance (Ctrl+B) and photo filter, on the layer or as adjustment layers, with the
+  brightness kept if you like.
+- Histogram panel: brightness, colours or one channel of the picture or the selection.
 
 ### Animation
 
@@ -91,11 +94,13 @@
   left out.
 - TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
   bit pictures in RGB, grey, palette and CMYK, and TIFF pictures can be reference images.
+- WebP opens (lossy and lossless) and exports without loss, with transparency. Of an animated
+  file the first frame opens, and the status line says so.
 - PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
-  saturation, brightness / contrast, invert, posterize, gradient map and black and white.
-  Threshold and colorize open as gradient maps. What fude does not have is named in the
+  saturation, brightness / contrast, invert, posterize, gradient map, black and white, colour
+  balance and photo filter. Threshold and colorize open as gradient maps. What fude does not have is named in the
   status line.
-- Colour profiles: PNG, JPEG, PSD, OpenRaster, Krita and .fude files keep their ICC
+- Colour profiles: PNG, JPEG, WebP, PSD, OpenRaster, Krita and .fude files keep their ICC
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
   use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
   colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo

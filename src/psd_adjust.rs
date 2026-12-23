@@ -1,5 +1,5 @@
 //! Adjustment layers in PSD files: fude's settings to and from Photoshop's tagged blocks
-//! (levl, curv, hue2, brit, nvrt, post, grdm, blwh; thrs is read as a gradient map).
+//! (levl, curv, hue2, brit, nvrt, post, grdm, blwh, blnc, phfl; thrs is read as a gradient map).
 //! All numbers are big endian.
 
 use crate::adjust::Adjust;
@@ -179,6 +179,20 @@ pub fn encode(a: &Adjust) -> (&'static [u8; 4], Vec<u8>) {
             w.u16(0);
             b"blwh"
         }
+        Adjust::ColourBalance { v, keep } => {
+            w.i16s(v);
+            w.raw(&[*keep as u8, 0]);
+            b"blnc"
+        }
+        Adjust::PhotoFilter { color, density, keep } => {
+            w.u16(2);
+            w.u16(0); // RGB
+            w.u16s(&color.map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16));
+            w.u16(0);
+            w.u32(density.round().clamp(0.0, 100.0) as u32);
+            w.raw(&[*keep as u8]);
+            b"phfl"
+        }
     };
     let mut out = w.0;
     out.resize(out.len().next_multiple_of(4), 0);
@@ -314,6 +328,52 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
     })
 }
 
+/// A colour as Photoshop's files hold it: the number of its colour space, then four values.
+fn colour(space: u16, raw: [u16; 4]) -> [f32; 3] {
+    let v = raw.map(|v| v as f32 / 65535.0);
+    match space {
+        1 => {
+            let (h, s, b) = (v[0], v[1], v[2]);
+            let l = b * (1.0 - s / 2.0);
+            hsl(h, if l <= 0.0 || l >= 1.0 { 0.0 } else { (b - l) / l.min(1.0 - l) }, l)
+        }
+        // Ink the other way round: full is none.
+        2 => [v[0] * v[3], v[1] * v[3], v[2] * v[3]],
+        7 => {
+            let [x, y, z] = crate::icc::lab_to_xyz([raw[0], raw[1], raw[2]].map(|v| v as i16 as f32 / 100.0));
+            // From the D50 white of Lab to sRGB.
+            [
+                3.133_856 * x - 1.616_867 * y - 0.490_615 * z,
+                -0.978_768 * x + 1.916_142 * y + 0.033_454 * z,
+                0.071_945 * x - 0.228_991 * y + 1.405_243 * z,
+            ]
+            .map(|v| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
+        }
+        8 => [1.0 - v[0] * 6.5535; 3],
+        _ => [v[0], v[1], v[2]],
+    }
+    .map(|v| v.clamp(0.0, 1.0))
+}
+
+fn balance(d: &[u8]) -> Option<Adjust> {
+    let mut r = R(d);
+    let mut v = [0.0; 9];
+    for x in &mut v {
+        *x = r.i16()?.clamp(-100.0, 100.0);
+    }
+    Some(Adjust::ColourBalance { v, keep: r.u8()? != 0 })
+}
+
+fn photo_filter(d: &[u8]) -> Option<Adjust> {
+    let mut r = R(d);
+    // Version 3 holds its colour in a way no source explains.
+    if r.u16()? != 2 {
+        return None;
+    }
+    let color = colour(r.u16()?, [r.u16()?, r.u16()?, r.u16()?, r.u16()?]);
+    Some(Adjust::PhotoFilter { color, density: (r.u32()? as f32).clamp(0.0, 100.0), keep: r.u8()? != 0 })
+}
+
 fn gradient(d: &[u8]) -> Option<Adjust> {
     let mut r = R(d);
     let version = r.u16()?;
@@ -331,20 +391,8 @@ fn gradient(d: &[u8]) -> Option<Adjust> {
         let t = (r.u32()? as f32 / 4096.0).min(1.0);
         let mid = r.u32()? as f32;
         let mode = r.u16()?;
-        let v = [r.u16()?, r.u16()?, r.u16()?, r.u16()?].map(|v| v as f32 / 65535.0);
+        let c = colour(mode, [r.u16()?, r.u16()?, r.u16()?, r.u16()?]);
         r.u16()?;
-        let c = match mode {
-            1 => {
-                let (h, s, b) = (v[0], v[1], v[2]);
-                let l = b * (1.0 - s / 2.0);
-                hsl(h, if l <= 0.0 || l >= 1.0 { 0.0 } else { (b - l) / l.min(1.0 - l) }, l)
-            }
-            // Ink the other way round: full is none.
-            2 => [v[0] * v[3], v[1] * v[3], v[2] * v[3]],
-            8 => [1.0 - v[0] * 6.5535; 3],
-            _ => [v[0], v[1], v[2]],
-        }
-        .map(|v| v.clamp(0.0, 1.0));
         // A midpoint off the middle is a stop with the mixed colour there.
         if let Some(&(t0, c0)) = stops.last().filter(|_| middle != 50.0) {
             stops.push((t0 + (t - t0) * middle / 100.0, std::array::from_fn(|k| (c0[k] + c[k]) / 2.0)));
@@ -388,10 +436,10 @@ pub fn decode(key: &[u8; 4], d: &[u8], gray: bool, before: Option<&Found>) -> Op
             let same = LUMA_MIX.iter().all(|(k, v)| long(d, k) == Some(*v));
             Some(Found::Yes(Adjust::BlackWhite, (!same).then_some("black and white uses fude's own mix")))
         }
-        b"blnc" => Some(Found::Unknown("colour balance")),
+        b"blnc" => ok(balance(d), "colour balance"),
         b"mixr" => Some(Found::Unknown("channel mixer")),
         b"selc" => Some(Found::Unknown("selective colour")),
-        b"phfl" => Some(Found::Unknown("photo filter")),
+        b"phfl" => ok(photo_filter(d), "photo filter"),
         b"expA" => Some(Found::Unknown("exposure")),
         b"vibA" => Some(Found::Unknown("vibrance")),
         b"clrL" => Some(Found::Unknown("colour lookup")),
@@ -424,6 +472,8 @@ mod tests {
             Adjust::Invert,
             Adjust::Posterize(5.0),
             Adjust::BlackWhite,
+            Adjust::ColourBalance { v: [-4.0, 2.0, -5.0, 10.0, 4.0, -9.0, 100.0, -100.0, 0.0], keep: false },
+            Adjust::PhotoFilter { color: [1.0, 0.2, 0.0], density: 25.0, keep: true },
         ] {
             assert_eq!(back(&a), a);
         }
@@ -435,6 +485,7 @@ mod tests {
     fn sizes_match_the_format() {
         let len = |k| encode(&Adjust::new(k, [0.0; 3], [1.0; 3])).1.len();
         assert_eq!((len(0), len(2), len(3), len(4), len(5)), (292, 100, 8, 0, 4));
+        assert_eq!((len(8), len(9)), (20, 20));
         // Two colour stops of 20 bytes, two opacity stops of 10.
         assert_eq!(len(6), (4 + 4 + 10 + 2 + 40 + 2 + 20 + 6 + 32 + 2usize).next_multiple_of(4));
     }
@@ -453,12 +504,27 @@ mod tests {
         assert!(off <= 4, "off by {off}");
     }
 
+    /// Photoshop's own "Warming Filter (85)": its colour is written in Lab.
+    #[test]
+    fn photo_filter_from_photoshop() {
+        let mut w = W::default();
+        w.u16s(&[2, 7, 6706, 3200, 12000, 0]);
+        w.u32(25);
+        w.raw(&[1, 0, 0, 0]);
+        let Some(Found::Yes(Adjust::PhotoFilter { color, density, keep }, None)) = decode(b"phfl", &w.0, false, None) else { panic!() };
+        let c = color.map(|v| (v * 255.0).round() as i32);
+        assert!((0..3).all(|k| (c[k] - [236, 138, 0][k]).abs() <= 2), "{c:?}");
+        assert_eq!((density, keep), (25.0, true));
+        w.0[1] = 3;
+        assert!(matches!(decode(b"phfl", &w.0, false, None), Some(Found::Unknown("photo filter"))));
+    }
+
     #[test]
     fn threshold_and_damage() {
         let Some(Found::Yes(a, Some(_))) = decode(b"thrs", &[0, 128, 0, 0], false, None) else { panic!() };
         let t = a.table();
         assert_eq!((t[127 * 4], t[128 * 4]), (0, 255));
-        for k in 0..8 {
+        for k in 0..crate::adjust::KINDS.len() {
             let (key, d) = encode(&Adjust::new(k, [0.0; 3], [1.0; 3]));
             for n in 0..d.len() {
                 let _ = decode(key, &d[..n], false, None);

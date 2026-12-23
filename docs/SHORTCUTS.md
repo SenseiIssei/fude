@@ -64,6 +64,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
 | Export OpenRaster ORA | - | - | - | - |
 | Export TIFF | - | - | - | - |
+| Export WebP | - | - | - | - |
 | Export for print (CMYK) | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
@@ -100,6 +101,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Posterize | - | - | - | - |
 | New adjustment layer: Gradient map | - | - | - | - |
 | New adjustment layer: Black and white | - | - | - | - |
+| New adjustment layer: Colour balance | - | - | - | - |
+| New adjustment layer: Photo filter | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
 | Layer style | double-click the layer | - | - | - |
 | Copy layer style | - | - | - | - |
@@ -175,6 +178,8 @@ The blend mode of the active layer.
 | Flip image horizontally | - | - | - | - |
 | Flip image vertically | - | - | - | - |
 | Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
+| Colour balance | Ctrl+B | Ctrl+B | Ctrl+B | Ctrl+B |
+| Photo filter | - | - | - | - |
 | Curves | Ctrl+M | Ctrl+M | Ctrl+M | Ctrl+M |
 | Hue / saturation | Ctrl+U | Ctrl+U (HSV adjustment) | Ctrl+U | Ctrl+U |
 | Brightness / contrast | - | - | - | - |
