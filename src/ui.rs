@@ -978,6 +978,7 @@ impl App {
             self.item(ui, "Fill with background colour", "", Action::FillBg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
+            self.item(ui, "Define pattern", "", Action::DefinePattern);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
             ui.separator();
