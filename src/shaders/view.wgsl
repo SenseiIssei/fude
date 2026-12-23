@@ -35,7 +35,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 // Colour at a screen pixel. Alpha 0 marks what is not the picture (surround, masks).
 fn shade(pos: vec2<f32>) -> vec4<f32> {
-    let d = to_doc(pos);
+    var d = to_doc(pos);
+    // Tile mode: the picture repeats on every side.
+    let tile = v.paste.a > 1.5;
+    if (tile) {
+        d = d - floor(d / v.doc_size) * v.doc_size;
+    }
     let outside = d.x < 0.0 || d.y < 0.0 || d.x >= v.doc_size.x || d.y >= v.doc_size.y;
     if (outside && v.paste.a > 0.5) {
         // Soft shadow just outside the page.
@@ -59,7 +64,10 @@ fn shade(pos: vec2<f32>) -> vec4<f32> {
         let start = d - (step + step2) * (f32(n) - 1.0) * 0.5;
         for (var j = 0; j < n; j = j + 1) {
             for (var i = 0; i < n; i = i + 1) {
-                let q = start + step * f32(i) + step2 * f32(j);
+                var q = start + step * f32(i) + step2 * f32(j);
+                if (tile) {
+                    q = q - floor(q / v.doc_size) * v.doc_size;
+                }
                 c = c + textureSampleLevel(doc_tex, lin, q / v.doc_size, 0.0);
             }
         }

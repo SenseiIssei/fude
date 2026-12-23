@@ -10,8 +10,9 @@ struct Globals {
     tip: u32,
     // 0 built-in noise grain, 1 the paper texture.
     paper: u32,
-    p0: u32,
-    p1: u32,
+    // How the grain cuts in (texmode.wgsl), and whether it is inverted.
+    grain_mode: u32,
+    grain_invert: u32,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -101,8 +102,8 @@ fn grain(p: vec2<f32>) -> f32 {
     return smoothstep(0.25, 0.75, n);
 }
 
-// Tip coverage at this pixel, before the flow.
-fn tip_cover(v: VOut) -> f32 {
+// Tip coverage at this pixel times `k` (the flow, or the ceiling), cut by the texture.
+fn tip_cover(v: VOut, k: f32) -> f32 {
     let d = length(v.uv);
     let edge = min(v.hardness, 1.0 - v.aa);
     var a = 1.0 - smoothstep(edge, 1.0, d);
@@ -126,14 +127,20 @@ fn tip_cover(v: VOut) -> f32 {
         } else {
             gv = grain(v.clip.xy);
         }
+        if (g.grain_invert != 0u) {
+            gv = 1.0 - gv;
+        }
+        if (g.grain_mode != 0u) {
+            return tex_mode(g.grain_mode, clamp(a * k, 0.0, 1.0), gv, g.grain);
+        }
         a = a * mix(1.0, gv, g.grain);
     }
-    return a;
+    return a * k;
 }
 
 @fragment
 fn fs_main(v: VOut) -> @location(0) vec4<f32> {
-    let o = clamp(tip_cover(v) * v.flow, 0.0, 1.0);
+    let o = clamp(tip_cover(v, v.flow), 0.0, 1.0);
     return vec4(o, 0.0, 0.0, o);
 }
 
@@ -148,9 +155,8 @@ struct Two {
 // firmer one painted before.
 @fragment
 fn fs_ceil(v: VOut) -> Two {
-    let a = tip_cover(v);
-    let o = clamp(a * v.flow, 0.0, 1.0);
-    let c = clamp(a * v.opacity, 0.0, 1.0);
+    let o = clamp(tip_cover(v, v.flow), 0.0, 1.0);
+    let c = clamp(tip_cover(v, v.opacity), 0.0, 1.0);
     return Two(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c));
 }
 
@@ -210,7 +216,7 @@ struct TwoC {
 
 @fragment
 fn fs_color(v: VOut) -> TwoC {
-    let o = clamp(tip_cover(v) * v.flow, 0.0, 1.0);
+    let o = clamp(tip_cover(v, v.flow), 0.0, 1.0);
     return TwoC(vec4(o, 0.0, 0.0, o), vec4(dab_color(v.seed) * o, o));
 }
 
@@ -222,8 +228,7 @@ struct Three {
 
 @fragment
 fn fs_both(v: VOut) -> Three {
-    let a = tip_cover(v);
-    let o = clamp(a * v.flow, 0.0, 1.0);
-    let c = clamp(a * v.opacity, 0.0, 1.0);
+    let o = clamp(tip_cover(v, v.flow), 0.0, 1.0);
+    let c = clamp(tip_cover(v, v.opacity), 0.0, 1.0);
     return Three(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c), vec4(dab_color(v.seed) * o, o));
 }

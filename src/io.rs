@@ -5,6 +5,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::icc::{self, DocProfile, Embedded};
+use crate::ora::Notes;
+use crate::psd_adjust::Found;
 
 pub struct LayerData {
     pub name: String,
@@ -25,6 +27,8 @@ pub struct LayerData {
     pub mask_on: bool,
     /// An adjustment layer's settings: no pixels then (`rgba` is empty).
     pub adjust: Option<crate::adjust::Adjust>,
+    /// Layer style and what else a layer carries.
+    pub extra: crate::extras::Extras,
 }
 
 #[derive(Default)]
@@ -38,6 +42,52 @@ pub struct DocData {
     pub profile: DocProfile,
     /// Something the reader has to say about the colours.
     pub note: Option<&'static str>,
+    pub extra: Extra,
+}
+
+/// What only Fude files hold. Each part is a block of its own after the layers: a tag of
+/// four letters, a length and the content. Readers skip tags they do not know, and files
+/// without any are the same as before, so this needs no new version number.
+#[derive(Default)]
+pub struct Extra {
+    /// "ANIM"
+    pub anim: Option<crate::anim::AnimData>,
+}
+
+impl Extra {
+    fn write(&self, out: &mut Vec<u8>) {
+        if let Some(a) = &self.anim {
+            block(out, b"ANIM", |out| a.write(out));
+        }
+    }
+
+    /// The parts, and a note when one is damaged: the picture opens all the same.
+    fn read(mut b: &[u8], w: u32, h: u32, layers: usize) -> (Self, Option<&'static str>) {
+        use crate::pack::{take, take_u32};
+        let (mut e, mut note) = (Self::default(), None);
+        while let Some(tag) = take(&mut b, 4) {
+            let data = take_u32(&mut b).and_then(|n| take(&mut b, n as usize));
+            if tag == b"ANIM" {
+                e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
+                if e.anim.is_none() {
+                    note = Some("its animation is damaged and was left out");
+                }
+            }
+            if data.is_none() {
+                break;
+            }
+        }
+        (e, note)
+    }
+}
+
+fn block(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
+    out.extend_from_slice(tag);
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    f(out);
+    let n = (out.len() - at - 4) as u32;
+    out[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
 const MAGIC: &[u8; 4] = b"FUDE";
@@ -45,14 +95,15 @@ const MAGIC: &[u8; 4] = b"FUDE";
 /// 3 added layer masks: after each pixel layer a flag byte (mask on) and a grey PNG
 /// (length 0 when the layer has no mask).
 /// 4 added adjustment layers: flag bit 4, then their settings where the PNG would be.
-const VERSION: u32 = 4;
+/// 5 added a list of tagged blocks at the end of each layer (extras.rs), its length first.
+const VERSION: u32 = 5;
 const NO_PARENT: u32 = u32::MAX;
 /// After the layers a file can end with extra blocks: a four letter tag, the length and
 /// the data. Readers skip the tags they do not know, so these need no new version.
 /// ICCP holds the document's colour profile, missing for sRGB.
 const TAG_PROFILE: &[u8; 4] = b"ICCP";
 
-fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     png_with(rgba, w, h, Vec::new())
 }
 
@@ -110,6 +161,12 @@ pub(crate) fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::io::Bu
 }
 
 pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
+    save_fude_ext(path, doc, &[])
+}
+
+/// `ext`: chunks after the layers (a 4 byte tag, a length and the bytes each). Older
+/// versions of fude stop reading before them.
+pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), String> {
     let mut out = Vec::with_capacity(1 << 20);
     out.extend_from_slice(MAGIC);
     for v in [VERSION, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
@@ -127,8 +184,11 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
         out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
+        let extra = l.extra.encode();
         if l.group {
             out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+            out.extend_from_slice(&extra);
             continue;
         }
         if let Some(a) = &l.adjust {
@@ -150,12 +210,16 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
             }
             None => out.extend_from_slice(&0u32.to_le_bytes()),
         }
+        out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+        out.extend_from_slice(&extra);
     }
+    out.extend_from_slice(ext);
     if let Some(p) = &doc.profile {
         out.extend_from_slice(TAG_PROFILE);
         out.extend_from_slice(&(p.bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&p.bytes);
     }
+    doc.extra.write(&mut out);
     write_atomic(path, &out)
 }
 
@@ -166,6 +230,11 @@ fn rd_u32(c: &mut Cursor<&[u8]>) -> Result<u32, String> {
 }
 
 pub fn load_fude(path: &Path) -> Result<DocData, String> {
+    load_fude_ext(path).map(|(d, _)| d)
+}
+
+/// The document and the chunks after its layers.
+pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut c = Cursor::new(bytes.as_slice());
     let mut magic = [0u8; 4];
@@ -242,7 +311,16 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
                 mask = Some(img.into_raw());
             }
         }
+        let mut extra = crate::extras::Extras::default();
+        if version >= 5 {
+            let len = rd_u32(&mut c)? as usize;
+            let start = c.position() as usize;
+            let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
+            extra = crate::extras::Extras::decode(&bytes[start..end]);
+            c.set_position(end as u64);
+        }
         layers.push(LayerData {
+            extra,
             mask,
             mask_on,
             adjust,
@@ -258,6 +336,7 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             rgba,
         });
     }
+    let (extra, damaged) = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len());
     let mut color = Embedded::default();
     let mut at = c.position() as usize;
     while let Some(head) = bytes.get(at..at + 8) {
@@ -268,7 +347,8 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
         }
         at += 8 + len;
     }
-    Ok(DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: color.note })
+    let ext = bytes[(c.position() as usize).min(bytes.len())..].to_vec();
+    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: damaged.or(color.note), extra }, ext))
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
@@ -339,10 +419,6 @@ fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
     let mut recs = Vec::with_capacity(layers.len() + 4);
     let mut open: Vec<usize> = Vec::new();
     for (i, l) in layers.iter().enumerate() {
-        // Not written yet: the merged picture holds their effect.
-        if l.adjust.is_some() {
-            continue;
-        }
         let mut anc = Vec::new();
         let mut p = l.parent;
         while let Some(j) = p.filter(|&j| j > i && j < layers.len() && anc.len() < 64) {
@@ -424,22 +500,19 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     // Pixel layers first, so the records can carry each channel's length.
     let recs = psd_records(&doc.layers);
     let (mut buf, mut row, mut counts) = (Vec::new(), Vec::with_capacity(w as usize), Vec::new());
-    let mut blobs: Vec<[Vec<u8>; 4]> = Vec::new();
+    let mut blobs: Vec<Vec<(i16, Vec<u8>)>> = Vec::new();
     for rec in &recs {
         let Rec::Pixels(l) = rec else { continue };
+        let mask = l.mask.as_ref().map(|m| (-2i16, mask_channel(m, w as usize)));
+        if l.adjust.is_some() {
+            // No pixels: four empty channels, as Photoshop writes them.
+            blobs.push([-1i16, 0, 1, 2].map(|id| (id, vec![0; 2])).into_iter().chain(mask).collect());
+            continue;
+        }
         buf.clear();
         buf.extend_from_slice(&l.rgba);
-        // Photoshop masks are not written: a mask that is on is baked into the pixels so
-        // the picture looks the same.
-        if let (Some(m), true) = (&l.mask, l.mask_on) {
-            for (p, &v) in buf.chunks_exact_mut(4).zip(m) {
-                for c in p.iter_mut() {
-                    *c = ((*c as u32 * v as u32 + 127) / 255) as u8;
-                }
-            }
-        }
         unpremultiply(&mut buf);
-        blobs.push([3usize, 0, 1, 2].map(|ch| {
+        let chans = [(-1i16, 3usize), (0, 0), (1, 1), (2, 2)].map(|(id, ch)| {
             counts.clear();
             let mut data = Vec::new();
             rle_rows(&buf, w as usize, ch, &mut row, &mut counts, &mut data);
@@ -447,8 +520,9 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             be16(&mut c, 1);
             c.extend_from_slice(&counts);
             c.extend_from_slice(&data);
-            c
-        }));
+            (id, c)
+        });
+        blobs.push(chans.into_iter().chain(mask).collect());
     }
     drop(buf);
 
@@ -484,14 +558,16 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         };
         // Groups and their end markers carry no pixels.
         let pixels = if section.is_none() { pixel_blobs.next() } else { None };
-        let (bh, bw) = if pixels.is_some() { (h, w) } else { (0, 0) };
+        let adjust = l.and_then(|l| l.adjust.as_ref());
+        let (bh, bw) = if pixels.is_some() && adjust.is_none() { (h, w) } else { (0, 0) };
         for v in [0u32, 0, bh, bw] {
             be32(&mut info, v);
         }
-        be16(&mut info, 4);
-        for (k, id) in [-1i16, 0, 1, 2].into_iter().enumerate() {
+        be16(&mut info, pixels.map_or(4, Vec::len) as u16);
+        for k in 0..pixels.map_or(4, Vec::len) {
+            let (id, len) = pixels.map_or((k as i16 - 1, 2), |b| (b[k].0, b[k].1.len()));
             info.extend_from_slice(&id.to_be_bytes());
-            be32(&mut info, pixels.map_or(2, |b| b[k].len() as u32));
+            be32(&mut info, len as u32);
         }
         info.extend_from_slice(b"8BIM");
         info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend).unwrap_or(0).min(LAST_BLEND) as usize]);
@@ -506,6 +582,9 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         if l.is_some_and(|l| !l.visible) {
             flags |= 2;
         }
+        if adjust.is_some() {
+            flags |= 0b11000; // the (empty) pixels do not matter
+        }
         info.push(flags);
         info.push(0);
         let name: Vec<u8> = l.map(|l| l.name.as_str()).unwrap_or("</Layer group>").bytes().filter(|b| b.is_ascii()).take(255).collect();
@@ -516,7 +595,8 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         }
         // Section divider ("lsct"): 1 open group, 2 closed group, 3 end of a group.
         let lsct: Vec<u8> = match section {
-            None => Vec::new(),
+            // Its layer style goes in the same place.
+            None => crate::stylepsd::block(l.and_then(|l| l.extra.style.as_ref())),
             Some(kind) => {
                 let mut s = Vec::with_capacity(24);
                 s.extend_from_slice(b"8BIMlsct");
@@ -533,13 +613,31 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
                 s
             }
         };
-        be32(&mut info, 8 + pascal.len() as u32 + lsct.len() as u32);
-        be32(&mut info, 0);
+        // The mask's place (the whole picture), white around it, and whether it is off.
+        let mut mask = Vec::new();
+        if let Some(l) = l.filter(|l| pixels.is_some() && l.mask.is_some()) {
+            for v in [0, 0, h, w] {
+                be32(&mut mask, v);
+            }
+            mask.extend_from_slice(&[255, if l.mask_on { 0 } else { 2 }, 0, 0]);
+        }
+        let mut block = Vec::new();
+        if let Some(a) = adjust {
+            let (key, data) = crate::psd_adjust::encode(a);
+            block.extend_from_slice(b"8BIM");
+            block.extend_from_slice(key);
+            be32(&mut block, data.len() as u32);
+            block.extend_from_slice(&data);
+        }
+        be32(&mut info, (8 + mask.len() + pascal.len() + lsct.len() + block.len()) as u32);
+        be32(&mut info, mask.len() as u32);
+        info.extend_from_slice(&mask);
         be32(&mut info, 0);
         info.extend_from_slice(&pascal);
         info.extend_from_slice(&lsct);
+        info.extend_from_slice(&block);
     }
-    let blob_len: usize = blobs.iter().flatten().map(Vec::len).sum::<usize>() + 8 * (recs.len() - blobs.len());
+    let blob_len: usize = blobs.iter().flatten().map(|b| b.1.len()).sum::<usize>() + 8 * (recs.len() - blobs.len());
     let pad = (info.len() + blob_len) % 2;
     let section = info.len() + blob_len + pad;
     if section as u64 + 8 > u32::MAX as u64 {
@@ -563,7 +661,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         for rec in &recs {
             match rec {
                 Rec::Pixels(_) => {
-                    for c in pixel_blobs.next().into_iter().flatten() {
+                    for (_, c) in pixel_blobs.next().into_iter().flatten() {
                         f.write_all(c)?;
                     }
                 }
@@ -627,7 +725,7 @@ impl<'a> Rd<'a> {
     }
 }
 
-fn blend_from_key(k: &[u8; 4]) -> u32 {
+pub(crate) fn blend_from_key(k: &[u8; 4]) -> u32 {
     PSD_KEYS.iter().position(|p| *p == k).unwrap_or(0) as u32
 }
 
@@ -648,9 +746,33 @@ struct PsdRecord {
     section: u32,
     section_blend: Option<[u8; 4]>,
     lspf: Option<u32>,
+    mask: Option<PsdMask>,
+    adjust: Option<crate::psd_adjust::Found>,
+    extra: crate::extras::Extras,
 }
 
-fn parse_psd_record(r: &mut Rd) -> Result<PsdRecord, String> {
+/// Where a layer's mask lies, its value around that, and whether it is switched off.
+struct PsdMask {
+    rect: [i32; 4],
+    around: u8,
+    off: bool,
+}
+
+/// A layer mask as an RLE packed channel.
+fn mask_channel(m: &[u8], w: usize) -> Vec<u8> {
+    let rows = m.len() / w;
+    let mut out = vec![0; 2 + rows * 2];
+    out[1] = 1;
+    for (y, row) in m.chunks_exact(w).enumerate() {
+        let at = out.len();
+        pack_row(row, &mut out);
+        let n = (out.len() - at) as u16;
+        out[2 + y * 2..4 + y * 2].copy_from_slice(&n.to_be_bytes());
+    }
+    out
+}
+
+fn parse_psd_record(r: &mut Rd, gray: bool) -> Result<PsdRecord, String> {
     let mut rect = [0i32; 4];
     for v in &mut rect {
         *v = r.u32()? as i32;
@@ -675,7 +797,13 @@ fn parse_psd_record(r: &mut Rd) -> Result<PsdRecord, String> {
     let extra_len = r.u32()? as usize;
     let mut x = Rd::new(r.take(extra_len)?);
     let mask_len = x.u32()? as usize;
-    x.take(mask_len)?;
+    let mut m = Rd::new(x.take(mask_len)?);
+    let mask = if mask_len >= 18 {
+        let rect = [m.u32()?, m.u32()?, m.u32()?, m.u32()?].map(|v| v as i32);
+        Some(PsdMask { rect, around: m.u8()?, off: m.u8()? & 2 != 0 })
+    } else {
+        None
+    };
     let ranges_len = x.u32()? as usize;
     x.take(ranges_len)?;
     let name_len = x.u8()? as usize;
@@ -686,7 +814,8 @@ fn parse_psd_record(r: &mut Rd) -> Result<PsdRecord, String> {
         Ok(s) => s.to_string(),
         Err(_) => raw.iter().map(|&b| b as char).collect(),
     };
-    let (mut section, mut section_blend, mut lspf) = (0, None, None);
+    let (mut section, mut section_blend, mut lspf, mut adjust) = (0, None, None, None);
+    let (mut extra, mut fx_rank) = (crate::extras::Extras::default(), 0);
     while x.left() >= 12 {
         let sig = x.take(4)?;
         if sig != b"8BIM" && sig != b"8B64" {
@@ -714,12 +843,18 @@ fn parse_psd_record(r: &mut Rd) -> Result<PsdRecord, String> {
                 }
             }
             b"lspf" if d.len() >= 4 => lspf = Some(be32(d)),
-            _ => {}
+            _ => {
+                if let Some(a) = crate::psd_adjust::decode(&key, d, gray, adjust.as_ref()) {
+                    adjust = Some(a);
+                } else {
+                    crate::stylepsd::take_block(&key, d, &mut fx_rank, &mut extra);
+                }
+            }
         }
         x.skip_block_pad();
     }
     let [top, left, bottom, right] = rect;
-    Ok(PsdRecord { top, left, bottom, right, chans, blend, opacity, clipping, flags, name, section, section_blend, lspf })
+    Ok(PsdRecord { top, left, bottom, right, chans, blend, opacity, clipping, flags, name, section, section_blend, lspf, mask, adjust, extra })
 }
 
 /// Where a channel plane lands on the canvas.
@@ -732,6 +867,8 @@ struct Place {
     bpc: usize,
     w: usize,
     h: usize,
+    /// Bytes per pixel of the target: 4 for a layer, 1 for a mask.
+    step: usize,
 }
 
 impl Place {
@@ -740,7 +877,7 @@ impl Place {
         (cy >= 0 && cy < self.h as i64).then_some(cy as usize)
     }
 
-    /// Writes one decoded row into every byte offset of `offs` inside the RGBA canvas,
+    /// Writes one decoded row into every byte offset of `offs` inside the target pixels,
     /// clipped to the canvas.
     fn store_row(&self, y: usize, row: &[u8], dst: &mut [u8], offs: &[usize]) {
         let Some(cy) = self.row_on_canvas(y) else { return };
@@ -752,17 +889,17 @@ impl Place {
         let (x0, x1) = (x0 as usize, x1 as usize);
         let sx0 = (x0 as i64 - self.left) as usize;
         let n = x1 - x0;
-        let line = &mut dst[(cy * self.w + x0) * 4..(cy * self.w + x1) * 4];
+        let line = &mut dst[(cy * self.w + x0) * self.step..(cy * self.w + x1) * self.step];
         if self.bpc == 1 {
             let Some(src) = row.get(sx0..sx0 + n) else { return };
-            for (px, &v) in line.chunks_exact_mut(4).zip(src) {
+            for (px, &v) in line.chunks_exact_mut(self.step).zip(src) {
                 for &o in offs {
                     px[o] = v;
                 }
             }
         } else {
             let Some(src) = row.get(sx0 * 2..(sx0 + n) * 2) else { return };
-            for (px, s) in line.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
+            for (px, s) in line.chunks_exact_mut(self.step).zip(src.chunks_exact(2)) {
                 let v = ((u16::from_be_bytes([s[0], s[1]]) as u32 * 255 + 32767) / 65535) as u8;
                 for &o in offs {
                     px[o] = v;
@@ -925,14 +1062,14 @@ fn find_layer_info(lm: &[u8]) -> Option<&[u8]> {
 
 /// Reads all layers into `layers` (bottom to top, groups rebuilt from the section
 /// dividers). Returns true when the merged image's first extra channel is transparency.
-fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers: &mut Vec<LayerData>) -> Result<bool, String> {
+fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers: &mut Vec<LayerData>, notes: &mut Notes) -> Result<bool, String> {
     let mut r = Rd::new(li);
     let count = r.u16()? as i16;
     let n = count.unsigned_abs() as usize;
     if n > 4000 {
         return Err("PSD has too many layers".into());
     }
-    let recs = (0..n).map(|_| parse_psd_record(&mut r)).collect::<Result<Vec<_>, _>>()?;
+    let recs = (0..n).map(|_| parse_psd_record(&mut r, gray)).collect::<Result<Vec<_>, _>>()?;
     let pixel_layers = recs.iter().filter(|rc| !matches!(rc.section, 1..=3)).count();
     if pixel_layers as u64 * (w * h * 4) as u64 > 16 << 30 {
         return Err("PSD is too large to open".into());
@@ -951,6 +1088,9 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
             if rec.section == 3 {
                 open.push(Vec::new());
                 continue;
+            }
+            if rec.mask.is_some() {
+                notes.add("a group's mask");
             }
             let idx = layers.len();
             for c in open.pop().unwrap_or_default() {
@@ -974,6 +1114,11 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
                 open: rec.section == 1,
                 parent: None,
                 rgba: Vec::new(),
+                extra: crate::extras::Extras {
+                    // Effects on a whole group are not there yet.
+                    lost: if rec.extra.style.is_some() { vec!["styles on groups"] } else { Vec::new() },
+                    ..Default::default()
+                },
             });
             if let Some(top) = open.last_mut() {
                 top.push(idx);
@@ -984,13 +1129,32 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
         if !(0..=300_000).contains(&lw) || !(0..=300_000).contains(&lh) {
             return Err("PSD layer bounds are damaged".into());
         }
-        let pl = Place { left: rec.left as i64, top: rec.top as i64, lw: lw as usize, lh: lh as usize, bpc, w, h };
-        let mut rgba = vec![0u8; w * h * 4];
-        let mut has_alpha = false;
+        let pl = Place { left: rec.left as i64, top: rec.top as i64, lw: lw as usize, lh: lh as usize, bpc, w, h, step: 4 };
+        let adjust = match &rec.adjust {
+            Some(Found::Yes(a, note)) => {
+                note.iter().for_each(|n| notes.add(*n));
+                Some(a.clone())
+            }
+            Some(Found::Unknown(name)) => {
+                notes.add(format!("a {name} layer"));
+                for &(_, len) in &rec.chans {
+                    r.take(len)?;
+                }
+                continue;
+            }
+            None => None,
+        };
+        let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * 4 }];
+        let mut has_alpha = adjust.is_some();
+        let mut mask = None;
         for &(id, len) in &rec.chans {
             let data = r.take(len)?;
+            if let (-2, Some(m)) = (id, &rec.mask) {
+                mask = Some(read_psd_mask(data, m, bpc, w, h, &mut scratch)?);
+                continue;
+            }
             let offs = channel_offsets(id, gray);
-            if offs.is_empty() || data.len() < 2 {
+            if offs.is_empty() || data.len() < 2 || adjust.is_some() {
                 continue;
             }
             has_alpha |= id == -1;
@@ -1014,9 +1178,9 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
         premultiply(&mut rgba);
         let idx = layers.len();
         layers.push(LayerData {
-            mask: None,
-            mask_on: true,
-            adjust: None,
+            mask,
+            mask_on: rec.mask.as_ref().is_none_or(|m| !m.off),
+            adjust,
             name: rec.name.clone(),
             opacity,
             blend: blend_from_key(&rec.blend),
@@ -1027,12 +1191,32 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
             open: true,
             parent: None,
             rgba,
+            extra: rec.extra.clone(),
         });
         if let Some(top) = open.last_mut() {
             top.push(idx);
         }
     }
     Ok(count < 0)
+}
+
+/// A layer mask, laid onto a picture sized grey buffer.
+fn read_psd_mask(data: &[u8], m: &PsdMask, bpc: usize, w: usize, h: usize, scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut out = vec![m.around; w * h];
+    let [top, left, bottom, right] = m.rect.map(i64::from);
+    let (lw, lh) = (right - left, bottom - top);
+    if !(0..=300_000).contains(&lw) || !(0..=300_000).contains(&lh) {
+        return Err("PSD mask bounds are damaged".into());
+    }
+    if data.len() < 2 || lw == 0 || lh == 0 {
+        return Ok(out);
+    }
+    let pl = Place { left, top, lw: lw as usize, lh: lh as usize, bpc, w, h, step: 1 };
+    let comp = u16::from_be_bytes([data[0], data[1]]);
+    let rest = &data[2..];
+    let (counts, body) = if comp == 1 { rest.split_at((pl.lh * 2).min(rest.len())) } else { (&[][..], rest) };
+    decode_plane(comp, counts, body, &pl, &mut out, &[0], scratch)?;
+    Ok(out)
 }
 
 /// The flattened image at the end of the file as one layer.
@@ -1048,7 +1232,7 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
     if used < colour {
         return Err("PSD merged image has too few channels".into());
     }
-    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h };
+    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h, step: 4 };
     let mut rgba = vec![0u8; w * h * 4];
     let counts = if comp == 1 { r.take(nch * h * 2)? } else { &[][..] };
     let mut scratch = Vec::new();
@@ -1086,17 +1270,19 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
         open: true,
         parent: None,
         rgba,
+        extra: Default::default(),
     })
 }
 
 /// Opens a Photoshop file: 8 or 16 bit RGB or Grayscale, raw or RLE channels, layers with
 /// groups. Without layers the flattened image becomes a single "Background" layer.
-pub fn load_psd(path: &Path) -> Result<DocData, String> {
+/// The notes say which of the file's layers and settings fude does not have.
+pub fn load_psd(path: &Path) -> Result<(DocData, Notes), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     parse_psd(&bytes)
 }
 
-fn parse_psd(b: &[u8]) -> Result<DocData, String> {
+fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let mut r = Rd::new(b);
     if r.take(4).ok() != Some(&b"8BPS"[..]) {
         return Err("not a PSD file".into());
@@ -1130,15 +1316,18 @@ fn parse_psd(b: &[u8]) -> Result<DocData, String> {
     let cm = r.u32()? as usize;
     r.take(cm)?;
     let res = r.u32()? as usize;
-    let color = Embedded::read(psd_profile(r.take(res)?).map(|p| p.to_vec()), gray);
+    let res = r.take(res)?;
+    let color = Embedded::read(psd_profile(res).map(|p| p.to_vec()), gray);
     let lm_len = r.u32()? as usize;
     let lm = r.take(lm_len)?;
 
     let mut layers = Vec::new();
+    let mut notes = Notes::default();
     let merged_alpha = match find_layer_info(lm) {
-        Some(li) => read_psd_layers(li, gray, bpc, w, h, &mut layers)?,
+        Some(li) => read_psd_layers(li, gray, bpc, w, h, &mut layers, &mut notes)?,
         None => false,
     };
+    crate::stylepsd::settle_light(&mut layers, res);
     if !layers.iter().any(|l| !l.group) {
         layers.push(read_psd_merged(&b[r.p..], nch, gray, merged_alpha, bpc, w, h)?);
     }
@@ -1146,7 +1335,14 @@ fn parse_psd(b: &[u8]) -> Result<DocData, String> {
     for l in &mut layers {
         color.apply(&mut l.rgba);
     }
-    Ok(DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note })
+    Ok((DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
+}
+
+/// The flat picture files fude opens, besides its own and the layered ones.
+pub const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "tif", "tiff"];
+
+pub fn is_tiff(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
 /// The ICC profile among a PSD's image resources (id 1039).
@@ -1175,8 +1371,14 @@ pub struct Picture {
     pub color: Embedded,
 }
 
-/// Loads PNG/JPEG.
+/// Loads PNG/JPEG/TIFF.
 pub fn import_image(path: &Path) -> Result<Picture, String> {
+    if is_tiff(path) {
+        let (w, h, mut rgba, icc, gray) = crate::tiff::load_with_profile(path)?;
+        let mut color = Embedded::read(icc, gray);
+        color.apply_all(&mut rgba);
+        return Ok(Picture { w, h, rgba, color });
+    }
     decode_picture(image::ImageReader::open(path).map_err(|e| e.to_string())?)
 }
 
@@ -1208,14 +1410,25 @@ pub fn ensure_ext(mut p: PathBuf, ext: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// A cut off or broken animation is named, never a reason not to open the picture.
+    #[test]
+    fn damaged_animation_is_left_out() {
+        for b in [&b"ANIM\xff\0\0\0xx"[..], b"ANIM\x02\0\0\0xx", b"ANIM"] {
+            let (e, note) = super::Extra::read(b, 4, 4, 1);
+            assert!(e.anim.is_none() && note.is_some());
+        }
+        let (e, note) = super::Extra::read(b"NEXT\0\0\0\0tail", 4, 4, 1);
+        assert!(e.anim.is_none() && note.is_none());
+    }
+
     use super::*;
 
     fn layer(name: &str, opacity: f32, blend: u32, visible: bool, clip: bool, parent: Option<usize>, rgba: Vec<u8>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true, adjust: None }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true, adjust: None, extra: Default::default() }
     }
 
     fn group(name: &str, opacity: f32, blend: u32, visible: bool, open: bool, parent: Option<usize>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true, adjust: None }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true, adjust: None, extra: Default::default() }
     }
 
     /// Straight colour pattern with alpha 0, partial and full, returned premultiplied.
@@ -1253,7 +1466,34 @@ mod tests {
     }
 
     #[test]
-    fn psd_export_bakes_a_mask_in() {
+    fn psd_keeps_masks_and_adjustment_layers() {
+        use crate::adjust::Adjust;
+        let (w, h) = (300u32, 5u32);
+        let mask: Vec<u8> = (0..w * h).map(|i| if i % 7 < 3 { 255 } else { (i / 4) as u8 }).collect();
+        let mut a = layer("Off", 1.0, 0, true, false, None, pattern(w, h, 1));
+        a.mask = Some(mask.clone());
+        a.mask_on = false;
+        let mut b = layer("Levels", 0.5, 1, true, true, None, Vec::new());
+        b.adjust = Some(Adjust::Levels([9.0, 200.0, 1.5, 0.0, 255.0]));
+        b.mask = Some(mask.clone());
+        let mut c = layer("Invert", 1.0, 0, false, false, None, Vec::new());
+        c.adjust = Some(Adjust::Invert);
+        let doc = DocData { w, h, active: 0, layers: vec![a, b, c], ..Default::default() };
+        let path = temp("adjust");
+        export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
+        let back = load_psd(&path);
+        let _ = std::fs::remove_file(&path);
+        let (back, notes) = back.unwrap();
+        assert!(notes.text().is_none());
+        assert_eq!(back.layers.len(), 3);
+        for (x, y) in doc.layers.iter().zip(&back.layers) {
+            assert_eq!((&x.name, &x.adjust, x.mask_on, x.blend, x.clip, x.visible), (&y.name, &y.adjust, y.mask_on, y.blend, y.clip, y.visible));
+            assert!(x.mask == y.mask && x.rgba.len() == y.rgba.len());
+        }
+    }
+
+    #[test]
+    fn psd_keeps_a_mask() {
         let (w, h) = (2u32, 1u32);
         let mut a = layer("Masked", 1.0, 0, true, false, None, vec![255, 0, 0, 255, 255, 0, 0, 255]);
         a.mask = Some(vec![255, 0]);
@@ -1262,7 +1502,8 @@ mod tests {
         export_psd(&path, &doc, vec![255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
         let back = load_psd(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        assert_eq!(back.layers[0].rgba, [255, 0, 0, 255, 0, 0, 0, 0]);
+        assert_eq!(back.0.layers[0].rgba, [255, 0, 0, 255, 255, 0, 0, 255]);
+        assert_eq!(back.0.layers[0].mask.as_deref(), Some(&[255, 0][..]));
     }
 
     #[test]
@@ -1299,7 +1540,7 @@ mod tests {
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
         let _ = std::fs::remove_file(&path);
-        let modes: Vec<u32> = back.unwrap().layers.iter().map(|l| l.blend).collect();
+        let modes: Vec<u32> = back.unwrap().0.layers.iter().map(|l| l.blend).collect();
         assert_eq!(modes, (0..=LAST_BLEND).collect::<Vec<_>>());
     }
 
@@ -1310,6 +1551,7 @@ mod tests {
         let mut detail = layer("Detail", 0.25, 3, true, true, Some(2), pattern(w, h, 3));
         detail.lock_alpha = true;
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 0,
@@ -1328,7 +1570,7 @@ mod tests {
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
         let _ = std::fs::remove_file(&path);
-        let back = back.unwrap();
+        let back = back.unwrap().0;
         assert_eq!((back.w, back.h), (w, h));
         assert_eq!(back.layers.len(), doc.layers.len());
         assert_eq!(back.active, 5);
@@ -1477,7 +1719,7 @@ mod tests {
         be16(&mut f, 0);
         f.extend(std::iter::repeat_n(0, (w * h * 3) as usize));
 
-        let doc = parse_psd(&f).unwrap();
+        let doc = parse_psd(&f).unwrap().0;
         assert_eq!(doc.layers.len(), 1);
         let l = &doc.layers[0];
         assert_eq!(l.name, "Ebene \u{e4}");
@@ -1558,7 +1800,7 @@ mod tests {
         let gg: [&[u8]; 2] = [&[1, 2, 3], &[255, 0, 255]];
         let bb: [&[u8]; 2] = [&[9, 9, 9], &[100, 50, 25]];
         let chans = vec![(-1, zip_channel(&a, true, 1)), (0, zip_channel(&rr, false, 1)), (1, zip_channel(&gg, true, 1)), (2, zip_channel(&bb, false, 1))];
-        let doc = parse_psd(&one_layer_psd(3, 2, 8, &chans)).unwrap();
+        let doc = parse_psd(&one_layer_psd(3, 2, 8, &chans)).unwrap().0;
         let mut want = Vec::new();
         for y in 0..2 {
             for x in 0..3 {
@@ -1580,7 +1822,7 @@ mod tests {
             (1, zip_channel(&[&rest], true, 2)),
             (2, zip_channel(&[&rest], false, 2)),
         ];
-        let doc = parse_psd(&one_layer_psd(2, 1, 16, &chans)).unwrap();
+        let doc = parse_psd(&one_layer_psd(2, 1, 16, &chans)).unwrap().0;
         assert_eq!(doc.layers[0].rgba, [0, 255, 255, 255, 128, 1, 1, 255]);
 
         // Cut short: an error, not a panic.
@@ -1607,7 +1849,7 @@ mod tests {
         be16(&mut f, 1);
         f.extend(counts);
         f.extend(data);
-        let doc = parse_psd(&f).unwrap();
+        let doc = parse_psd(&f).unwrap().0;
         assert_eq!(doc.layers.len(), 1);
         assert_eq!(doc.layers[0].name, "Background");
         assert_eq!(doc.layers[0].rgba, [10, 1, 255, 255, 20, 1, 0, 255, 30, 2, 9, 255, 30, 3, 9, 255]);
@@ -1620,7 +1862,7 @@ mod tests {
         be32(&mut f, 0);
         be16(&mut f, 0);
         f.extend_from_slice(&[0xff, 0xff, 0x80, 0x00]);
-        let doc = parse_psd(&f).unwrap();
+        let doc = parse_psd(&f).unwrap().0;
         assert_eq!(doc.layers[0].rgba, [255, 255, 255, 255, 128, 128, 128, 255]);
     }
 

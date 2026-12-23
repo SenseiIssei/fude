@@ -58,13 +58,13 @@ Every pen sample goes straight into the frame: from the input event to the finis
   <img src="docs/readme/features-light.svg" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
 </picture>
 
-- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, paper grain, scatter and jitter, your own tip images, a stabiliser and a pulled string stabiliser, and a mirror mode.
+- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, dual brushes, paper textures with nine modes, scatter and jitter, your own tip images, a stabiliser and a pulled string stabiliser, and a mirror mode.
 - **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser or rotate.
-- **Layers** with groups, 14 blend modes, opacity, alpha lock, clipping masks and layer masks.
+- **Layers** with groups, 27 blend modes, opacity, alpha lock, clipping masks and layer masks.
 - **Adjustment layers** that change nothing for good: levels, curves, hue and saturation, brightness and contrast, invert, posterize, gradient map and black and white, each with its own mask.
-- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, lasso, magic wand, grow, shrink and feather, free transform, perspective, warp and liquify, text (Japanese included), guides, vanishing point snapping, a navigator and a reference image panel that picks colours on click.
+- **Tools**: fill that closes gaps in line art, lasso fill, gradient, line and shapes, eyedropper, rectangle and ellipse selection, lasso, magic wand, clone stamp, healing brush, dodge, burn and sponge, content-aware fill and patch without AI, selection by colour range, grow, shrink and feather, free transform, perspective, warp and liquify, text (Japanese included), guides, vanishing point snapping, a navigator and a reference image panel that picks colours on click.
 - **Filters and adjustments**: gaussian and motion blur, noise, unsharp mask, pixelate, gradient map, levels, curves, hue and saturation.
-- **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, RLE and ZIP compressed layers), OpenRaster in and out, Krita files in, PNG and JPEG export, image import, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
+- **Files**: its own lossless `.fude` format, layered PSD in and out (groups, blend modes, clipping, masks, adjustment layers, RLE and ZIP compressed layers), OpenRaster in and out, Krita files in, TIFF in and out, PNG and JPEG export, image import, `.gpl` palettes. A recovery copy is written every few minutes while there are unsaved changes.
 - **A calm workspace**: dark and light theme that follows Windows, docked panels you can rearrange, saved workspaces, a focus mode, interface size from 100 to 200 % and a command palette (Ctrl+Shift+P) that finds every command.
 - **Shortcuts like Photoshop or Krita**: every command (more than 130) can be bound, with a Photoshop set (default) and a Krita set. All of them are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 - **Smooth view**: zoom toward the pointer, rotate and mirror the canvas, a right-click palette for brushes and colours.
@@ -109,7 +109,8 @@ Known limits:
 - Windows only for now.
 - The exe is not signed yet, so SmartScreen may ask once before the first start.
 - Krita does not read the clipping flag of PSD files, so clipping masks from fude show up there as normal layers. fude writes them as the PSD format describes.
-- Adjustment layers are not written as layers into PSD files yet; the merged picture in the file contains their effect.
+- Adjustment layers in PSD files follow Photoshop's file format description, but have not been checked in Photoshop itself. Krita 5.3 shows them without effect, and Photoshop's own formulas differ a little for some of them (brightness / contrast, hue / saturation), so colours there can be slightly different.
+- TIFF files with JPEG or fax compression, BigTIFF and Lab colour do not open.
 - Files saved by fude 0.2 cannot be opened by fude 0.1.
 
 ## Support

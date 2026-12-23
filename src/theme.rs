@@ -408,6 +408,17 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::closed_line(vec![at(0.36, 0.36), at(0.5, 0.22), at(0.78, 0.5), at(0.64, 0.64)], s));
             p.line_segment([at(0.5, 0.36), at(0.64, 0.5)], s);
         }
+        Tool::Tone => {
+            // Dodge and burn: a disc, one half filled.
+            p.circle_stroke(at(0.5, 0.5), r.width() * 0.38, s);
+            let half: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = (i as f32 / 16.0 - 0.5) * std::f32::consts::PI;
+                    at(0.5 + 0.38 * t.cos(), 0.5 + 0.38 * t.sin())
+                })
+                .collect();
+            p.add(Shape::convex_polygon(half, col, Stroke::NONE));
+        }
         Tool::LassoFill => {
             // A lasso loop, filled.
             let pts: Vec<Pos2> = (0..28)
@@ -455,6 +466,16 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
 
 /// A flat square button with an icon: no frame until hovered, accent tint when `on`.
 pub fn icon_button(ui: &mut Ui, ic: Icon, size: f32, on: bool, tip: &str) -> Response {
+    draw_button(ui, size, on, |p, r, col| {
+        // Sun and moon carry fine detail: drawn at 16 instead of 12 they stay readable.
+        let r = if matches!(ic, Icon::Sun | Icon::Moon) { Rect::from_center_size(r.center(), vec2(1.0, 1.0) * (size * 0.67).round()) } else { r };
+        icon(p, r, ic, col)
+    })
+    .tip(tip)
+}
+
+/// The same button with a picture of its own, drawn into the square it is given.
+pub fn draw_button(ui: &mut Ui, size: f32, on: bool, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let t = th();
     let p = ui.painter();
@@ -470,10 +491,9 @@ pub fn icon_button(ui: &mut Ui, ic: Icon, size: f32, on: bool, tip: &str) -> Res
     p.rect_filled(r, CornerRadius::same(RADIUS), bg);
     let col = if on || resp.hovered() { t.text } else { t.text_dim };
     focus_ring(ui, &resp);
-    // Sun and moon carry fine detail: drawn at 16 instead of 12 they stay readable.
-    let k = if matches!(ic, Icon::Sun | Icon::Moon) { (size * 0.67).round() } else { (size * 0.5).clamp(12.0, 18.0) };
-    icon(p, Rect::from_center_size(r.center(), vec2(k, k)), ic, col);
-    resp.tip(tip)
+    let k = (size * 0.5).clamp(12.0, 18.0);
+    draw(p, Rect::from_center_size(r.center(), vec2(k, k)), col);
+    resp
 }
 
 /// A tool window tab: plain text, the open one in full colour with an accent line under it.

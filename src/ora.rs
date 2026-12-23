@@ -65,7 +65,7 @@ fn ora_op(blend: u32) -> String {
 pub struct Notes(Vec<(String, usize)>);
 
 impl Notes {
-    fn add(&mut self, what: impl Into<String>) {
+    pub fn add(&mut self, what: impl Into<String>) {
         let what = what.into();
         match self.0.iter_mut().find(|(w, _)| *w == what) {
             Some((_, n)) => *n += 1,
@@ -107,12 +107,12 @@ impl Builder {
                 l.parent = Some(gi);
             }
         }
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None, extra: Default::default() });
         gi
     }
 
     fn pixels(&mut self, name: String, opacity: f32, blend: u32, visible: bool, clip: bool, rgba: Vec<u8>, mask: Option<Vec<u8>>) -> usize {
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None, extra: Default::default() });
         self.layers.len() - 1
     }
 
@@ -158,7 +158,7 @@ impl Builder {
             }
         }
         let n = self.layers.len();
-        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None }
+        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None, extra: Default::default() }
     }
 }
 
@@ -736,8 +736,10 @@ mod tests {
             mask: None,
             mask_on: true,
             adjust: None,
+            extra: Default::default(),
         };
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 1,

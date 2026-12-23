@@ -9,10 +9,14 @@ use std::time::Instant;
 use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
+mod anim;
 #[cfg(feature = "demo")]
 mod demo;
+mod files;
+mod brushes;
 mod color;
 mod parity;
+mod styles;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -27,6 +31,21 @@ fn frame_size() -> (u32, u32) {
 
 fn set_frame_size(w: u32, h: u32) {
     FRAME.store(((w as u64) << 32) | h as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+// Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
+// documents of their own, 3 the brush and selection tools, 4 layer styles, 5 colour profiles,
+// 6 animation. The parts need nothing from
+// each other, so several processes can share the work.
+static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_part(n: u8) {
+    PART.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn part(n: u8) -> bool {
+    let p = PART.load(std::sync::atomic::Ordering::Relaxed);
+    p == 0 || p == n
 }
 
 thread_local! {
@@ -206,10 +225,48 @@ impl App {
         let _ = writeln!(
             r,
             "wintab: {}",
-            crate::pen::wintab_info().map(|(n, l)| format!("{n}, {l} pressure levels, in use: {}", self.wintab)).unwrap_or_else(|| "not available".into())
+            crate::pen::wintab_info()
+                .map(|(n, l)| format!("{n}, {l} pressure levels, in use: {}", self.wintab))
+                .unwrap_or_else(|| if crate::pen::wintab_waiting() { "waiting for the pen".into() } else { "not available".into() })
+        );
+        // Wintab waits for the pen: nothing loaded at start while Ink lists a pen, and the
+        // loader never opens it during a stroke.
+        let script = crate::penload::check_script();
+        let ink_pen = crate::pen::ink_has_pen();
+        let quiet = !ink_pen || !self.wintab || !crate::pen::wintab_in_process();
+        check(
+            &mut r,
+            script.is_none() && quiet,
+            &format!("wintab loads only after the pen shows up, between strokes (ink pen {ink_pen}, loaded {}, script {script:?})", crate::pen::wintab_in_process()),
         );
 
         self.test_frame();
+        if part(1) {
+            self.whole_app(dir, &mut r, &mut check);
+        }
+        if part(2) {
+            self.parity_files(dir, &mut r, &mut check);
+        }
+        if part(3) {
+            self.brush_tools(dir, &mut r, &mut check);
+        }
+        if part(4) {
+            self.layer_styles(dir, &mut r, &mut check);
+        }
+        if part(5) {
+            self.color_checks(dir, &mut r, &mut check);
+        }
+        if part(6) {
+            self.animation(dir, &mut r, &mut check);
+        }
+
+        let _ = writeln!(r, "\n{} checks failed", fails);
+        let _ = std::fs::write(dir.join("report.txt"), &r);
+        r
+    }
+
+    /// The app from the start screen to saved files, on one big document.
+    fn whole_app(&mut self, dir: &Path, mut r: &mut String, mut check: &mut impl FnMut(&mut String, bool, &str)) {
         check(&mut r, self.home && self.canvas.w == 16, "starts on the start screen with only a 16 x 16 placeholder canvas");
         self.new_document(2400, 1500, Some([0.97, 0.95, 0.9]));
         check(&mut r, !self.home, "new canvas leaves the start screen");
@@ -919,6 +976,7 @@ impl App {
         self.round7_features(dir, &mut r, &mut check);
         self.selection_history(&mut r, &mut check);
         self.second_view(dir, &mut r, &mut check);
+        self.assistants_and_tiles(dir, &mut r, &mut check);
 
         // Screenshots
         self.tool = Tool::Brush;
@@ -1092,12 +1150,6 @@ impl App {
             ),
         );
 
-        self.parity_files(dir, &mut r, &mut check);
-        self.color_checks(dir, &mut r, &mut check);
-
-        let _ = writeln!(r, "\n{} checks failed", fails);
-        let _ = std::fs::write(dir.join("report.txt"), &r);
-        r
     }
 
     /// Layer masks, the new filters, perspective and warp, text, tips and textures,
@@ -1530,6 +1582,10 @@ impl App {
                         self.test_frame();
                         n += 1;
                     }
+                    self.timeline.open = true;
+                    idle(self, &format!("{tag}-timeline"), &mut busy);
+                    self.timeline.open = false;
+                    n += 1;
                     let dock = self.ui.dock.encode();
                     for g in 0..3 {
                         for t in 0..self.ui.dock.groups[g].len() {
@@ -2033,6 +2089,142 @@ impl App {
         self.tool = Tool::Brush;
         self.actions.push(Action::Fit);
         self.test_frame();
+    }
+
+    /// Drawing assistants (strokes follow them, undo, moving, saving) and tile mode.
+    fn assistants_and_tiles(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::assist::Kind;
+        let doc = self.doc_size();
+        let c = [doc[0] * 0.5, doc[1] * 0.5];
+        let (persp0, snap0) = (self.persp, self.persp_snap);
+        self.persp = 0;
+        self.persp_snap = true;
+        self.actions.push(Action::ClearAssists);
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        let keep = self.brush.clone();
+        self.brush.smudge = false;
+        self.brush.size = 10.0;
+        self.brush.opacity = 1.0;
+        self.brush.flow = 1.0;
+        self.set_color([0.0, 0.0, 0.0]);
+        self.tool = Tool::Brush;
+        let a = |app: &mut App, x: f32, y: f32| app.layer_px(x as i32, y as i32)[3];
+        check(r, self.assist_begin(c).is_none() && self.guides_chunk().is_empty(), "assistants: none set costs nothing and adds nothing to the file");
+
+        // Ruler: a wavy stroke below it lands on its line.
+        self.actions.push(Action::AddAssist(Kind::Ruler));
+        self.test_frame();
+        let y = c[1] - 250.0;
+        self.canvas.assists[0].p = [[c[0] - 300.0, y], [c[0] + 300.0, y], [0.0; 2], [0.0; 2]];
+        self.test_stroke(y + 40.0, c[0] - 200.0, c[0] + 200.0, 20.0);
+        let (on, off) = (a(self, c[0], y), a(self, c[0], y + 40.0).max(a(self, c[0] + 60.0, y + 50.0)));
+        check(r, on > 200 && off == 0, &format!("ruler: the stroke follows the line ({on} on it, {off} where the pen was)"));
+        let steps = self.canvas.undo.len();
+        for _ in 0..2 {
+            self.actions.push(Action::Undo);
+        }
+        self.test_frame();
+        let gone = self.canvas.assists.is_empty();
+        for _ in 0..2 {
+            self.actions.push(Action::Redo);
+        }
+        self.test_frame();
+        check(r, gone && self.canvas.assists.len() == 1 && self.canvas.undo.len() == steps, "assistants: adding one is an undo step");
+        // Its end handle, dragged.
+        let ppp = self.ppp();
+        let _ = ppp;
+        let ptr = |app: &App, d: [f32; 2]| Pointer { pos: app.view.doc_to_screen(d, doc), pressure: 1.0, tilt: [0.0, 0.0], barrel: false, eraser: false, src: Src::Mouse(winit::event::MouseButton::Left) };
+        let from = self.canvas.assists[0].p[1];
+        let to = [from[0] + 40.0, from[1] - 30.0];
+        self.pointer_down(ptr(self, from));
+        self.pointer_move(ptr(self, to));
+        self.pointer_up(ptr(self, to));
+        self.test_frame();
+        let moved = self.canvas.assists[0].p[1];
+        check(
+            r,
+            (moved[0] - to[0]).abs() < 1.0 && (moved[1] - to[1]).abs() < 1.0 && self.canvas.undo.last().map(|e| e.label) == Some("Move assistant") && a(self, to[0], to[1]) == 0,
+            "assistants: a handle drags without painting, as one undo step",
+        );
+
+        // Ellipse: a straight stroke inside it is pulled onto the curve.
+        self.actions.push(Action::ClearAssists);
+        self.actions.push(Action::AddAssist(Kind::Ellipse));
+        self.test_frame();
+        let e = [c[0], c[1] + 120.0];
+        self.canvas.assists[0].p = [[e[0] - 200.0, e[1]], [e[0] + 200.0, e[1]], [e[0], e[1] - 120.0], [0.0; 2]];
+        self.test_stroke(e[1] - 100.0, e[0] - 90.0, e[0] + 90.0, 0.0);
+        let (on, off) = (a(self, e[0], e[1] - 120.0), a(self, e[0], e[1] - 100.0));
+        check(r, on > 100 && off == 0, &format!("ellipse: the stroke follows the ellipse ({on} on it, {off} where the pen was)"));
+        // Concentric: one through where the stroke starts, half the size here.
+        self.canvas.assists[0].kind = Kind::Concentric;
+        self.test_stroke(e[1] - 60.0, e[0] - 90.0, e[0] + 90.0, 0.0);
+        let f = ((90.0f32 / 200.0).powi(2) + (60.0f32 / 120.0).powi(2)).sqrt();
+        let yc = e[1] - 120.0 * f * (1.0 - (50.0 / (200.0 * f)).powi(2)).sqrt();
+        let (on, off) = (a(self, e[0] + 50.0, yc), a(self, e[0] + 50.0, e[1] - 60.0));
+        check(r, on > 100 && off == 0, &format!("concentric ellipses: the stroke follows the one through its start ({on} on it, {off} where the pen was)"));
+        // Curve.
+        self.actions.push(Action::ClearAssists);
+        self.actions.push(Action::AddAssist(Kind::Curve));
+        self.test_frame();
+        let y2 = c[1] + 380.0;
+        self.canvas.assists[0].p = [[c[0] - 200.0, y2], [c[0] - 60.0, y2 - 150.0], [c[0] + 60.0, y2 + 150.0], [c[0] + 200.0, y2]];
+        self.test_stroke(y2, c[0] - 180.0, c[0] + 180.0, 0.0);
+        let (on, off) = (a(self, c[0] - 98.2, y2 - 42.2), a(self, c[0] - 98.2, y2));
+        check(r, on > 100 && off == 0, &format!("curve: the stroke follows the curve ({on} on it, {off} where the pen was)"));
+        // Snapping off: the stroke goes where the pen goes.
+        self.persp_snap = false;
+        self.test_stroke(y2 + 60.0, c[0] - 100.0, c[0] + 100.0, 0.0);
+        self.persp_snap = true;
+        check(r, a(self, c[0], y2 + 60.0) > 200, "assistants: with snapping off strokes go where the pen goes");
+
+        // Tile mode: a stroke over the right edge comes back in on the left, and the view
+        // repeats the picture.
+        self.actions.push(Action::ClearAssists);
+        self.actions.push(Action::TileMode);
+        self.actions.push(Action::Fit);
+        self.set_color([1.0, 0.0, 0.0]);
+        self.test_frame();
+        self.finish_view_anim();
+        let yt = c[1] + 20.0;
+        self.test_stroke(yt, doc[0] - 40.0, doc[0] + 40.0, 0.0);
+        let frame = self.test_frame();
+        let s = self.view.doc_to_screen([doc[0] + 6.0, yt], doc);
+        let px = self.gpu.read_rgba(&frame.texture, s[0] as u32, s[1] as u32, 1, 1);
+        let red = px.len() == 4 && px[1] < 90 && px[0].max(px[2]) > 150;
+        check(
+            r,
+            self.canvas.wrap && a(self, 6.0, yt) > 150 && a(self, doc[0] - 6.0, yt) > 150 && red,
+            &format!("tile mode: the stroke wraps over the edge and the view repeats the picture ({} {} {px:?} at {s:?})", a(self, 6.0, yt), a(self, doc[0] - 6.0, yt)),
+        );
+        let _ = self.shot(&dir.join("tile-mode.png"));
+
+        // Saved with the document.
+        self.actions.push(Action::AddAssist(Kind::Curve));
+        self.actions.push(Action::AddAssist(Kind::Concentric));
+        self.actions.push(Action::AddAssist(Kind::Parallel));
+        self.test_frame();
+        let _ = self.shot(&dir.join("assistants.png"));
+        let ext = self.guides_chunk();
+        let path = dir.join("assistants.fude");
+        let doc_data = self.collect_doc();
+        let saved = crate::io::save_fude_ext(&path, &doc_data, &ext);
+        drop(doc_data);
+        let back = crate::io::load_fude_ext(&path).map(|(_, x)| x).unwrap_or_default();
+        let list = self.canvas.assists.clone();
+        self.canvas.assists.clear();
+        self.canvas.wrap = false;
+        self.load_guides_chunk(&back);
+        check(r, saved.is_ok() && back == ext && self.canvas.assists == list && self.canvas.wrap, "assistants and tile mode are saved in the .fude file");
+
+        self.actions.push(Action::TileMode);
+        self.actions.push(Action::ClearAssists);
+        self.actions.push(Action::DeleteLayer);
+        self.test_frame();
+        self.brush = keep;
+        self.persp = persp0;
+        self.persp_snap = snap0;
     }
 }
 

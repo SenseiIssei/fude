@@ -69,3 +69,19 @@ What the self test cannot do, because it needs the real window in front, a mouse
 ## Idle
 
 - [ ] With fude in the background, moving the mouse over other windows does not show CPU for fude in Task Manager.
+
+## Assistants and tile mode
+
+- [ ] View, Assistants, Ruler: a stroke anywhere lands on its line. Ellipse and curve the same; concentric ellipses follow the one through where the stroke starts.
+- [ ] Drag a round handle: the shape changes; the square moves it; dropped off the picture it goes away. Ctrl+Z brings each change back.
+- [ ] Save, close, open: the assistants and the perspective guide are still there.
+- [ ] View, Tile mode: the picture repeats around itself; a stroke over the right edge comes in on the left.
+
+## Wintab only once the pen is there (real tablet)
+
+- [ ] Start fude with `--wakes` and the pen away from the tablet: no "wintab load" line, and in Process Explorer wintab32.dll is not in the fude process.
+- [ ] Bring the pen near the tablet without touching: a "wintab load after PenSeen" line within a moment, fude does not stutter.
+- [ ] First stroke right after picking up the pen: no jump, no doubled first dab, pressure from the start. The next stroke reports 8192 levels (Pen panel).
+- [ ] Touch down without hovering first (pen straight onto the tablet): the stroke is whole, Wintab only loads after it.
+- [ ] Preferences, Tablet, Wintab off and on again: no reload while the pen is away; after it comes back, Wintab works again.
+- [ ] In the driver, switch Windows Ink off and start fude: Wintab loads at start or after the first click on the canvas, the strokes after that have pressure.

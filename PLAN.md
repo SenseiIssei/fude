@@ -257,3 +257,14 @@ Selbsttest: 1600 x 1000 und 1280 x 800 bei 150 % sowie die übrigen Größen, Le
 - Rest: wintab32.dll (Tablettreiber) setzt einen Thread-Timer im Sekundentakt, der auch nach WTClose weiterläuft, etwa 7 M Takte je Aufruf. Mit Wintab rund 190 M Takte in 20 s, ohne (wintab=0) rund 50 M. Nicht geändert, da ohne Tablett nicht prüfbar; ein Laden erst bei Stiftkontakt wäre der Weg.
 - Auswahl im Verlauf: Op::SelMask hält nur das geänderte Rechteck und die alten Umrisse. Q-Striche lassen sich auch nach Q zurücknehmen.
 - Zweite Ansicht: zwei Bereiche nebeneinander, beide aus demselben Composite (eine zweite Uniform und ein Scissor-Rechteck), der Bereich unter dem Zeiger ist aktiv.
+
+## Runde 9
+
+- Assistenten (assist.rs): Lineal, parallele Linien, Ellipse, konzentrische Ellipse, Kurve. Gehören zum Dokument (Canvas.assists), jede Änderung ist ein Op::Assist. Ein Strich folgt dem Assistenten, der seinem Anfang am nächsten liegt. Gespeichert als Block "ASST" nach den Ebenen der .fude-Datei (Tag, Länge, Daten), zusammen mit Perspektive und Kachelmodus; ältere fude lesen ihn nicht. Ohne Assistenten, Perspektive und Kachelmodus wird nichts geschrieben.
+- Kachelmodus (tile.rs): der View-Shader faltet die Koordinaten (paste.a = 2 als Schalter), jeder Tupfer über einer Kante bekommt Zwillinge auf der Gegenseite. Wischfinger und Formen wickeln nicht.
+
+## Wintab erst beim Stift
+
+- penload.rs entscheidet, pen.rs führt aus. Laden per eigener Nachricht (WM_APP), nie in einer Stiftnachricht und nie während eines Strichs; die Übergabe an Wintab bleibt an den Strichanfang gebunden (Route).
+- Rückfall: Ink listet keinen Stift (GetPointerDevices) → sofort laden wie bisher; Ink listet einen, meldet ihn aber nie → erstes Loslassen einer Maustaste auf der Leinwand ohne Ink-Kennung (GetMessageExtraInfo) lädt.
+- Leerlauf 20 s, je 4 Läufe: vorher 137 bis 156 M Takte, 27 bis 29 Timer-Nachrichten; nachher 51 bis 65 M Takte, keine.
