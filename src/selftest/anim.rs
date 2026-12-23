@@ -35,6 +35,7 @@ impl App {
         self.anim_files(dir, r, check);
         self.anim_colors(dir, r, check);
         self.anim_styles(dir, r, check);
+        self.anim_kinds(dir, r, check);
         self.anim_play(dir, r, check);
         self.anim_ui(dir, r, check);
         self.stop_playing();
@@ -482,6 +483,73 @@ impl App {
     }
 
     /// Layer styles, masks and adjustment layers follow the frames.
+    /// Fill, file and shape layers have no frames of their own, but stand still between
+    /// animated layers and can be turned into pixels that do.
+    fn anim_kinds(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::fill::Fill;
+        use crate::vector::{Path as Shape, Vector};
+        let file = dir.join("still.png");
+        let _ = image::save_buffer(&file, &[90u8, 160, 30, 255].repeat(64 * 64), 64, 64, image::ExtendedColorType::Rgba8);
+        let mut bad = Vec::new();
+        for kind in ["fill", "file", "shape"] {
+            self.new_document(256, 192, Some([1.0; 3]));
+            self.test_frame();
+            match kind {
+                "fill" => self.canvas.add_fill(&self.gpu, Fill::Color([0.2, 0.4, 0.6])),
+                "file" => self.place_file(&file),
+                _ => {
+                    let v = Vector { paths: vec![Shape::rect([60.0, 60.0], [200.0, 150.0])], fill_on: true, fill: [0.6, 0.2, 0.3], ..Default::default() };
+                    self.canvas.add_vector(&self.gpu, v);
+                }
+            }
+            self.test_frame();
+            let still = self.canvas.active;
+            let steps = self.canvas.undo.len();
+            for c in [Cmd::Animate, Cmd::New, Cmd::Duplicate] {
+                self.status.clear();
+                self.cmd(c);
+                if !self.status.contains("Rasterize") || self.canvas.anim.is_some() || self.canvas.undo.len() != steps {
+                    bad.push(format!("{kind}: {c:?} says {:?}", self.status));
+                }
+            }
+            // An animated layer above that shows only where the still one is.
+            let base = self.comp_px(128, 96);
+            self.act(Action::NewLayer);
+            self.fill_rect([100.0, 0.0], [160.0, 192.0], [0.0; 3]);
+            self.cmd(Cmd::New);
+            self.act(Action::ToggleClip);
+            let seen = [0, 1].map(|f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                (self.comp_px(128, 96), self.comp_px(128, 4))
+            });
+            let outside = if kind == "fill" { [0, 0, 0, 255] } else { [255; 4] };
+            if seen[0] != ([0, 0, 0, 255], outside) || seen[1].0 != base {
+                bad.push(format!("{kind}: frames show {seen:?}, {base:?} below"));
+            }
+            // As pixels it can have frames.
+            self.canvas.active = still;
+            self.act(Action::RasterizeLayer);
+            self.cmd(Cmd::New);
+            let framed = self.canvas.active_layer().is_some_and(|l| l.track.is_some());
+            let at = self.canvas.anim.as_ref().map_or(0, |a| a.frame);
+            let empty = self.layer_px(128, 96)[3] == 0;
+            self.canvas.anim_goto(&self.gpu, 0);
+            if !framed || at == 0 || !empty || self.layer_px(128, 96)[3] != 255 {
+                bad.push(format!("{kind}: rasterized frames {framed} {at} {empty}"));
+            }
+        }
+        check(r, bad.is_empty(), &format!("animation: fill, file and shape layers stand still, say so, carry clipped frames and get frames once rasterized ({bad:?})"));
+        // Turning a style into pixels would reach only the drawing shown.
+        self.canvas.apply_style(Some(crate::style::Style { on: true, ..Default::default() }), "Layer style");
+        let mut s = crate::style::Style::default();
+        s.fx[crate::style::STROKE].on = true;
+        self.canvas.apply_style(Some(s), "Layer style");
+        self.status.clear();
+        self.act(Action::RasterizeStyle);
+        let kept = self.canvas.active_style().is_some() && self.status.contains("Stop animating");
+        check(r, kept, &format!("animation: a style on an animated layer is not turned into pixels of one frame ({})", self.status));
+    }
+
     fn anim_styles(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         use crate::anim::Ready;
         use crate::style;

@@ -14,6 +14,7 @@ use crate::canvas::{Canvas, IRect, Layer, Op, Selection, StrokeStyle};
 use crate::clone::Source;
 use crate::dynamics::{DynColors, Wants};
 use crate::dual::DualStyle;
+use crate::fill::Fill;
 use crate::gpu::{Gpu, StampInstance, Tex};
 use crate::icc::{DocProfile, Profile};
 use crate::pack::{Cel, take, take_u32};
@@ -42,6 +43,9 @@ fn is_stroke(kind: u8) -> bool {
     matches!(kind, STROKE | SMUDGE | TONE)
 }
 
+/// Instead of a length: this part of the layer is as it was.
+const SAME: u32 = u32::MAX;
+
 /// Strokes are numbered through all documents, so a step in the history can never be taken
 /// for a stroke of another recording.
 static NEXT_STROKE: AtomicU32 = AtomicU32::new(1);
@@ -66,10 +70,11 @@ struct Known {
     parent: u32,
     opacity: f32,
     blend: u32,
-    /// Visible, lock alpha, clip, group, mask, mask on.
+    /// Visible, lock alpha, clip, group, mask, mask on, fill layer.
     flags: u8,
     adjust: Vec<u8>,
     style: Vec<u8>,
+    fill: Option<Fill>,
 }
 
 /// A spot to write down before the picture changes again.
@@ -328,6 +333,8 @@ impl Rec {
                     self.spot(*layer, *mask, IRect::new(*x as i32, *y as i32, (x + tex.w) as i32, (y + tex.h) as i32));
                 }
                 Op::Mask { id, .. } => self.spot(*id, true, full),
+                // The film knows file and shape layers by their pixels.
+                Op::Source { id, .. } => self.spot(*id, false, full),
                 _ => {}
             }
         }
@@ -336,7 +343,7 @@ impl Rec {
 
 /// A layer's settings as the recording stores them.
 fn known(l: &Layer, num: u32, parent: u32) -> Known {
-    let flags = [l.visible, l.lock_alpha, l.clip, l.group, l.mask.is_some(), l.mask_on];
+    let flags = [l.visible, l.lock_alpha, l.clip, l.group, l.mask.is_some(), l.mask_on, l.fill.is_some()];
     Known {
         num,
         id: l.id,
@@ -346,6 +353,7 @@ fn known(l: &Layer, num: u32, parent: u32) -> Known {
         flags: flags.iter().enumerate().fold(0, |f, (k, &on)| f | (on as u8) << k),
         adjust: l.adjust.as_ref().map(|a| a.encode()).unwrap_or_default(),
         style: l.style.as_ref().map(|s| s.set.encode()).unwrap_or_default(),
+        fill: l.fill.as_deref().cloned(),
     }
 }
 
@@ -414,7 +422,7 @@ impl Canvas {
         if now != r.known {
             for k in &now {
                 let old = r.known.iter().find(|o| o.num == k.num).map(|o| o.flags);
-                if k.flags & 8 == 0 && k.adjust.is_empty() && old.is_none() {
+                if k.flags & (8 | 64) == 0 && k.adjust.is_empty() && old.is_none() {
                     r.spots.retain(|s| s.layer != k.id);
                     r.spot(k.id, false, full);
                 }
@@ -422,6 +430,7 @@ impl Canvas {
                     r.spot(k.id, true, full);
                 }
             }
+            let before = std::mem::take(&mut r.known);
             r.event(LAYERS, |o| {
                 put(o, now.len() as u32);
                 for k in &now {
@@ -433,6 +442,16 @@ impl Canvas {
                     for part in [&k.adjust, &k.style] {
                         put(o, part.len() as u32);
                         o.extend_from_slice(part);
+                    }
+                    if let Some(f) = &k.fill {
+                        // A pattern can hold a big picture, so only what changed is written.
+                        if before.iter().any(|b| b.num == k.num && b.fill == k.fill) {
+                            put(o, SAME);
+                        } else {
+                            let f = f.encode();
+                            put(o, f.len() as u32);
+                            o.extend_from_slice(&f);
+                        }
                     }
                 }
             });
@@ -955,9 +974,18 @@ impl Replay {
             let adjust = take(b, len)?;
             let len2 = take_u32(b)? as usize;
             let look = take(b, len2)?;
+            let fill = match flags & 64 != 0 {
+                true => Some(take_u32(b)?).filter(|&n| n != SAME),
+                false => None,
+            };
+            let fill = match fill {
+                Some(n) => Some(Fill::decode(take(b, n as usize)?)?),
+                None => None,
+            };
             let mut l = match old.iter().position(|l| l.id == num as u64) {
                 Some(k) => old.swap_remove(k),
                 None if flags & 8 != 0 => c.create_group(gpu, ""),
+                None if fill.is_some() => c.create_fill(gpu, "", fill.clone()?),
                 None if len > 0 => c.create_adjust(gpu, "", Adjust::decode(adjust)?),
                 None => c.create_layer(gpu, "", None),
             };
@@ -972,6 +1000,9 @@ impl Replay {
             }
             (l.id, l.parent) = (num as u64, parent as u64);
             c.layers.push(l);
+            if let Some(f) = fill {
+                c.set_fill(gpu, num as u64, f);
+            }
             c.set_style(c.layers.len() - 1, if look.is_empty() { None } else { Style::decode(look) });
         }
         // A group sits above its layers, so a damaged file cannot make a circle.

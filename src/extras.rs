@@ -1,12 +1,19 @@
 //! What a layer carries besides pixels, mask and properties, for saving and loading: its
-//! style for now. In a .fude file (from version 5 on) this is a list of tagged blocks
-//! after each layer, so a block a version does not know is skipped, not an error.
+//! style, what fills it and what it is drawn from. In a .fude file (from version 5 on)
+//! this is a list of tagged blocks after each layer, so a block a version does not know is
+//! skipped, not an error.
 
+use crate::fill::Fill;
+use crate::source::Source;
 use crate::style::Style;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub style: Option<Style>,
+    pub fill: Option<Fill>,
+    pub source: Option<Source>,
+    /// The layer is cut out by a vector shape (Photoshop files only).
+    pub shaped: bool,
     /// Effects of the style that follow the document's light direction (one bit each,
     /// Photoshop files only; settled once the direction is known).
     pub light: u8,
@@ -25,6 +32,12 @@ impl Extras {
         if let Some(s) = &self.style {
             block(b"styl", s.encode());
         }
+        if let Some(f) = &self.fill {
+            block(b"fill", f.encode());
+        }
+        if let Some(s) = &self.source {
+            block(b"srce", s.encode());
+        }
         out
     }
 
@@ -34,10 +47,44 @@ impl Extras {
         while b.len() >= 8 {
             let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
             let Some(data) = b.get(8..8usize.saturating_add(len)) else { break };
-            if &b[..4] == b"styl" {
-                e.style = Style::decode(data);
+            match &b[..4] {
+                b"styl" => e.style = Style::decode(data),
+                b"fill" => e.fill = Fill::decode(data),
+                b"srce" => e.source = Source::decode(data),
+                _ => {}
             }
             b = &b[8 + len..];
+        }
+        e
+    }
+}
+
+impl Extras {
+    /// The tagged blocks of a layer record in a Photoshop file.
+    pub fn psd_blocks(&self, masked: bool) -> Vec<u8> {
+        // The mask is part of the pixels there, which a fill made anew would not know.
+        let mut out = crate::fillpsd::block(self.fill.as_ref().filter(|_| !masked));
+        out.extend(crate::stylepsd::block(self.style.as_ref()));
+        out
+    }
+
+    /// Takes in one tagged block of a Photoshop layer record. `rank`: how new the format
+    /// of the effects read so far is.
+    pub fn take_psd(&mut self, key: &[u8; 4], d: &[u8], rank: &mut u8) {
+        match key {
+            b"SoCo" | b"GdFl" => self.fill = crate::fillpsd::read(key, d),
+            b"vmsk" | b"vsms" => self.shaped = true,
+            b"SoLd" | b"SoLE" | b"PlLd" => self.lost.push("smart objects (kept as pixels)"),
+            _ => crate::stylepsd::take_block(key, d, rank, self),
+        }
+    }
+
+    /// What of this a layer with pixels can use, once its whole record is read.
+    pub fn settled(&self) -> Self {
+        let mut e = self.clone();
+        // A shape is more than its fill: its pixels are right, a fill would cover all.
+        if e.shaped {
+            e.fill = None;
         }
         e
     }

@@ -457,7 +457,11 @@ impl Canvas {
             return self.anim_doc_cmd(cmd);
         }
         let Some(i) = self.paint_index() else {
-            return Err("Pick a layer with pixels first: groups and adjustment layers have no frames");
+            return Err(match self.active_source() {
+                Some(_) => "File and shape layers have no frames. Rasterize the layer first (Layer menu)",
+                None if self.active_fill().is_some() => "Fill layers have no frames. Rasterize the layer first (Layer menu)",
+                None => "Pick a layer with pixels first: groups and adjustment layers have no frames",
+            });
         };
         let id = self.layers[i].id;
         let still = self.layers[i].track.is_none();
@@ -700,7 +704,7 @@ impl Canvas {
     /// Takes over a timeline read from a file, after the layers are in place.
     pub fn set_anim_data(&mut self, gpu: &Gpu, data: AnimData) {
         for t in data.tracks {
-            let Some(l) = self.layers.get_mut(t.layer).filter(|l| l.pixels()) else { continue };
+            let Some(l) = self.layers.get_mut(t.layer).filter(|l| l.pixels() && l.source.is_none()) else { continue };
             let keys: Vec<Key> = t.keys.into_iter().map(|(at, c)| Key::new(at, c)).collect();
             let Some(live) = keys.get(t.live).map(|k| k.id) else { continue };
             l.track = Some(Box::new(Track { onion: t.onion, ..Track::new(keys, live) }));
