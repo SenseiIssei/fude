@@ -17,6 +17,7 @@ impl App {
     pub(super) fn file_checks(&mut self, dir: &Path, r: &mut String, check: Check) {
         self.flat_files(dir, r, check);
         self.odd_sizes(dir, r, check);
+        self.export_menu(dir, r, check);
         self.blend_keys(r, check);
     }
 
@@ -65,6 +66,37 @@ impl App {
         let cut = open(self, "cut.tif", &whole[..whole.len().min(60)]);
         let cut_ora = open(self, "cut.ora", &whole[..whole.len().min(60)]);
         check(r, [long, cut, cut_ora].iter().all(|s| *s == (5, 3, true)), "a picture too long for the graphics card and damaged files are refused, the open picture stays");
+    }
+
+    /// Every picture format of the Export menu writes what it says, by the file's first
+    /// bytes. (CMYK is checked with the colours, GIF and APNG with the animation.)
+    fn export_menu(&mut self, dir: &Path, r: &mut String, check: Check) {
+        self.new_document(64, 48, Some([0.2, 0.5, 0.8]));
+        self.test_frame();
+        let mut wrong = Vec::new();
+        for (action, _, name, ext) in crate::app::EXPORTS {
+            let p = dir.join(format!("menu.{ext}"));
+            let _ = std::fs::remove_file(&p);
+            self.export(p.clone(), ext);
+            let done = self.wait_export();
+            let b = std::fs::read(&p).unwrap_or_default();
+            let at = |i: usize, s: &[u8]| b.get(i..i + s.len()) == Some(s);
+            let right = match action {
+                Action::ExportPng => at(0, b"\x89PNG\r\n\x1a\n"),
+                Action::ExportJpeg => at(0, &[0xff, 0xd8, 0xff]),
+                Action::ExportPsd => at(0, b"8BPS\0\x01"),
+                Action::ExportOra => at(0, b"PK\x03\x04") && at(30, b"mimetypeimage/openraster"),
+                Action::ExportTiff => at(0, b"II*\0"),
+                Action::ExportWebp => at(0, b"RIFF") && at(8, b"WEBP"),
+                _ => false,
+            };
+            if !right || !done.starts_with("Exported") {
+                wrong.push(format!("{name}: {done}, starts with {:02x?}", &b[..b.len().min(12)]));
+            }
+        }
+        self.export(dir.join("menu.xyz"), "xyz");
+        let unknown = self.wait_export();
+        check(r, wrong.is_empty() && unknown.starts_with("Export failed"), &format!("all {} picture formats of the Export menu write their own kind of file {wrong:?}", crate::app::EXPORTS.len()));
     }
 
     /// Shift+Alt+letter sets the layer's blend mode, Shift+Plus and Minus step through.

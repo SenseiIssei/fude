@@ -943,12 +943,9 @@ impl App {
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
-                self.item(ui, "PNG...", "", Action::ExportPng);
-                self.item(ui, "JPEG...", "", Action::ExportJpeg);
-                self.item(ui, "Photoshop PSD...", "", Action::ExportPsd);
-                self.item(ui, "OpenRaster ORA...", "", Action::ExportOra);
-                self.item(ui, "TIFF...", "", Action::ExportTiff);
-                self.item(ui, "WebP...", "", Action::ExportWebp);
+                for (a, entry, ..) in crate::app::EXPORTS {
+                    self.item(ui, entry, "", a);
+                }
                 self.item(ui, "For print (CMYK)...", "", Action::Color(crate::color::Cmd::Press));
                 ui.separator();
                 self.item(ui, "Animation...", "", Action::ExportFrames);
