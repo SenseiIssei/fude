@@ -445,7 +445,7 @@ fn private_bytes() -> u64 {
 }
 
 /// A modal dialog in the house style: title row, then `body` with even margins.
-fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     let mut body = Some(body);
     egui::Modal::new(egui::Id::unique(id)).frame(theme::dialog_frame()).show(ctx, |ui| {
@@ -951,6 +951,9 @@ impl App {
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
+            ui.separator();
+            self.item(ui, "Assign colour profile...", "", Action::Color(crate::color::Cmd::Assign));
+            self.item(ui, "Convert to colour profile...", "", Action::Color(crate::color::Cmd::Convert));
         }));
         self.menu_key(ui, "Edit", &r.response);
         let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
@@ -2564,7 +2567,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim("sRGB  8 bit".into())).tip("Colour space and depth of the layers");
+                ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}", crate::icc::name_of(&self.canvas.profile)));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
@@ -3469,8 +3472,9 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
-            Dialog::NewDoc { w, h, bg } => {
-                let b = modal(ctx, "newdoc", "New canvas", 380.0, |ui| {
+            Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
+            Dialog::NewDoc { w, h, bg, prof } => {
+                let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Preset");
                         egui::ComboBox::from_id_salt("newdoc-preset").selected_text("Choose a size").width(220.0).show_ui(ui, |ui| {
@@ -3511,7 +3515,11 @@ ui.add_space(4.0);
                             }
                         });
                         ui.end_row();
+                        ui.label("Colour profile");
+                        prof.ui(ui, &mut self.actions);
+                        ui.end_row();
                     });
+                    prof.error_ui(ui);
                     let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
                     theme::hint(ui, &format!("About {mb} MB of video memory per layer"));
                     theme::footer(ui, "Create", Some("Cancel"), &[])
@@ -3524,8 +3532,11 @@ ui.add_space(4.0);
                             3 => Some([0.12, 0.12, 0.14]),
                             _ => None,
                         };
-                        self.new_document(*w, *h, col);
-                        keep = false;
+                        if let Some(p) = prof.chosen() {
+                            self.new_document(*w, *h, col);
+                            self.canvas.profile = p;
+                            keep = false;
+                        }
                     }
                     Btn::Cancel => keep = false,
                     _ => {}

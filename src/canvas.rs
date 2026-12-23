@@ -511,6 +511,8 @@ pub enum Op {
     Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
     /// An adjustment layer's settings.
     Adjust { id: u64, adj: Box<Adjust> },
+    /// The document's colour profile.
+    Profile(crate::icc::DocProfile),
 }
 
 impl Op {
@@ -539,6 +541,8 @@ pub struct Canvas {
     pub h: u32,
     pub layers: Vec<Layer>,
     pub active: usize,
+    /// What the colours mean, None is sRGB.
+    pub profile: crate::icc::DocProfile,
     next_id: u64,
     pub(crate) comp: [Tex; 2],
     /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
@@ -582,7 +586,7 @@ pub struct Canvas {
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
-fn alpha_bounds(px: &[u8], w: u32) -> IRect {
+pub(crate) fn alpha_bounds(px: &[u8], w: u32) -> IRect {
     let mut r = IRect::EMPTY;
     for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
         if let Some(x0) = row.chunks_exact(4).position(|p| p[3] > 0) {
@@ -606,6 +610,7 @@ impl Canvas {
             h,
             layers: Vec::new(),
             active: 0,
+            profile: None,
             next_id: 1,
             comp: [Tex::layer(d, "composite a", w, h), Tex::layer(d, "composite b", w, h)],
             group_comp: Vec::new(),
@@ -983,6 +988,7 @@ impl Canvas {
                 self.write_adjust(gpu, i);
                 Some(Op::Adjust { id, adj: old })
             }
+            Op::Profile(p) => Some(Op::Profile(std::mem::replace(&mut self.profile, p))),
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
@@ -1315,7 +1321,7 @@ impl Canvas {
     }
 
     /// Like `snapshot`, of the layer's mask when `mask` is set.
-    fn snapshot_of(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect, mask: bool) -> Op {
+    pub(crate) fn snapshot_of(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect, mask: bool) -> Op {
         let l = &self.layers[index];
         let src = if mask { l.mask.as_ref().unwrap_or(&l.tex) } else { &l.tex };
         let tex = Tex::editable(&gpu.device, "undo", r.w(), r.h(), src.format);

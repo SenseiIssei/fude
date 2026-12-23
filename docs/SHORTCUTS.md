@@ -80,6 +80,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
+| Assign colour profile | - | - | - | - |
+| Convert to colour profile | - | - | - | - |
 
 ### Layer
 

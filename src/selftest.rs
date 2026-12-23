@@ -11,6 +11,7 @@ use crate::gpu::Tex;
 
 #[cfg(feature = "demo")]
 mod demo;
+mod color;
 mod parity;
 
 const W: u32 = 1600;
@@ -1010,8 +1011,8 @@ impl App {
             let _ = std::fs::remove_file(&p);
             let merged = self.canvas.read_composite(&mut self.gpu);
             let res = match a {
-                "png" => crate::io::export_png(&p, merged, self.canvas.w, self.canvas.h),
-                "jpg" => crate::io::export_jpeg(&p, merged, self.canvas.w, self.canvas.h),
+                "png" => crate::io::export_png(&p, merged, self.canvas.w, self.canvas.h, &None),
+                "jpg" => crate::io::export_jpeg(&p, merged, self.canvas.w, self.canvas.h, &None),
                 "ora" => {
                     let doc = self.collect_doc();
                     let t0 = Instant::now();
@@ -1091,6 +1092,7 @@ impl App {
         );
 
         self.parity_files(dir, &mut r, &mut check);
+        self.color_checks(dir, &mut r, &mut check);
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
@@ -1484,6 +1486,8 @@ impl App {
                 ("curves", Some(A::CurvesDialog)),
                 ("hue-sat", Some(A::Filter(FilterKind::HueSat))),
                 ("blur", Some(A::Filter(FilterKind::Blur))),
+                ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
+                ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),
                 ("shortcuts", Some(A::Shortcuts)),
                 ("about", Some(A::About)),
                 ("save-workspace", Some(A::SaveWorkspaceDialog)),
@@ -1687,7 +1691,7 @@ impl App {
         }
 
         // ---- Dialogs in the house style.
-        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0 };
+        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) };
         settle(self);
         let _ = self.shot(&dir.join("new-canvas.png"));
         self.dialog = crate::app::Dialog::None;

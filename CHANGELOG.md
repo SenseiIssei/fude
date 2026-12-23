@@ -41,6 +41,12 @@
 - Krita files (.kra) open with their layers, groups, blend modes, opacity and transparency
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
+- Colour profiles: PNG, JPEG, PSD, OpenRaster, Krita and .fude files keep their ICC
+  profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
+  use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
+  colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
+  steps. Placed and pasted pictures are converted, and every export says which colours it
+  holds.
 
 ### Fixed
 
