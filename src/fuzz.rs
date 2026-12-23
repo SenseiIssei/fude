@@ -395,7 +395,7 @@ fn abr() {
     use crate::abr::fixtures;
     use crate::abr_presets::fixtures as newer;
     let files = vec![("version 2".to_string(), fixtures::v2_file()), ("version 6".into(), fixtures::v6_file()), ("version 10".into(), newer::v10_file())];
-    run("abr", files, 1000, 3000, LIMIT, |b| {
+    run("abr", files, 3000, 3000, LIMIT, |b| {
         let _ = crate::abr::parse(b, &mut |t| {
             assert_eq!(t.px.len(), t.w as usize * t.h as usize);
             assert!(t.w > 0 && t.h > 0);
