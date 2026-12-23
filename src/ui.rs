@@ -21,12 +21,17 @@ const KOFI_URL: &str = "https://ko-fi.com/senseiissei";
 /// Opens a link in the default browser. The shell call can take a moment, so it runs on a
 /// short-lived thread and never stalls a frame.
 fn open_url(url: &'static str) {
+    shell_open(url.to_string());
+}
+
+/// Opens a link or a file with the program Windows has for it.
+pub(crate) fn shell_open(url: String) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (verb, target) = (wide("open"), wide(url));
+        let (verb, target) = (wide("open"), wide(&url));
         unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     });
     #[cfg(not(windows))]
@@ -917,6 +922,7 @@ impl App {
             self.item(ui, "Save as...", "Ctrl+Shift+S", Action::SaveAs);
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
+            self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             self.item(ui, "Export PNG...", "", Action::ExportPng);
@@ -2447,6 +2453,9 @@ ui.add_space(4.0);
                     if let Some(s) = &self.canvas.layers[i].style {
                         info.push(if s.set.on { "fx" } else { "fx off" }.into());
                     }
+                    if let Some(crate::source::Source::File(f)) = self.canvas.layers[i].source.as_deref() {
+                        info.push(f.name());
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2467,6 +2476,9 @@ ui.add_space(4.0);
                     } else if self.canvas.layers[i].fill.is_some() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditFill);
+                    } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::OpenFile);
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);

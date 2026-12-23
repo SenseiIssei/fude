@@ -225,6 +225,7 @@ const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hid
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
 const CLONE_NO_SOURCE: &str = "Alt+click where to copy from first";
 const ADJUST_NO_PIXELS: &str = "An adjustment layer has no pixels: paint on its mask with a brush or the eraser, or double-click it to change its settings";
+pub(crate) const TRANSFORM_HELP: &str = "Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels";
 const FILL_NO_PIXELS: &str = "A fill layer has no pixels of its own. Paint on it to paint its mask, or rasterize it first";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -338,6 +339,11 @@ pub enum Action {
     EditFill,
     DefinePattern,
     RasterizeLayer,
+    /// File layers (files.rs).
+    PlaceFile,
+    OpenFile,
+    ReloadFile,
+    RelinkFile,
     /// Layer styles (styleui.rs).
     StyleDialog,
     CopyStyle,
@@ -530,6 +536,8 @@ pub struct App {
     /// The same for the fill window, and the pattern defined last (PNG data).
     pub fill_old: Option<crate::fillui::FillEdit>,
     pub pattern: Option<std::sync::Arc<[u8]>>,
+    /// Watching and reading the files of file layers, while there are any.
+    pub(crate) files: Option<Box<crate::files::Files>>,
     /// While the liquify window is open.
     pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
@@ -862,6 +870,7 @@ impl App {
             style_clip: None,
             fill_old: None,
             pattern: None,
+            files: None,
             liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -1700,6 +1709,17 @@ impl App {
             if !self.canvas.painting_mask() {
                 self.canvas.add_mask_from(&self.gpu, false);
             }
+        }
+        // Pixels drawn from a file or a shape are not painted on, only their mask.
+        if self.canvas.active_source().is_some()
+            && !self.canvas.qm_on
+            && !self.canvas.painting_mask()
+            && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal)
+        {
+            self.say(crate::source::LOCKED);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
         }
         if self.canvas.painting_mask() && (matches!(tool, Tool::Fill | Tool::LassoFill | Tool::Gradient) || (tool == Tool::Shape && self.shape_fill)) {
             self.say(MASK_NO_TOOL);
@@ -2828,6 +2848,26 @@ impl App {
             self.say(self.no_pixels_msg());
             return;
         }
+        if self.canvas.active_source().is_some()
+            && (!self.canvas.painting_mask() || matches!(a, Action::ApplyMask | Action::Cut))
+            && matches!(
+                a,
+                Action::Cut
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Filter(_)
+                    | Action::Liquify
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::ApplyMask
+            )
+        {
+            self.say(crate::source::LOCKED);
+            return;
+        }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
             && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
@@ -2836,9 +2876,10 @@ impl App {
             return;
         }
         match a {
+            Action::Transform if self.canvas.active_source().is_some() => self.grab_file(),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
-                    self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
+                    self.say(TRANSFORM_HELP);
                 } else if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                 } else {
@@ -3045,6 +3086,7 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
             Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
             Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
@@ -3134,6 +3176,7 @@ impl App {
             }
             Action::Invert => self.canvas.apply_filter(&mut self.gpu, Filter::Invert, "Invert"),
             Action::Desaturate => self.canvas.apply_filter(&mut self.gpu, Filter::Desaturate, "Desaturate"),
+            Action::FlipLayerH | Action::FlipLayerV if self.canvas.active_source().is_some() => self.canvas.flip_source(&mut self.gpu, matches!(a, Action::FlipLayerH)),
             Action::FlipLayerH => self.canvas.apply_filter(&mut self.gpu, Filter::FlipH, "Flip layer"),
             Action::FlipLayerV => self.canvas.apply_filter(&mut self.gpu, Filter::FlipV, "Flip layer"),
             Action::Fit => self.animate_fit(),
@@ -3715,6 +3758,7 @@ impl App {
             layer.clip = l.clip;
             layer.open = l.open;
             layer.style = l.extra.style.clone().filter(|_| !l.group).map(crate::stylegpu::Styled::new);
+            layer.source = l.extra.source.clone().filter(|_| layer.pixels()).map(Box::new);
         }
         // Parents are stored as positions in the file; the canvas links by id.
         for (i, l) in doc.layers.iter().enumerate() {
@@ -3764,7 +3808,8 @@ impl App {
             }
         } else if ext == "fude" {
             match io::load_fude(&p) {
-                Ok(doc) => {
+                Ok(mut doc) => {
+                    crate::files::find_files(&mut doc, &p);
                     self.load_doc(doc);
                     self.say(format!("Opened {}", p.display()));
                     self.add_recent(&p);
@@ -3884,7 +3929,7 @@ impl App {
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
                     adjust: l.adjust.as_deref().cloned(),
-                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), ..Default::default() },
+                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), source: l.source.as_deref().cloned(), ..Default::default() },
                 }
             })
             .collect();
@@ -3936,6 +3981,7 @@ impl App {
         let window = self.window.clone();
         let ext = ext.to_string();
         let revision = self.canvas.revision;
+        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.is_some());
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
             let mut left = None;
@@ -3945,6 +3991,10 @@ impl App {
                 ("jpg", _) => io::export_jpeg(&path, merged, w, h),
                 _ => io::export_png(&path, merged, w, h),
             };
+            if linked {
+                let what = "what file layers are drawn from (kept as pixels)";
+                left = Some(left.map_or(what.to_string(), |l| format!("{l}, {what}")));
+            }
             let message = match &r {
                 Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
@@ -3955,6 +4005,7 @@ impl App {
     }
 
     pub(crate) fn poll_saves(&mut self) {
+        self.tend_files();
         while let Ok(r) = self.save_rx.try_recv() {
             if r.path.is_some() || !r.ok {
                 self.saving = false;

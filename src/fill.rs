@@ -481,7 +481,7 @@ impl Canvas {
     pub fn rasterize_layer(&mut self, gpu: &mut Gpu) -> bool {
         let i = self.active;
         if self.active_fill().is_none() {
-            return false;
+            return self.rasterize_source(gpu);
         }
         let tex = self.fill_picture(gpu, i);
         self.replace_layer(gpu, i, tex, true, "Rasterize layer");

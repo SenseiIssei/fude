@@ -45,6 +45,15 @@
   and they can be rasterized. They are worked out while drawing: a colour takes 4 bytes, a
   gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour and gradient
   fills stay fill layers in Photoshop files, in both directions, as long as they have no mask.
+- File layers (File, Place image as file layer): a layer that shows a PNG or JPEG file and
+  follows it. When another program saves the file, the layer changes by itself; Windows
+  reports the change, nothing is polled. Scaling, turning, perspective and warp always start
+  from the file, so a layer made small and big again is as sharp as before, and nothing is cut
+  off outside the canvas. Double click opens the file in its own program. The document keeps
+  the last picture, finds a file that moved along with it, and says when one is missing.
+- Free transform averages more pixels when it makes something much smaller, so fine detail
+  no longer flickers. Undoing an image size change after idle layers were shrunk in memory
+  puts every layer back where it was.
 
 ### Files
 

@@ -70,7 +70,7 @@ line are the P2 items.
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels | Done |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
-| Smart objects / file layers | yes | yes (file layers) | no | P3 |
+| Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG or JPEG that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels | Done |
 | Vector layers | yes (shape layers) | yes | no | P3 |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
 
@@ -123,7 +123,7 @@ line are the P2 items.
 | TIFF, WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, all 167 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Custom shortcuts | yes | yes | yes, all 171 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |

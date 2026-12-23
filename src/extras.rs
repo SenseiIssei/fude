@@ -1,14 +1,16 @@
 //! What a layer carries besides pixels, mask and properties, for saving and loading: its
-//! style for now. In a .fude file (from version 5 on) this is a list of tagged blocks
+//! style, what fills it and what it is drawn from. In a .fude file (from version 5 on) this is a list of tagged blocks
 //! after each layer, so a block a version does not know is skipped, not an error.
 
 use crate::fill::Fill;
+use crate::source::Source;
 use crate::style::Style;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub style: Option<Style>,
     pub fill: Option<Fill>,
+    pub source: Option<Source>,
     /// The layer is cut out by a vector shape (Photoshop files only).
     pub shaped: bool,
     /// Effects of the style that follow the document's light direction (one bit each,
@@ -32,6 +34,9 @@ impl Extras {
         if let Some(f) = &self.fill {
             block(b"fill", f.encode());
         }
+        if let Some(s) = &self.source {
+            block(b"srce", s.encode());
+        }
         out
     }
 
@@ -44,6 +49,7 @@ impl Extras {
             match &b[..4] {
                 b"styl" => e.style = Style::decode(data),
                 b"fill" => e.fill = Fill::decode(data),
+                b"srce" => e.source = Source::decode(data),
                 _ => {}
             }
             b = &b[8 + len..];
@@ -67,6 +73,7 @@ impl Extras {
         match key {
             b"SoCo" | b"GdFl" => self.fill = crate::fillpsd::read(key, d),
             b"vmsk" | b"vsms" => self.shaped = true,
+            b"SoLd" | b"SoLE" | b"PlLd" => self.lost.push("smart objects (kept as pixels)"),
             _ => crate::stylepsd::take_block(key, d, rank, self),
         }
     }

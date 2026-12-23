@@ -100,6 +100,10 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New fill layer: Gradient | - | - | - | - |
 | New fill layer: Pattern | - | - | - | - |
 | Fill layer settings | double-click the layer | double-click the layer | - | - |
+| Place image as file layer | - | - | - | - |
+| File layer: open the file | double-click the layer | double-click the layer | - | - |
+| File layer: load again | - | - | - | - |
+| File layer: choose another file | - | - | - | - |
 | Rasterize layer | - | - | - | - |
 | Layer style | double-click the layer | - | - | - |
 | Copy layer style | - | - | - | - |

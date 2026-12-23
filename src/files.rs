@@ -1,0 +1,375 @@
+//! Keeps file layers up to date: a thread that sleeps until Windows reports a change in a
+//! folder, and short-lived threads that read a picture. None of it exists while no layer
+//! shows a file.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use winit::window::Window;
+
+use crate::app::{Action, App};
+use crate::gpu::Tex;
+use crate::source::{FileLayer, Source, Stamp, stamp};
+
+type Picture = (Stamp, u32, u32, Vec<u8>);
+
+enum Msg {
+    /// A file has this version now, or is gone.
+    Seen(Arc<Path>, Option<Stamp>),
+    Loaded(Arc<Path>, Result<Picture, String>),
+}
+
+pub struct Files {
+    watch: Option<Watch>,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+    seen: Vec<(Arc<Path>, Option<Stamp>)>,
+    /// Being read right now.
+    busy: Vec<Arc<Path>>,
+    /// Could not be read in this version, so it is not tried again and again.
+    bad: Vec<(Arc<Path>, Stamp)>,
+    /// The layer waiting for its picture to be transformed.
+    grab: Option<u64>,
+}
+
+/// Reads a picture that fits a texture; a bigger one is averaged down.
+fn load(p: &Path, max: u32) -> Result<Picture, String> {
+    let s = stamp(p).ok_or("the file is missing")?;
+    let (w, h, px) = crate::io::import_image(p)?;
+    let k = w.max(h).div_ceil(max);
+    if k <= 1 {
+        return Ok((s, w, h, px));
+    }
+    let (nw, nh) = ((w / k).max(1), (h / k).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for sy in y * k..((y + 1) * k).min(h) {
+                for sx in x * k..((x + 1) * k).min(w) {
+                    let i = (sy as usize * w as usize + sx as usize) * 4;
+                    (0..4).for_each(|c| sum[c] += px[i + c] as u32);
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|v| ((v + n / 2) / n) as u8));
+        }
+    }
+    Ok((s, nw, nh, out))
+}
+
+impl Files {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { watch: None, tx, rx, seen: Vec::new(), busy: Vec::new(), bad: Vec::new(), grab: None }
+    }
+
+    fn known(&self, p: &Path) -> Option<Stamp> {
+        self.seen.iter().find(|s| &*s.0 == p).and_then(|s| s.1)
+    }
+
+    fn read(&mut self, path: Arc<Path>, max: u32, window: &Arc<Window>) {
+        if self.busy.contains(&path) {
+            return;
+        }
+        self.busy.push(path.clone());
+        let (tx, window) = (self.tx.clone(), window.clone());
+        let _ = std::thread::Builder::new().name("file layer".into()).spawn(move || {
+            let r = load(&path, max);
+            let _ = tx.send(Msg::Loaded(path, r));
+            window.request_redraw();
+        });
+    }
+}
+
+impl App {
+    /// Once per frame. Costs a look at the layers while none of them shows a file.
+    pub(crate) fn tend_files(&mut self) {
+        if self.canvas.file_layers().next().is_none() {
+            self.files = None;
+            return;
+        }
+        if self.canvas.stroke_active() || self.canvas.xform.is_some() {
+            return;
+        }
+        let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
+        if self.canvas.file_layers().any(|(_, f)| files.watch.as_ref().is_none_or(|w| !w.paths.contains(&f.path))) {
+            let mut paths: Vec<Arc<Path>> = self.canvas.file_layers().map(|(_, f)| f.path.clone()).collect();
+            paths.sort();
+            paths.dedup();
+            files.watch = Some(Watch::start(paths, files.tx.clone(), self.window.clone()));
+        }
+        while let Ok(m) = files.rx.try_recv() {
+            match m {
+                Msg::Seen(p, s) => {
+                    if s.is_none() {
+                        self.say(format!("{} is missing. Its layer keeps the last picture; Layer, File layer finds it again", p.display()));
+                    }
+                    files.seen.retain(|f| f.0 != p);
+                    files.seen.push((p, s));
+                }
+                Msg::Loaded(p, r) => {
+                    files.busy.retain(|b| *b != p);
+                    let grab = files.grab.take_if(|id| self.canvas.file_layers().any(|(i, f)| i == *id && f.path == p));
+                    match r {
+                        Ok((s, w, h, px)) => {
+                            let src = Tex::layer(&self.gpu.device, "file", w, h);
+                            self.gpu.write_rgba(&src.texture, 0, 0, w, h, &px, 4);
+                            drop(px);
+                            if self.canvas.show_file(&mut self.gpu, &p, s, [w, h], &src) {
+                                self.say(format!("{} changed and was loaded again", p.display()));
+                            }
+                            let active = self.canvas.layers.get(self.canvas.active).map(|l| l.id);
+                            if let Some(id) = grab.filter(|&id| Some(id) == active) {
+                                if self.canvas.begin_file_transform(&mut self.gpu, id, src) {
+                                    self.say(crate::app::TRANSFORM_HELP);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(s) = files.known(&p).or_else(|| stamp(&p)) {
+                                files.bad.retain(|b| b.0 != p);
+                                files.bad.push((p.clone(), s));
+                            }
+                            self.say(format!("Could not read {}: {e}", p.display()));
+                        }
+                    }
+                }
+            }
+        }
+        // What changed on disk, or was scaled or moved in from outside.
+        let due: Vec<Arc<Path>> = self
+            .canvas
+            .file_layers()
+            .filter(|(_, f)| files.known(&f.path).is_some_and(|s| (f.stale || f.stamp != s) && !files.bad.iter().any(|b| b.0 == f.path && b.1 == s)))
+            .map(|(_, f)| f.path.clone())
+            .collect();
+        for p in due {
+            files.read(p, self.max_texture(), &self.window);
+        }
+        self.files = Some(files);
+    }
+
+    fn max_texture(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
+    /// Free transform of a file layer: starts once its picture is read.
+    pub(crate) fn grab_file(&mut self) {
+        let Some(Source::File(f)) = self.canvas.active_source() else { return };
+        if self.canvas.active_hidden() {
+            self.say("The active layer is hidden");
+            return;
+        }
+        let (path, id) = (f.path.clone(), self.canvas.layers[self.canvas.active].id);
+        let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
+        files.grab = Some(id);
+        files.read(path, self.max_texture(), &self.window);
+        self.files = Some(files);
+        self.say("Reading the picture...");
+    }
+
+    pub(crate) fn file_action(&mut self, a: &Action) {
+        let link = match self.canvas.active_source() {
+            Some(Source::File(f)) => Some(f.path.clone()),
+            _ => None,
+        };
+        let pick = || rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file();
+        match (a, link) {
+            (Action::PlaceFile, _) => {
+                if let Some(p) = pick() {
+                    self.place_file(&p);
+                }
+            }
+            (_, None) => self.say("Pick a file layer first"),
+            (Action::RelinkFile, Some(_)) => {
+                if let Some(p) = pick() {
+                    self.relink_file(&p);
+                }
+            }
+            (Action::ReloadFile, Some(p)) => self.reload_file(p),
+            (Action::OpenFile, Some(p)) => {
+                self.say(format!("Opening {}. Saving it there updates the layer", p.display()));
+                crate::ui::shell_open(p.to_string_lossy().into_owned());
+            }
+            _ => {}
+        }
+    }
+
+    fn reload_file(&mut self, p: Arc<Path>) {
+        let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
+        files.bad.retain(|b| b.0 != p);
+        for l in &mut self.canvas.layers {
+            if let Some(Source::File(f)) = l.source.as_deref_mut() {
+                f.stale |= f.path == p;
+            }
+        }
+        files.read(p, self.max_texture(), &self.window);
+        self.files = Some(files);
+    }
+
+    /// Adds a layer that shows a file.
+    pub(crate) fn place_file(&mut self, p: &Path) {
+        match load(p, self.max_texture()) {
+            Ok((s, w, h, px)) => {
+                let f = FileLayer::new(p, [w, h], s, [self.canvas.w, self.canvas.h]);
+                self.canvas.add_file_layer(&mut self.gpu, f, &px);
+                self.say(format!("{} placed. The layer follows the file", p.display()));
+            }
+            Err(e) => self.say(format!("Could not place the file: {e}")),
+        }
+    }
+
+    pub(crate) fn relink_file(&mut self, p: &Path) {
+        match load(p, self.max_texture()) {
+            Ok((s, w, h, px)) => self.canvas.relink(&mut self.gpu, p, s, [w, h], &px),
+            Err(e) => self.say(format!("Could not read the file: {e}")),
+        }
+    }
+
+    /// The file layer entries of the Layer menu.
+    pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
+        if !matches!(self.canvas.active_source(), Some(Source::File(_))) {
+            return;
+        }
+        ui.menu_button("File layer", |ui| {
+            self.item(ui, "Open the file", "", Action::OpenFile);
+            self.item(ui, "Load again", "", Action::ReloadFile);
+            self.item(ui, "Choose another file...", "", Action::RelinkFile);
+        });
+    }
+}
+
+/// Points sources of an opened document at files that moved along with it.
+pub fn find_files(doc: &mut crate::io::DocData, at: &Path) {
+    let Some(dir) = at.parent() else { return };
+    for l in &mut doc.layers {
+        if let Some(s) = &mut l.extra.source {
+            s.find_from(dir);
+        }
+    }
+}
+
+/// Watches the folders of some files until it is dropped.
+struct Watch {
+    paths: Vec<Arc<Path>>,
+    #[cfg(windows)]
+    stop: Arc<win::Event>,
+}
+
+impl Watch {
+    fn start(paths: Vec<Arc<Path>>, tx: mpsc::Sender<Msg>, window: Arc<Window>) -> Self {
+        #[cfg(windows)]
+        let stop = Arc::new(win::Event::new());
+        #[cfg(windows)]
+        let on = stop.clone();
+        let files = paths.clone();
+        let _ = std::thread::Builder::new().name("watch files".into()).stack_size(128 * 1024).spawn(move || {
+            let mut seen: Vec<Option<Stamp>> = files.iter().map(|p| stamp(p)).collect();
+            for (p, s) in files.iter().zip(&seen) {
+                let _ = tx.send(Msg::Seen(p.clone(), *s));
+            }
+            window.request_redraw();
+            let mut dirs: Vec<PathBuf> = files.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+            dirs.sort();
+            dirs.dedup();
+            #[cfg(windows)]
+            win::wait(&dirs, &on, || {
+                for (p, old) in files.iter().zip(&mut seen) {
+                    let s = stamp(p);
+                    if s != *old {
+                        *old = s;
+                        let _ = tx.send(Msg::Seen(p.clone(), s));
+                        window.request_redraw();
+                    }
+                }
+            });
+        });
+        Self {
+            paths,
+            #[cfg(windows)]
+            stop,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.set();
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+
+    /// Tells the thread to stop.
+    pub struct Event(HANDLE);
+
+    // The handle stays valid until the last owner is gone, and may be used from any thread.
+    unsafe impl Send for Event {}
+    unsafe impl Sync for Event {}
+
+    impl Event {
+        pub fn new() -> Self {
+            Self(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) })
+        }
+        pub fn set(&self) {
+            unsafe { SetEvent(self.0) };
+        }
+    }
+
+    impl Drop for Event {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Sleeps until something changes in `dirs`, and calls `changed` once it is quiet
+    /// again (a program may write a file in many small steps). Returns when stopped.
+    pub fn wait(dirs: &[PathBuf], stop: &Event, mut changed: impl FnMut()) {
+        use std::os::windows::ffi::OsStrExt;
+        let mut on = vec![stop.0];
+        // Windows waits for at most 64 things at once.
+        for d in dirs.iter().take(63) {
+            let wide: Vec<u16> = d.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+            let h = unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, what) };
+            if h != INVALID_HANDLE_VALUE {
+                on.push(h);
+            }
+        }
+        // Since when changes keep coming; a folder that never rests is looked at anyway.
+        let mut since: Option<Instant> = None;
+        loop {
+            let quiet = if since.is_some() { 150 } else { INFINITE };
+            let r = unsafe { WaitForMultipleObjects(on.len() as u32, on.as_ptr(), 0, quiet) };
+            if r == WAIT_OBJECT_0 || r == WAIT_FAILED {
+                break;
+            }
+            if r != WAIT_TIMEOUT {
+                let k = (r - WAIT_OBJECT_0) as usize;
+                if k >= on.len() || unsafe { FindNextChangeNotification(on[k]) } == 0 {
+                    break;
+                }
+            }
+            let t = *since.get_or_insert_with(Instant::now);
+            if r == WAIT_TIMEOUT || t.elapsed() > Duration::from_secs(1) {
+                since = None;
+                changed();
+            }
+        }
+        for h in &on[1..] {
+            unsafe { FindCloseChangeNotification(*h) };
+        }
+    }
+}

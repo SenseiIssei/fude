@@ -119,16 +119,25 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         base = textureLoad(base_tex, vec2<i32>(pos.xy), 0);
     }
     let q = source(pos.xy);
-    // How far one target pixel reaches in the source: shrinking a lot averages four
-    // bilinear taps (cheap supersampling).
+    // How far one target pixel reaches in the source: shrinking a lot averages a grid of
+    // bilinear taps, each standing for about 2 x 2 source pixels.
     let dx = dpdx(q);
     let dy = dpdy(q);
     let s = max(length(dx), length(dy));
     var c: vec4<f32>;
     if (s > 1.5) {
-        let ax = dx * 0.25;
-        let ay = dy * 0.25;
-        c = (bilinear(q - ax - ay) + bilinear(q + ax - ay) + bilinear(q - ax + ay) + bilinear(q + ax + ay)) * 0.25;
+        // Nothing of the source in reach: most of a layer showing a big picture small.
+        if (any(q < vec2(-2.0 * s)) || any(q > u.size + 2.0 * s)) {
+            return base;
+        }
+        let n = clamp(i32(ceil(s * 0.5)), 2, 16);
+        for (var j = 0; j < n; j = j + 1) {
+            for (var i = 0; i < n; i = i + 1) {
+                let at = (vec2(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+                c = c + bilinear(q + dx * at.x + dy * at.y);
+            }
+        }
+        c = c / f32(n * n);
     } else {
         c = bilinear(q);
     }

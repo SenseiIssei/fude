@@ -297,8 +297,11 @@ impl App {
                 self.item(ui, name, "", Action::NewFill(k as u8));
             }
         });
+        self.file_menu(ui);
         if self.canvas.active_fill().is_some() {
             self.item(ui, "Fill settings...", "", Action::EditFill);
+        }
+        if self.canvas.active_fill().is_some() || self.canvas.active_source().is_some() {
             self.item(ui, "Rasterize layer", "", Action::RasterizeLayer);
         }
     }
