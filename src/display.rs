@@ -3,6 +3,9 @@
 //! When both mean the same (sRGB on an sRGB monitor) there is no table, no extra pipeline
 //! and the shader is the plain one.
 //!
+//! The soft proof is a second table of the same kind for the canvas alone: document to
+//! printer to monitor, with the gamut warning in the fourth channel.
+//!
 //! The monitor's profile is looked up on the first frame of a document and again only when
 //! Windows says something changed: the window moved to another monitor, came back to the
 //! front (after a visit to the settings), or the displays were rearranged.
@@ -17,7 +20,7 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::gpu::{self, Gpu};
-use crate::icc::{self, DocProfile, Intent, Profile, Space, Transform};
+use crate::icc::{self, DocProfile, Gamut, Intent, Profile, Space, Transform};
 
 /// Nodes along each side of the table.
 pub const SIDE: usize = 33;
@@ -58,6 +61,42 @@ fn find(monitor: isize, old: File) -> (File, Option<DocProfile>) {
     (file, Some(profile))
 }
 
+/// How the picture will look in print.
+#[derive(Clone, PartialEq)]
+pub struct Proof {
+    /// Kept as a path between sessions and loaded when a proof is first shown.
+    pub file: Option<PathBuf>,
+    pub profile: DocProfile,
+    pub intent: Intent,
+    pub bpc: bool,
+    /// Show the paper's white and the ink's black instead of the monitor's.
+    pub paper: bool,
+    pub on: bool,
+    /// Colours the printer cannot reach turn grey.
+    pub warn: bool,
+}
+
+impl Default for Proof {
+    fn default() -> Self {
+        Proof { file: None, profile: None, intent: Intent::Relative, bpc: true, paper: false, on: false, warn: false }
+    }
+}
+
+impl Proof {
+    /// The table's nodes: what the monitor shows for each colour of the document.
+    fn nodes(&self, doc: &Arc<Profile>, monitor: &Arc<Profile>) -> Result<Vec<[u16; 4]>, String> {
+        let p = self.profile.as_ref().ok_or("no proof profile")?;
+        let plain = Transform::new(doc, monitor, Intent::Relative, true)?;
+        let there = Transform::new(doc, p, self.intent, self.bpc)?;
+        let back = Transform::new(p, monitor, if self.paper { Intent::Absolute } else { Intent::Relative }, !self.paper)?;
+        let gamut = if self.warn { Some(Gamut::new(doc, p)?) } else { None };
+        Ok(table(|c| {
+            let o = if self.on { back.color(there.color([c[0], c[1], c[2], 0.0])) } else { plain.color([c[0], c[1], c[2], 0.0]) };
+            [o[0], o[1], o[2], gamut.as_ref().map_or(0.0, |g| (g.error(c) * 0.5).min(1.0))]
+        }))
+    }
+}
+
 struct Pipes {
     view: wgpu::RenderPipeline,
     thumb: wgpu::RenderPipeline,
@@ -80,6 +119,10 @@ pub struct Display {
     /// What the table was made for.
     made: Option<(DocProfile, DocProfile)>,
     table: Option<wgpu::BindGroup>,
+    pub proof: Proof,
+    /// The proof the second table shows.
+    proofed: Option<Proof>,
+    proof_table: Option<wgpu::BindGroup>,
     pipes: Option<Pipes>,
 }
 
@@ -93,8 +136,8 @@ fn same(a: &DocProfile, b: &DocProfile) -> bool {
 }
 
 impl Display {
-    pub fn new(on: bool) -> Self {
-        Display { on, auto: true, due: true, ..Default::default() }
+    pub fn new(on: bool, proof: Proof) -> Self {
+        Display { on, proof, auto: true, due: true, ..Default::default() }
     }
 
     /// True when the view has to be drawn again.
@@ -153,18 +196,35 @@ impl Display {
             self.look_up(window);
         }
         let monitor = if self.on { self.monitor.clone() } else { None };
-        if self.made.as_ref().is_some_and(|(d, m)| same(d, doc) && same(m, &monitor)) {
+        let current = self.made.as_ref().is_some_and(|(d, m)| same(d, doc) && same(m, &monitor));
+        self.prepare_proof(gpu, doc, &monitor, current);
+        if current {
             return false;
         }
         let was = self.table.take().is_some();
         let t = Transform::new(&icc::or_srgb(doc), &icc::or_srgb(&monitor), Intent::Relative, true).ok().filter(|t| !t.is_identity());
         if let Some(t) = &t {
-            self.table = Some(self.upload(gpu, &table(t)));
+            self.table = Some(self.upload(gpu, &table(|c| t.color([c[0], c[1], c[2], 0.0]))));
         }
         let now = t.is_some();
         SCREEN.with(|s| *s.borrow_mut() = t.map(Arc::new));
         self.made = Some((doc.clone(), monitor));
         was || now
+    }
+
+    fn prepare_proof(&mut self, gpu: &Gpu, doc: &DocProfile, monitor: &DocProfile, current: bool) {
+        if !(self.proof.on || self.proof.warn) {
+            (self.proofed, self.proof_table) = (None, None);
+            return;
+        }
+        if current && self.proofed.as_ref() == Some(&self.proof) {
+            return;
+        }
+        self.proof_table = match self.proof.nodes(&icc::or_srgb(doc), &icc::or_srgb(monitor)) {
+            Ok(n) => Some(self.upload(gpu, &n)),
+            Err(_) => None,
+        };
+        self.proofed = Some(self.proof.clone());
     }
 
     fn upload(&mut self, gpu: &Gpu, nodes: &[[u16; 4]]) -> wgpu::BindGroup {
@@ -197,16 +257,16 @@ impl Display {
 
     /// Sets the pipeline that draws the picture to the window.
     pub fn set_view(&self, pass: &mut wgpu::RenderPass, gpu: &Gpu) {
-        self.set(pass, &gpu.view_pipeline, |p| &p.view);
+        self.set(pass, self.proof_table.as_ref().or(self.table.as_ref()), &gpu.view_pipeline, |p| &p.view);
     }
 
     /// The same for the small pictures in the panels.
     pub fn set_thumb(&self, pass: &mut wgpu::RenderPass, gpu: &Gpu) {
-        self.set(pass, &gpu.thumb_pipeline, |p| &p.thumb);
+        self.set(pass, self.table.as_ref(), &gpu.thumb_pipeline, |p| &p.thumb);
     }
 
-    fn set(&self, pass: &mut wgpu::RenderPass, plain: &wgpu::RenderPipeline, pick: impl Fn(&Pipes) -> &wgpu::RenderPipeline) {
-        match (&self.table, &self.pipes) {
+    fn set(&self, pass: &mut wgpu::RenderPass, table: Option<&wgpu::BindGroup>, plain: &wgpu::RenderPipeline, pick: impl Fn(&Pipes) -> &wgpu::RenderPipeline) {
+        match (table, &self.pipes) {
             (Some(t), Some(p)) => {
                 pass.set_pipeline(pick(p));
                 pass.set_bind_group(1, t, &[]);
@@ -222,12 +282,12 @@ impl Display {
 
     /// Self test and demo: the same pictures on every computer, sRGB without a lookup.
     pub fn plain(&mut self) {
-        (self.auto, self.on, self.monitor) = (false, true, None);
+        (self.auto, self.on, self.monitor, self.proof) = (false, true, None, Proof::default());
     }
 
     /// Self test: whether a table is in use, and what Windows says about the monitor.
     pub fn state(&self) -> bool {
-        self.table.is_some()
+        self.table.is_some() || self.proof_table.is_some()
     }
 
     pub fn asked(&self) -> bool {
@@ -265,7 +325,7 @@ impl Pipes {
 }
 
 /// The table's nodes, red fastest, as half floats.
-fn table(t: &Transform) -> Vec<[u16; 4]> {
+fn table(f: impl Fn([f32; 3]) -> [f32; 4] + Sync) -> Vec<[u16; 4]> {
     let k = (SIDE - 1) as f32;
     let mut v: Vec<[f32; 4]> = Vec::with_capacity(SIDE * SIDE * SIDE);
     for b in 0..SIDE {
@@ -275,8 +335,7 @@ fn table(t: &Transform) -> Vec<[u16; 4]> {
     }
     icc::in_parallel(&mut v, 1, |part| {
         for c in part {
-            let o = t.rgb([c[0], c[1], c[2]]);
-            *c = [o[0], o[1], o[2], 0.0];
+            *c = f([c[0], c[1], c[2]]);
         }
     });
     v.iter().map(|c| c.map(half)).collect()
@@ -360,7 +419,7 @@ mod tests {
     fn table_is_close() {
         for (a, b) in [(0, 1), (0, 2), (1, 0), (2, 1)] {
             let t = Transform::new(&icc::or_srgb(&icc::builtin(a)), &icc::or_srgb(&icc::builtin(b)), Intent::Relative, true).unwrap();
-            let n = table(&t);
+            let n = table(|c| t.color([c[0], c[1], c[2], 0.0]));
             let read = |c: [f32; 3]| {
                 let p = c.map(|v| v * (SIDE - 1) as f32);
                 let i = p.map(|v| (v as usize).min(SIDE - 2));

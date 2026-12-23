@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::app::{Action, App, Dialog};
 use crate::canvas::{alpha_bounds, Canvas, Op};
+use crate::display::Proof;
 use crate::gpu::Gpu;
 use crate::icc::{self, DocProfile, Intent, Profile, Space, Transform};
 use crate::theme::{self, Btn, Tip};
@@ -19,6 +20,10 @@ pub enum Cmd {
     PickFile,
     /// Show the canvas through the monitor's profile, or not.
     Monitor,
+    /// The soft proof: choose the printer, show it, warn of colours out of its reach.
+    ProofSetup,
+    Proof,
+    Gamut,
 }
 
 /// What a reader noted about the colours, as the end of a status message.
@@ -80,6 +85,8 @@ enum Source {
 pub struct Picker {
     list: Vec<(String, Source)>,
     sel: usize,
+    /// Where loaded profiles came from.
+    files: Vec<(Arc<Profile>, PathBuf)>,
     /// For the proof: printer and CMYK profiles too.
     printers: bool,
     err: Option<String>,
@@ -111,7 +118,7 @@ impl Picker {
         found.sort_by_key(|f| f.0.to_lowercase());
         found.dedup_by(|a, b| a.0 == b.0);
         list.extend(found);
-        let mut p = Picker { list, sel: 0, printers, err: None };
+        let mut p = Picker { list, sel: 0, files: Vec::new(), printers, err: None };
         if let Some(c) = current {
             p.add(c.clone());
         }
@@ -150,7 +157,10 @@ impl Picker {
 
     pub fn load_file(&mut self, path: &std::path::Path) {
         match self.load(path) {
-            Ok(p) => self.add(p),
+            Ok(p) => {
+                self.files.push((p.clone(), path.to_path_buf()));
+                self.add(p);
+            }
             Err(e) => self.err = Some(e),
         }
     }
@@ -165,6 +175,12 @@ impl Picker {
             Some((_, Source::Loaded(p))) => Some(p.clone()),
             _ => None,
         }
+    }
+
+    /// The selected profile's file, when it was loaded here.
+    fn file(&self) -> Option<PathBuf> {
+        let Some((_, Source::Loaded(Some(p)))) = self.list.get(self.sel) else { return None };
+        self.files.iter().find(|(q, _)| q == p).map(|(_, f)| f.clone())
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -218,7 +234,97 @@ fn intent_rows(ui: &mut egui::Ui, intent: &mut Intent, bpc: &mut bool) {
     ui.end_row();
 }
 
+pub struct ProofDialog {
+    pick: Picker,
+    /// How it was, for Cancel: changes show at once.
+    before: Proof,
+}
+
 impl App {
+    /// Loads the proof profile when it is needed. False when there is none to use: then
+    /// the setup opens.
+    fn proof_ready(&mut self) -> bool {
+        let p = &mut self.display.proof;
+        if p.profile.is_none() {
+            p.profile = p.file.as_ref().and_then(|f| Profile::parse(std::fs::read(f).ok()?).ok()).filter(|p| p.is_output());
+        }
+        p.profile.is_some()
+    }
+
+    fn open_proof_setup(&mut self) {
+        let before = self.display.proof.clone();
+        self.proof_ready();
+        let pick = Picker::new(&self.display.proof.profile, true);
+        if !pick.list.is_empty() {
+            self.display.proof.on = true;
+        }
+        self.dialog = Dialog::Proof(Box::new(ProofDialog { pick, before }));
+    }
+
+    fn save_proof(&mut self) {
+        let p = &self.display.proof;
+        self.settings.set("proof_profile", p.file.as_ref().map_or("".into(), |f| f.to_string_lossy()));
+        self.settings.set("proof_how", (p.intent as u8) | (p.bpc as u8) << 2 | (p.paper as u8) << 3);
+        if self.persist {
+            self.save_settings();
+        }
+    }
+
+    /// The proof as it was set up last time, switched off.
+    pub(crate) fn saved_proof(s: &crate::settings::Settings) -> Proof {
+        let how = s.usize("proof_how", 5);
+        let file = Some(s.text("proof_profile")).filter(|t| !t.is_empty()).map(PathBuf::from);
+        Proof { file, intent: Intent::ALL[how & 3], bpc: how & 4 != 0, paper: how & 8 != 0, ..Default::default() }
+    }
+
+    /// Draws the proof setup; false closes it.
+    pub(crate) fn proof_dialog(&mut self, ctx: &egui::Context, d: &mut ProofDialog) -> bool {
+        let anchor = (egui::Align2::RIGHT_TOP, egui::vec2(-324.0, 100.0));
+        let (closed, b) = crate::ui::tool_dialog(ctx, "proof", "Proof setup", 420.0, anchor.0, anchor.1, true, |ui| {
+            egui::Grid::new("proof-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label("Printer");
+                d.pick.ui(ui, &mut self.actions);
+                ui.end_row();
+                let p = &mut self.display.proof;
+                intent_rows(ui, &mut p.intent, &mut p.bpc);
+                ui.label("");
+                ui.checkbox(&mut p.paper, "Show paper and ink").tip("The paper's white and the darkest ink as they are, instead of the monitor's white and black");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut p.warn, "Gamut warning").tip("Colours this printer cannot reach turn grey");
+                ui.end_row();
+            });
+            d.pick.error_ui(ui);
+            if d.pick.list.is_empty() {
+                theme::hint(ui, "Windows has no printer or CMYK profiles installed. File... loads one, for example from your print shop.");
+            }
+            theme::footer(ui, "OK", Some("Cancel"), &[])
+        });
+        // The picture shows the choice at once.
+        if let Some(Some(p)) = d.pick.chosen() {
+            if self.display.proof.profile.as_ref() != Some(&p) {
+                self.display.proof.profile = Some(p);
+                self.display.proof.file = d.pick.file();
+                self.display.proof.on = true;
+                ctx.request_repaint();
+            }
+        }
+        match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
+            Btn::Primary => {
+                if self.display.proof.profile.is_some() {
+                    self.save_proof();
+                    self.say(format!("Proof: {}", icc::name_of(&self.display.proof.profile)));
+                }
+                false
+            }
+            Btn::Cancel => {
+                self.display.proof = d.before.clone();
+                false
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn color_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Assign | Cmd::Convert => {
@@ -228,6 +334,25 @@ impl App {
                     intent: Intent::Relative,
                     bpc: true,
                 }));
+            }
+            Cmd::ProofSetup => self.open_proof_setup(),
+            Cmd::Proof | Cmd::Gamut => {
+                if !self.proof_ready() {
+                    self.open_proof_setup();
+                    self.say("Choose the printer to proof for");
+                    return;
+                }
+                let p = &mut self.display.proof;
+                let flag = if c == Cmd::Proof { &mut p.on } else { &mut p.warn };
+                *flag = !*flag;
+                let on = if *flag { "on" } else { "off" };
+                let name = icc::name_of(&p.profile).to_string();
+                self.say(match (c == Cmd::Proof, on) {
+                    (true, "on") => format!("Proof colours on: {name}"),
+                    (false, "on") => format!("Gamut warning on: grey is out of reach for {name}"),
+                    (true, _) => "Proof colours off".to_string(),
+                    _ => "Gamut warning off".to_string(),
+                });
             }
             Cmd::Monitor => {
                 self.display.on = !self.display.on;
@@ -253,6 +378,7 @@ impl App {
         match &mut self.dialog {
             Dialog::Profile(d) => Some(&mut d.pick),
             Dialog::NewDoc { prof, .. } => Some(prof),
+            Dialog::Proof(d) => Some(&mut d.pick),
             _ => None,
         }
     }
