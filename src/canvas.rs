@@ -1319,7 +1319,7 @@ impl Canvas {
     }
 
     /// Copies a region of a layer into a history op before it is changed.
-    fn snapshot(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect) -> Op {
+    pub(crate) fn snapshot(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, index: usize, r: IRect) -> Op {
         self.snapshot_of(gpu, enc, index, r, false)
     }
 

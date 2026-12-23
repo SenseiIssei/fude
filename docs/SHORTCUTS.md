@@ -79,6 +79,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
+| Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
 
 ### Layer

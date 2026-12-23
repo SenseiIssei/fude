@@ -429,7 +429,7 @@ pub fn setup_style(ctx: &egui::Context) {
 
 /// Private bytes of this process (what Task Manager calls the commit size).
 #[cfg(windows)]
-fn private_bytes() -> u64 {
+pub(crate) fn private_bytes() -> u64 {
     // The kernel32 entry point: the psapi.dll one would load a whole extra DLL.
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -440,7 +440,7 @@ fn private_bytes() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn private_bytes() -> u64 {
+pub(crate) fn private_bytes() -> u64 {
     0
 }
 
@@ -949,6 +949,7 @@ impl App {
             self.item(ui, "Fill with colour", "Alt+Del", Action::FillFg);
             self.item(ui, "Fill with background colour", "", Action::FillBg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
+            self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
         }));
@@ -2705,6 +2706,7 @@ ui.add_space(4.0);
         };
         if !self.home {
             self.symmetry_guides(&painter, &to);
+            self.content_fill_guides(&painter, &to);
         }
         let z = self.view.zoom / ppp;
 
@@ -3412,6 +3414,7 @@ ui.add_space(4.0);
                 }
             }
             Dialog::ColourRange(s) => keep = self.colour_range_window(ctx, s),
+            Dialog::ContentFill(s) => keep = self.content_fill_window(ctx, s),
             Dialog::SelModify { kind, r } => {
                 let (title, what) = match kind {
                     0 => ("Grow selection", "Grow by"),

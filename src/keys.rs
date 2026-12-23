@@ -85,6 +85,7 @@ pub fn commands() -> Vec<Cmd> {
         c("transform", "Edit", "Free transform", "Ctrl+T", "=", Act(A::Transform)),
         c("clear", "Edit", "Clear", "Delete|Backspace", "Delete", Act(A::ClearLayer)),
         c("fill", "Edit", "Fill with foreground colour", "Alt+Delete|Alt+Backspace", "Shift+Backspace", Act(A::FillFg)),
+        c("content_fill", "Edit", "Content-aware fill", "Shift+F5", "=", Act(A::ContentFill)),
         c("fill_bg", "Edit", "Fill with background colour", "Ctrl+Delete|Ctrl+Backspace", "Backspace", Act(A::FillBg)),
         c("new_layer", "Layer", "New layer", "Ctrl+Shift+N", "Insert", Act(A::NewLayer)),
         c("adj_levels", "Layer", "New adjustment layer: Levels", "", "=", Act(A::NewAdjust(0))),
