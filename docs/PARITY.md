@@ -23,15 +23,15 @@ line are the P2 items.
 | Tilt (angle follows the pen) | yes | yes | yes, angle mode "Tilt" | Done |
 | Stabiliser / smoothing | yes (smoothing, pulled string) | yes (basic, weighted, stabiliser with dead zone) | weighted smoothing plus a pulled string (up to 80 pt, drawn while painting), the line finishes at the pen | Done |
 | Brush tips: round, image tips, tip from selection | yes | yes | 5 built in tips, picture tips, "define tip" from a selection | Done |
-| Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
+| Paper texture / grain | yes (texture) | yes (texture) | yes: 4 built in textures, texture from a selection, size, depth, invert and nine modes (multiply, subtract, darken, overlay, dodge, burn, linear burn, hard mix, height) | Done |
 | Scatter, size and angle jitter | yes | yes | yes | Done |
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
 | Colour dynamics (hue / value jitter per dab) | yes | yes | yes: hue, saturation, brightness and towards the background colour, per dab, with the stroke's opacity, selection and lock alpha | Done |
 | Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
 | Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | yes: smudge brushes with a paint load; the brush colour mixes with the paint it drags along and runs out along the stroke ("Wet Mix" preset) | Done |
-| Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
+| Dual brush, texture per tip | yes | yes (masked brush) | yes: second tip with own size, hardness, spacing, scatter and mode, saved with the preset; the texture belongs to the first tip | Done |
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
-| ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); dynamics are left to fude's own settings | Done |
+| ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); from version 6 on also computed round brushes, size, angle, scatter, flow, opacity and colour dynamics, dual brush and texture with its pattern. Not taken over: fade and wheel control, roundness and flow jitter, flips, noise, wet edges, bristle and erodible tips | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
 | Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, brush and eraser strokes wrap over the edges | Done |
@@ -41,7 +41,7 @@ line are the P2 items.
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
 | Clone stamp / healing brush | yes | yes (clone, heal) | yes: Alt+click sets the source, aligned offset, the healing brush matches colour and light of the spot (classic, no AI) | Done |
 | Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |
-| Dodge / burn tools | yes | yes | blend modes only | P3 |
+| Dodge, burn and sponge tools | yes | yes (as brush engines and blend modes) | yes, one tool (O): shadows, midtones or highlights with exposure, the sponge takes colour away or adds it; works with every tip, pressure and symmetry. Not yet: Photoshop's "protect tones" | Done |
 
 ## Fill and selection
 
@@ -126,7 +126,7 @@ line are the P2 items.
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |
-| Custom shortcuts | yes | yes | yes, all 185 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |

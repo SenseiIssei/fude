@@ -185,12 +185,17 @@ pub struct StrokeStyle {
     pub paper: bool,
     /// Opacity from pressure and colour dynamics (dynamics.rs).
     pub extra: crate::dynamics::Wants,
+    /// How the texture cuts in, and whether it is inverted (dual.rs).
+    pub grain_mode: u32,
+    pub grain_invert: bool,
+    /// Second tip of a dual brush.
+    pub dual: Option<crate::dual::DualStyle>,
 }
 
 impl StrokeStyle {
     /// A plain round stroke without grain.
     pub fn plain(color: [f32; 3], opacity: f32, erase: bool) -> Self {
-        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, extra: crate::dynamics::Wants { ceiling: false, colors: None } }
+        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, extra: crate::dynamics::Wants { ceiling: false, colors: None }, grain_mode: 0, grain_invert: false, dual: None }
     }
 }
 
@@ -204,12 +209,14 @@ pub(crate) struct ActiveStroke {
     pub(crate) smudge: Option<Smudge>,
     /// Opacity from pressure and colour dynamics: extra targets, only for such strokes.
     pub(crate) extra: Option<Box<crate::dynamics::StrokeExtra>>,
+    /// Dual brush: each tip's own coverage, only for such strokes.
+    pub(crate) dual: Option<Box<crate::dual::DualStroke>>,
 }
 
 /// A smudge stroke works on the layer directly, dab by dab.
 pub(crate) struct Smudge {
     /// The layer as it was before the stroke; cropped into the undo step at the end.
-    orig: Tex,
+    pub(crate) orig: Tex,
     /// Copy of one dab's surroundings, grown when a dab needs more room.
     tmp: Tex,
     tmp_size: u32,
@@ -221,6 +228,8 @@ pub(crate) struct Smudge {
     travel: f32,
     /// Clone stamp or healing brush: copy from `orig` at this offset instead of smudging.
     clone: Option<crate::clone::Source>,
+    /// Dodge, burn or sponge: the dabs go through the stroke mask instead.
+    pub(crate) tone: Option<crate::tone::ToneStroke>,
 }
 
 /// A gradient being dragged out on the active layer.
@@ -1924,7 +1933,8 @@ impl Canvas {
         // Painting a mask has no colours to vary.
         let wants = crate::dynamics::Wants { colors: style.extra.colors.filter(|_| !on_mask), ..style.extra };
         let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra });
+        let dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra, dual });
         true
     }
 
@@ -1943,7 +1953,8 @@ impl Canvas {
                 grain: style.grain,
                 tip: style.tip as u32,
                 paper: style.paper as u32,
-                pad: [0; 2],
+                grain_mode: style.grain_mode,
+                grain_invert: style.grain_invert as u32,
             }),
         );
     }
@@ -1967,8 +1978,8 @@ impl Canvas {
         let tmp_size = 128;
         let tmp = Tex::layer(&gpu.device, "smudge dab", tmp_size, tmp_size);
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
-        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone };
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None });
+        let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone, tone: None };
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None, dual: None });
         true
     }
 
@@ -1978,6 +1989,9 @@ impl Canvas {
 
     /// The history name of the dab by dab stroke in progress.
     pub fn smudge_label(&self) -> &'static str {
+        if let Some(t) = self.toning() {
+            return t.label();
+        }
         match self.stroke.as_ref().and_then(|s| s.smudge.as_ref()).and_then(|s| s.clone) {
             Some(c) if c.heal => "Healing brush",
             Some(_) => "Clone stamp",
@@ -1986,7 +2000,7 @@ impl Canvas {
     }
 
     pub fn add_stamps(&mut self, gpu: &mut Gpu, stamps: &[StampInstance]) {
-        if self.smudging() {
+        if self.smudging() && self.toning().is_none() {
             self.smudge_stamps(gpu, stamps);
             return;
         }
@@ -2001,6 +2015,15 @@ impl Canvas {
         }
         for s in &self.pending[start..] {
             st.bounds.add_circle(s.pos[0], s.pos[1], s.radius);
+        }
+    }
+
+    /// The second tip's dabs of a dual brush, drained from `stamps`.
+    pub fn add_second(&mut self, stamps: &mut Vec<StampInstance>) {
+        let radial = self.radial;
+        match self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
+            Some(d) => d.add(stamps, radial),
+            None => stamps.clear(),
         }
     }
 
@@ -2087,7 +2110,7 @@ impl Canvas {
     /// Ends a smudge stroke: the undo step keeps only what the stroke touched.
     fn end_smudge(&mut self, gpu: &mut Gpu, st: ActiveStroke, label: &'static str) {
         let Some(sm) = st.smudge else { return };
-        let r = st.bounds.intersect(&self.full());
+        let r = self.sel_clip(st.bounds.intersect(&self.full()));
         let Some(i) = self.index_of(st.layer) else { return };
         if r.is_empty() {
             return;
@@ -2102,7 +2125,8 @@ impl Canvas {
     }
 
     fn flush_stamps(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder) {
-        if self.pending.is_empty() {
+        let dual = self.stroke.as_ref().and_then(|s| s.dual.as_ref());
+        if self.pending.is_empty() && !dual.is_some_and(|d| d.waiting()) {
             return;
         }
         if self.pending.len() > self.stamp_cap {
@@ -2114,14 +2138,23 @@ impl Canvas {
         for s in &self.pending {
             r.add_circle(s.pos[0], s.pos[1], s.radius);
         }
+        // A dual brush collects the first tip in a target of its own.
+        let first = self.stroke.as_ref().and_then(|s| s.dual.as_ref()).map_or(&self.mask.view, |d| &d.first.view);
         if let Some(c) = self.stroke.as_ref().and_then(|s| s.extra.as_ref()) {
-            c.draw(gpu, enc, &self.mask.view, &self.stamp_buf, self.pending.len() as u32, r.intersect(&self.full()));
+            c.draw(gpu, enc, first, &self.stamp_buf, self.pending.len() as u32, r.intersect(&self.full()));
         } else {
-            let mut pass = gpu::load_pass(enc, &self.mask.view, "stamps");
+            let mut pass = gpu::load_pass(enc, first, "stamps");
             pass.set_pipeline(&gpu.stamp_pipeline);
             pass.set_bind_group(0, &gpu.stamp_bind, &[]);
             pass.set_vertex_buffer(0, self.stamp_buf.slice(..));
             pass.draw(0..6, 0..self.pending.len() as u32);
+        }
+        let full = self.full();
+        if let Some(d) = self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
+            r = d.draw(gpu, enc, &self.mask.view, r, full);
+        }
+        if let (Some(t), Some(i)) = (self.toning(), self.stroke.as_ref().and_then(|s| self.index_of(s.layer))) {
+            t.draw(gpu, enc, &self.layers[i].tex.view, self.sel_clip(r.intersect(&self.full())));
         }
         self.pending.clear();
         self.mark_dirty(r);
@@ -2220,7 +2253,7 @@ impl Canvas {
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None, extra: None });
+        self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None, extra: None, dual: None });
         self.end_stroke(gpu, label);
     }
 
@@ -2236,7 +2269,7 @@ impl Canvas {
         gpu.write_rgba(&self.mask.texture, r.x0 as u32, r.y0 as u32, r.w(), r.h(), bytemuck::cast_slice(&halfs), 2);
         self.pending.clear();
         let on_mask = self.painting_mask();
-        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None, extra: None });
+        self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: r, mask_full: false, smudge: None, extra: None, dual: None });
         self.end_stroke(gpu, label);
     }
 

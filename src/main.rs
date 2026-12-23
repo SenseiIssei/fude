@@ -3,6 +3,7 @@
 //! Fude: a lean, low latency painting app for pen tablets.
 
 mod abr;
+mod abr_presets;
 mod adjust;
 mod blendkeys;
 mod clone;
@@ -10,6 +11,7 @@ mod ora;
 mod psd_adjust;
 mod tiff;
 mod zip;
+mod dual;
 mod dynamics;
 mod app;
 mod brush;
@@ -23,6 +25,7 @@ mod frame;
 mod lat;
 mod theme;
 mod tips;
+mod tone;
 mod pen;
 mod quickmask;
 mod selhist;
@@ -75,6 +78,8 @@ fn parse_args() -> Args {
         match arg.to_str() {
             Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
+            // Only one part of the self test (1 to 3); the parts can run at the same time.
+            Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),

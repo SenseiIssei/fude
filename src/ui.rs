@@ -1295,6 +1295,7 @@ impl App {
             Tool::LassoFill => {
                 ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
             }
+            Tool::Tone => self.tone_options(ui),
             Tool::Clone | Tool::Heal => {
                 let b = &mut self.brush;
                 ui.label("Size");
@@ -1403,7 +1404,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 6 || i == 7 || i == 11 || i == 12 {
+                if matches!(tool, Tool::Fill | Tool::Picker | Tool::RectSel | Tool::Text) {
                     ui.add_space(3.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top() + 0.5, Stroke::new(1.0, t.line));
@@ -1994,7 +1995,7 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Paper grain");
+            ui.label("Texture depth").tip("How strongly the paper texture shows; 0 turns it off");
             pct_slider(ui, &mut b.grain, "");
             ui.end_row();
             ui.label("Texture");
@@ -2011,7 +2012,8 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Grain scale");
+            crate::dual::texture_rows(ui, b);
+            ui.label("Texture size");
             ui.add(egui::Slider::new(&mut b.grain_scale, 0.5..=20.0).logarithmic(true).max_decimals(1));
             ui.end_row();
             ui.label("Scatter");
@@ -2026,6 +2028,7 @@ Right click removes it" } else { "" };
             ui.label("Stabilizer");
             pct_slider(ui, &mut b.smoothing, "");
             ui.end_row();
+            crate::dual::dual_rows(ui, b);
         });
         ui.horizontal(|ui| {
             if ui.button("Define tip").tip("The selected part of the picture becomes the tip (dark paints)").clicked() {
@@ -2895,7 +2898,7 @@ ui.add_space(4.0);
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
         let liquify = self.liquify.as_ref().map(|l| l.size);
-        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
+        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px().or(self.hover) {
                 let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
@@ -4168,7 +4171,7 @@ ui.add_space(4.0);
     }
 }
 
-fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response {
+pub(crate) fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response {
     ui.add(egui::Slider::new(v, 0.0..=1.0).text(text).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| {
         s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0)
     }))

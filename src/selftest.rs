@@ -12,6 +12,7 @@ use crate::gpu::Tex;
 #[cfg(feature = "demo")]
 mod demo;
 mod files;
+mod brushes;
 mod parity;
 
 const W: u32 = 1600;
@@ -27,6 +28,20 @@ fn frame_size() -> (u32, u32) {
 
 fn set_frame_size(w: u32, h: u32) {
     FRAME.store(((w as u64) << 32) | h as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+// Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
+// documents of their own, 3 the brush and selection tools. The parts need nothing from
+// each other, so three processes can share the work.
+static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_part(n: u8) {
+    PART.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn part(n: u8) -> bool {
+    let p = PART.load(std::sync::atomic::Ordering::Relaxed);
+    p == 0 || p == n
 }
 
 thread_local! {
@@ -209,6 +224,23 @@ impl App {
         );
 
         self.test_frame();
+        if part(1) {
+            self.whole_app(dir, &mut r, &mut check);
+        }
+        if part(2) {
+            self.parity_files(dir, &mut r, &mut check);
+        }
+        if part(3) {
+            self.brush_tools(dir, &mut r, &mut check);
+        }
+
+        let _ = writeln!(r, "\n{} checks failed", fails);
+        let _ = std::fs::write(dir.join("report.txt"), &r);
+        r
+    }
+
+    /// The app from the start screen to saved files, on one big document.
+    fn whole_app(&mut self, dir: &Path, mut r: &mut String, mut check: &mut impl FnMut(&mut String, bool, &str)) {
         check(&mut r, self.home && self.canvas.w == 16, "starts on the start screen with only a 16 x 16 placeholder canvas");
         self.new_document(2400, 1500, Some([0.97, 0.95, 0.9]));
         check(&mut r, !self.home, "new canvas leaves the start screen");
@@ -1092,11 +1124,6 @@ impl App {
             ),
         );
 
-        self.parity_files(dir, &mut r, &mut check);
-
-        let _ = writeln!(r, "\n{} checks failed", fails);
-        let _ = std::fs::write(dir.join("report.txt"), &r);
-        r
     }
 
     /// Layer masks, the new filters, perspective and warp, text, tips and textures,

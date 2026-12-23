@@ -247,6 +247,7 @@ The blend mode of the active layer.
 | Eraser | E | E (eraser mode) | E | E |
 | Clone stamp | S | - (clone brush preset) | S | - |
 | Healing brush | J | - | J | - |
+| Dodge, burn, sponge | O, Shift+O cycles | - | O, again for the next | - |
 | Fill | G (shared with Gradient) | F | G | F |
 | Gradient | G, Shift+G cycles | G | Shift+G | G |
 | Eyedropper | I | P | I | P |
