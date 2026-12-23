@@ -191,6 +191,7 @@ impl App {
         self.dialog = crate::app::Dialog::None;
         // Never touch the user's settings, recent list or preview cache from here.
         self.persist = false;
+        self.display.plain();
         // Same pictures whatever Windows uses: start dark, as the checks expect.
         crate::theme::set_light(&self.ctx, false);
         self.recent_files.clear();

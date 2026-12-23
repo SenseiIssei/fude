@@ -47,6 +47,10 @@
   colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
   steps. Placed and pasted pictures are converted, and every export says which colours it
   holds.
+- The canvas, its small pictures and the colour swatches are shown through the monitor's
+  own profile from Windows, per monitor, also after the window moved or the profile
+  changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
+  off.
 
 ### Fixed
 

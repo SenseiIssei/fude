@@ -16,6 +16,87 @@ fn near(a: [u8; 4], b: [u8; 3], tol: u8) -> bool {
 }
 
 impl App {
+    /// The window's pixel over a document position.
+    fn window_px(&mut self, d: [f32; 2]) -> [u8; 4] {
+        let t = self.test_frame();
+        let s = self.view.doc_to_screen(d, self.doc_size());
+        let p = self.gpu.read_rgba(&t.texture, s[0] as u32, s[1] as u32, 1, 1);
+        let bgr = self.gpu.config.format == wgpu::TextureFormat::Bgra8Unorm;
+        if bgr { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] }
+    }
+
+    /// The canvas through the monitor's profile.
+    fn display_checks(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        const AT: [f32; 2] = [100.0, 80.0];
+        const IN_P3: [u8; 3] = [187, 105, 62];
+        self.color_doc(0);
+        self.test_frame();
+        let plain = (self.window_px(AT), self.display.state());
+        self.color_doc(1);
+        self.display.monitor = icc::builtin(1);
+        let own = (self.window_px(AT), self.display.state());
+        check(
+            r,
+            near(plain.0, FROM, 0) && !plain.1 && near(own.0, FROM, 0) && !own.1,
+            &format!("no colour table while document and monitor match: sRGB on sRGB {:?}, P3 on P3 {:?}", plain.0, own.0),
+        );
+        self.color_doc(0);
+        let t0 = std::time::Instant::now();
+        let wide = (self.window_px(AT), self.display.state());
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let swatch = crate::display::on_screen(FROM.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as u8);
+        self.display.monitor = icc::builtin(2);
+        let adobe = self.window_px(AT);
+        check(
+            r,
+            near(wide.0, IN_P3, 1) && wide.1 && swatch == IN_P3 && near(adobe, IN_ADOBE, 1),
+            &format!("an sRGB picture on a Display P3 monitor is sent as {:?} (LittleCMS {IN_P3:?}), swatches as {swatch:?}, on an Adobe RGB one as {adobe:?} ({IN_ADOBE:?}); first frame {ms:.1} ms", wide.0),
+        );
+        self.actions.push(Action::Color(Cmd::Monitor));
+        self.test_frame();
+        let off = (self.window_px(AT), self.display.state());
+        self.display.plain();
+        // The monitor profile that came with this computer's screen, when it is there.
+        let real = std::path::Path::new("C:/Windows/System32/spool/drivers/color/ACER_S271HL.icm");
+        let mut note = String::new();
+        let mut fits = true;
+        if let Some(p) = std::fs::read(real).ok().and_then(|b| icc::Profile::parse(b).ok()) {
+            self.display.monitor = Some(p);
+            let px = self.window_px(AT);
+            fits = near(px, [195, 100, 58], 1);
+            note = format!(", through a real monitor profile {px:?} (LittleCMS [195, 100, 58])");
+            self.display.monitor = None;
+        }
+        check(r, near(off.0, FROM, 0) && !off.1 && fits, &format!("View, Monitor colours switches it off ({:?}){note}", off.0));
+        let t0 = std::time::Instant::now();
+        let file = crate::display::Display::probe(&self.window);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let name = file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let ok = file.as_ref().is_none_or(|f| icc::Profile::peek(f).is_some());
+        check(r, ok, &format!("Windows names this monitor's profile in {ms:.2} ms ({})", name.unwrap_or_else(|| "none".into())));
+        // The real lookup: at once for the first frame, later ones on a thread after an event.
+        self.display.auto = true;
+        self.display.on_event(&self.window, &winit::event::WindowEvent::Focused(true));
+        self.test_frame();
+        let first = self.display.asked();
+        let again = self.display.on_event(&self.window, &winit::event::WindowEvent::Focused(true));
+        let t0 = std::time::Instant::now();
+        self.test_frame();
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let asked = self.display.asked();
+        let quiet = !self.display.on_event(&self.window, &winit::event::WindowEvent::Occluded(false));
+        for _ in 0..200 {
+            if !self.display.asked() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.test_frame();
+        }
+        check(r, !first && again && asked && quiet && !self.display.asked(), &format!("back in front fude asks Windows for the profile again without holding up the frame ({ms:.1} ms) and is done after one answer"));
+        self.display.plain();
+        self.test_frame();
+    }
+
     fn color_doc(&mut self, profile: usize) {
         self.new_document(240, 160, Some(FROM.map(|v| v as f32 / 255.0)));
         self.canvas.profile = icc::builtin(profile);
@@ -116,6 +197,8 @@ impl App {
             open && matches!(self.dialog, Dialog::None) && self.canvas.profile == icc::builtin(2) && near(px, IN_ADOBE, 1),
             &format!("Convert to colour profile works from the keyboard ({px:?}, {})", self.status),
         );
+
+        self.display_checks(r, check);
 
         // ---- Speed: a 4K layer with soft paint.
         let (w, h) = (3840u32, 2160u32);

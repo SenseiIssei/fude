@@ -180,6 +180,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Show or hide the dock | - | - | Ctrl+Shift+D | Ctrl+Shift+D |
 | Show grid | Ctrl+' | Ctrl+Shift+' | Ctrl+' | Ctrl+Shift+' |
 | Show guides | Ctrl+; | - | Ctrl+; | Ctrl+; |
+| Monitor colours | - | - | - | - |
 | Show rulers | Ctrl+R | - | Ctrl+R | - |
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |

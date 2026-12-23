@@ -17,6 +17,8 @@ pub enum Cmd {
     Convert,
     /// Asks for a profile file for the open dialog's list.
     PickFile,
+    /// Show the canvas through the monitor's profile, or not.
+    Monitor,
 }
 
 /// What a reader noted about the colours, as the end of a status message.
@@ -226,6 +228,17 @@ impl App {
                     intent: Intent::Relative,
                     bpc: true,
                 }));
+            }
+            Cmd::Monitor => {
+                self.display.on = !self.display.on;
+                self.say(match (self.display.on, &self.display.monitor) {
+                    (false, _) => "Monitor colours off: the numbers go to the screen as they are".to_string(),
+                    (true, None) => "Monitor colours on (this monitor is set to sRGB)".into(),
+                    (true, p) => format!("Monitor colours on: {}", icc::name_of(p)),
+                });
+                if self.persist {
+                    self.save_settings();
+                }
             }
             Cmd::PickFile => {
                 let Some(f) = rfd::FileDialog::new().add_filter("ICC profiles", &["icc", "icm"]).pick_file() else { return };

@@ -162,6 +162,7 @@ pub fn commands() -> Vec<Cmd> {
         c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", "=", Act(A::ToggleDock)),
         c("grid", "View", "Show grid", "Ctrl+'", "Ctrl+Shift+'", Act(A::ToggleGrid)),
         c("guides", "View", "Show guides", "Ctrl+;", "=", Act(A::ToggleGuides)),
+        c("monitor_colors", "View", "Monitor colours", "", "=", Act(A::Color(crate::color::Cmd::Monitor))),
         c("rulers", "View", "Show rulers", "Ctrl+R", "", Act(A::ToggleRulers)),
         c("clear_guides", "View", "Clear guides", "", "=", Act(A::ClearGuides)),
         c("navigator", "View", "Navigator", "", "=", Act(A::ToggleNavigator)),

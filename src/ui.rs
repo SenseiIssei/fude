@@ -495,7 +495,9 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
+/// A document colour the way the canvas shows it on this monitor.
 fn c32(c: [f32; 3]) -> Color32 {
+    let c = crate::display::on_screen(c);
     Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
@@ -1062,6 +1064,7 @@ impl App {
             self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
             ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(crate::color::Cmd::Monitor));
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -2567,7 +2570,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}", crate::icc::name_of(&self.canvas.profile)));
+                ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });

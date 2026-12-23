@@ -558,6 +558,8 @@ pub struct App {
     pub wand_merged: bool,
     /// Where the last copy came from, so pasting the same size lands in the same place.
     last_copy: Option<crate::canvas::IRect>,
+    /// Canvas colours on the way to this monitor.
+    pub(crate) display: crate::display::Display,
     /// The self test copies here instead of the system clipboard.
     pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
     /// Shortcuts, and the command waiting for a new key in the preferences.
@@ -867,6 +869,7 @@ impl App {
             grad_clear: false,
             grad_opacity: 1.0,
             last_copy: None,
+            display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5),
             test_clipboard: None,
             shape: ShapeKind::Line,
             shape_fill: false,
@@ -2334,6 +2337,9 @@ impl App {
 
     /// Window events the canvas cares about. egui has already seen them.
     pub fn on_window_event(&mut self, event: &WindowEvent) {
+        if self.display.on_event(&self.window, event) {
+            self.window.request_redraw();
+        }
         match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
@@ -3995,6 +4001,7 @@ impl App {
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);
         s.set("autosave_min", self.autosave_min);
+        s.set("monitor_colors", self.display.on as u8);
         s.set("undo_mb", self.undo_mb);
         s.set("ui_size", self.ui_scale);
         s.remove("ui_scale");
@@ -4141,7 +4148,7 @@ impl App {
                 let t = self.thumbs.get_mut(&l.id).unwrap();
                 t.rev = l.rev;
                 let mut pass = gpu::load_pass(enc, &t.tex.view, "thumb");
-                pass.set_pipeline(&self.gpu.thumb_pipeline);
+                self.display.set_thumb(&mut pass, &self.gpu);
                 pass.set_bind_group(0, &bind, &[off]);
                 pass.draw(0..3, 0..1);
                 drop(pass);
@@ -4212,7 +4219,7 @@ impl App {
             let t = self.thumbs.get_mut(&NAV_THUMB).unwrap();
             t.rev = rev.wrapping_add(1);
             let mut pass = gpu::load_pass(enc, &t.tex.view, "navigator");
-            pass.set_pipeline(&self.gpu.thumb_pipeline);
+            self.display.set_thumb(&mut pass, &self.gpu);
             pass.set_bind_group(0, &bind, &[off]);
             pass.draw(0..3, 0..1);
         }
@@ -4285,6 +4292,11 @@ impl App {
         }
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
+            if self.display.prepare(&self.gpu, &self.window, &self.canvas.profile) {
+                // The small pictures and the swatches follow.
+                self.thumbs.values_mut().for_each(|t| t.rev = u64::MAX);
+                self.window.request_redraw();
+            }
             self.canvas.render(&mut self.gpu, &mut enc);
             self.update_thumbs(&mut enc);
         }
@@ -4316,7 +4328,7 @@ impl App {
                 multiview_mask: None,
             });
             if let Some((off, bind)) = &bind {
-                pass.set_pipeline(&self.gpu.view_pipeline);
+                self.display.set_view(&mut pass, &self.gpu);
                 if let Some((off2, (x, y, w, h), _)) = panes.filter(|p| p.1 .2 > 0 && p.1 .3 > 0) {
                     pass.set_scissor_rect(x, y, w, h);
                     pass.set_bind_group(0, bind, &[off2]);

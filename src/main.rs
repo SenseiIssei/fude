@@ -12,6 +12,7 @@ mod app;
 mod brush;
 mod canvas;
 mod color;
+mod display;
 mod gpu;
 mod icc;
 mod io;

@@ -30,13 +30,18 @@ fn to_doc(s: vec2<f32>) -> vec2<f32> {
 
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = to_doc(pos.xy);
+    return vec4(shade(pos.xy).rgb, 1.0);
+}
+
+// Colour at a screen pixel. Alpha 0 marks what is not the picture (surround, masks).
+fn shade(pos: vec2<f32>) -> vec4<f32> {
+    let d = to_doc(pos);
     let outside = d.x < 0.0 || d.y < 0.0 || d.x >= v.doc_size.x || d.y >= v.doc_size.y;
     if (outside && v.paste.a > 0.5) {
         // Soft shadow just outside the page.
         let out = max(max(-d.x, d.x - v.doc_size.x), max(-d.y, d.y - v.doc_size.y)) / max(v.scale, 0.001);
         let sh = (1.0 - smoothstep(0.0, 14.0, out)) * 0.35;
-        return vec4(v.paste.rgb * (1.0 - sh), 1.0);
+        return vec4(v.paste.rgb * (1.0 - sh), 0.0);
     }
     var c = vec4(0.0);
     if (outside) {
@@ -62,10 +67,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (v.checker < 0.0) {
         // A layer mask (one channel): show it as grey.
-        return vec4(vec3(c.r), 1.0);
+        return vec4(vec3(c.r), 0.0);
     }
     let cs = max(v.checker, 1.0);
-    let cell = vec2<i32>(floor(pos.xy / cs));
+    let cell = vec2<i32>(floor(pos / cs));
     let k = select(0.82, 1.0, ((cell.x + cell.y) & 1) == 0);
     return vec4(c.rgb + vec3(k) * (1.0 - c.a), 1.0);
 }
