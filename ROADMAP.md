@@ -77,7 +77,7 @@ Painting and files:
 - [x] Dual brush and texture modes, also from .abr files
 - [x] Colour range selection
 - [x] Content aware fill with classic patch matching
-- [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
+- [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing

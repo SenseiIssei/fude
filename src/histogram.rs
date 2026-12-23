@@ -101,15 +101,21 @@ impl App {
         })
     }
 
-    pub(crate) fn histogram_pane(&mut self, ui: &mut Ui) {
-        // Showing and hiding a layer is no history step.
+    /// What the counts belong to: another value means counting again.
+    pub(crate) fn histogram_of(&self) -> (u64, u64, bool) {
+        // Showing and hiding a layer is no history step, nor is another animation frame.
         let shown = self.canvas.layers.iter().fold(0u64, |h, l| h.rotate_left(1) ^ l.visible as u64);
-        let of = (self.canvas.revision, shown, self.canvas.sel.is_some());
+        let frame = self.canvas.anim.as_ref().map_or(0, |a| a.frame as u64);
+        (self.canvas.revision.wrapping_add(frame << 32), shown, self.canvas.sel.is_some())
+    }
+
+    pub(crate) fn histogram_pane(&mut self, ui: &mut Ui) {
+        let of = self.histogram_of();
         if self.hist.counts.is_none() || self.hist.of != of {
             let rested = self.idle_for();
             let wait = Duration::from_millis(200);
-            if self.stroking() {
-                // The end of the stroke draws a frame of its own.
+            if self.stroking() || self.playing() {
+                // The end of the stroke or of playback draws a frame of its own.
             } else if rested >= wait {
                 self.hist.counts = Some(self.histogram_now());
                 self.hist.of = of;

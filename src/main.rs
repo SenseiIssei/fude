@@ -38,6 +38,7 @@ mod histogram;
 mod icc;
 mod io;
 mod keys;
+mod lapse;
 mod liquify;
 mod text;
 mod frame;

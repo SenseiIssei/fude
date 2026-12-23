@@ -649,6 +649,8 @@ pub struct HistoryEntry {
     pub(crate) ops: Vec<Op>,
     /// The animation frame the step was made on.
     frame: u32,
+    /// The stroke's number in the time lapse, 0 for none.
+    stroke: u32,
 }
 
 const UNDO_BUDGET: u64 = 320 * 1024 * 1024;
@@ -683,7 +685,7 @@ pub struct Canvas {
     /// Drawing assistants (assist.rs) and tile mode (tile.rs).
     pub assists: Vec<crate::assist::Assist>,
     pub wrap: bool,
-    pending: Vec<StampInstance>,
+    pub(crate) pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
     stamp_cap: usize,
     pub(crate) dirty: Option<IRect>,
@@ -709,6 +711,8 @@ pub struct Canvas {
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
     pub skins: crate::onion::Skins,
+    /// The time lapse being recorded (lapse.rs).
+    pub lapse: Option<Box<crate::lapse::Rec>>,
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
@@ -817,6 +821,7 @@ impl Canvas {
             steps_total: 0,
             anim: None,
             skins: Default::default(),
+            lapse: None,
         };
         match background {
             Some(col) => {
@@ -1098,6 +1103,7 @@ impl Canvas {
 
     pub fn push_history(&mut self, label: &'static str, mut ops: Vec<Op>) {
         self.steps_total += 1;
+        let stroke = self.lapse_step(&ops);
         // A layer waiting in the history needs no effect pictures.
         for op in &mut ops {
             if let Op::Insert { layer, .. } = op {
@@ -1109,7 +1115,7 @@ impl Canvas {
         }
         self.redo.clear();
         let frame = self.anim.as_ref().map_or(0, |a| a.frame);
-        self.undo.push(HistoryEntry { label, ops, frame });
+        self.undo.push(HistoryEntry { label, ops, frame, stroke });
         self.modified = true;
         self.revision += 1;
         let mut total: u64 = self.undo.iter().flat_map(|e| e.ops.iter()).map(|o| o.bytes()).sum();
@@ -1119,7 +1125,7 @@ impl Canvas {
         }
     }
 
-    fn apply_op(&mut self, gpu: &Gpu, op: Op) -> Option<Op> {
+    pub(crate) fn apply_op(&mut self, gpu: &Gpu, op: Op) -> Option<Op> {
         match op {
             Op::Pixels { layer, x, y, tex, mask } => {
                 let i = self.index_of(layer)?;
@@ -1496,6 +1502,7 @@ impl Canvas {
         self.cancel_stroke_gpu(gpu);
         let e = self.undo.pop()?;
         self.anim_goto(gpu, e.frame);
+        self.lapse_undo(gpu, e.stroke, &e.ops);
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
             if let Some(i) = self.apply_op(gpu, op) {
@@ -1504,7 +1511,7 @@ impl Canvas {
         }
         inv.reverse();
         let frame = self.anim_sync(gpu);
-        self.redo.push(HistoryEntry { label: e.label, ops: inv, frame });
+        self.redo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
         self.revision += 1;
         Some(e.label)
@@ -1514,6 +1521,7 @@ impl Canvas {
         self.cancel_stroke_gpu(gpu);
         let e = self.redo.pop()?;
         self.anim_goto(gpu, e.frame);
+        self.lapse_undo(gpu, e.stroke, &e.ops);
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
             if let Some(i) = self.apply_op(gpu, op) {
@@ -1522,7 +1530,7 @@ impl Canvas {
         }
         inv.reverse();
         let frame = self.anim_sync(gpu);
-        self.undo.push(HistoryEntry { label: e.label, ops: inv, frame });
+        self.undo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
         self.revision += 1;
         Some(e.label)
@@ -2163,6 +2171,7 @@ impl Canvas {
         let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
         let dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra, dual });
+        self.lapse_begin(gpu, None);
         true
     }
 
@@ -2208,6 +2217,7 @@ impl Canvas {
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
         let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone, tone: None };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None, dual: None });
+        self.lapse_begin(gpu, Some((strength, paint, clone)));
         true
     }
 
@@ -2229,6 +2239,7 @@ impl Canvas {
 
     pub fn add_stamps(&mut self, gpu: &mut Gpu, stamps: &[StampInstance]) {
         if self.smudging() && self.toning().is_none() {
+            self.lapse_smudge(stamps);
             self.smudge_stamps(gpu, stamps);
             return;
         }
@@ -2244,13 +2255,19 @@ impl Canvas {
         for s in &self.pending[start..] {
             st.bounds.add_circle(s.pos[0], s.pos[1], s.radius);
         }
+        self.lapse_dabs(start);
     }
 
     /// The second tip's dabs of a dual brush, drained from `stamps`.
     pub fn add_second(&mut self, stamps: &mut Vec<StampInstance>) {
         let radial = self.radial;
         match self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
-            Some(d) => d.add(stamps, radial),
+            Some(d) => {
+                let start = d.add(stamps, radial);
+                if let Some(l) = self.lapse.as_mut() {
+                    l.second_dabs(&d.pending[start..]);
+                }
+            }
             None => stamps.clear(),
         }
     }
@@ -2394,6 +2411,7 @@ impl Canvas {
         if let Some(st) = self.stroke.take() {
             self.pending.clear();
             self.mark_dirty(st.bounds);
+            self.lapse_ending(false);
         }
     }
 
@@ -2421,6 +2439,12 @@ impl Canvas {
 
     /// Bakes the stroke mask into its layer and records the undo step.
     pub fn end_stroke(&mut self, gpu: &mut Gpu, label: &'static str) {
+        self.lapse_ending(true);
+        self.commit_stroke(gpu, label);
+        self.lapse_ending(false);
+    }
+
+    fn commit_stroke(&mut self, gpu: &mut Gpu, label: &'static str) {
         let mut enc = gpu.encoder("commit stroke");
         self.flush_stamps(gpu, &mut enc);
         let Some(st) = self.stroke.take() else {

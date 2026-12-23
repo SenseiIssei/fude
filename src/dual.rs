@@ -165,21 +165,24 @@ pub fn style(gpu: &Gpu, b: &Brush) -> Option<DualStyle> {
     if !b.dual.on || b.smudge {
         return None;
     }
+    Some(DualStyle { mode: b.dual.mode, tip: load_tip(gpu, b.dual.tip, &b.dual.tip_file) })
+}
+
+/// Puts a second tip into video memory unless it is there. False for a round one.
+pub(crate) fn load_tip(gpu: &Gpu, kind: u32, file: &str) -> bool {
     let dg = gpu.dual_gpu.get_or_init(|| DualGpu::new(gpu));
     let mut loaded = dg.loaded.borrow_mut();
-    let (kind, file) = (b.dual.tip, &b.dual.tip_file);
-    let tip = match loaded.as_ref().filter(|l| l.0 == kind && l.1 == *file) {
+    match loaded.as_ref().filter(|l| l.0 == kind && l.1 == *file) {
         Some(l) => l.2,
         None => {
             let px = crate::tips::tip_pixels(kind, file);
             if let Some(px) = &px {
                 gpu.write_rgba(&dg.tip.texture, 0, 0, TIP_SIZE, TIP_SIZE, px, 1);
             }
-            *loaded = Some((kind, file.clone(), px.is_some()));
+            *loaded = Some((kind, file.to_string(), px.is_some()));
             px.is_some()
         }
-    };
-    Some(DualStyle { mode: b.dual.mode, tip })
+    }
 }
 
 /// The two tips' coverage while a stroke is drawn, dropped with it.
@@ -187,7 +190,7 @@ pub(crate) struct DualStroke {
     pub first: Tex,
     second: Tex,
     bind: wgpu::BindGroup,
-    pending: Vec<StampInstance>,
+    pub pending: Vec<StampInstance>,
     buf: Option<wgpu::Buffer>,
 }
 
@@ -220,12 +223,14 @@ impl DualStroke {
     }
 
     /// Takes the second tip's new dabs, turned around the centre with radial symmetry.
-    pub fn add(&mut self, stamps: &mut Vec<StampInstance>, radial: Option<(u32, [f32; 2])>) {
+    /// Returns where they start in `pending`.
+    pub fn add(&mut self, stamps: &mut Vec<StampInstance>, radial: Option<(u32, [f32; 2])>) -> usize {
         let start = self.pending.len();
         self.pending.append(stamps);
         if let Some((n, c)) = radial {
             crate::seltools::radial(&mut self.pending, start, n, c);
         }
+        start
     }
 
     pub fn waiting(&self) -> bool {

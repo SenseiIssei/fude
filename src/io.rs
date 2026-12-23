@@ -53,12 +53,17 @@ pub struct DocData {
 pub struct Extra {
     /// "ANIM"
     pub anim: Option<crate::anim::AnimData>,
+    /// "LAPS"
+    pub lapse: Option<crate::lapse::Saved>,
 }
 
 impl Extra {
     fn write(&self, out: &mut Vec<u8>) {
         if let Some(a) = &self.anim {
             block(out, b"ANIM", |out| a.write(out));
+        }
+        if let Some(l) = &self.lapse {
+            block(out, b"LAPS", |out| l.write(out));
         }
     }
 
@@ -72,6 +77,11 @@ impl Extra {
                 e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
                 if e.anim.is_none() {
                     note = Some("its animation is damaged and was left out");
+                }
+            } else if tag == b"LAPS" {
+                e.lapse = data.and_then(|mut d| crate::lapse::Saved::read(&mut d));
+                if e.lapse.is_none() {
+                    note = Some("its time lapse is damaged and was left out");
                 }
             }
             if data.is_none() {
@@ -409,7 +419,7 @@ const PSD_KEYS: [&[u8; 4]; 27] = [
 ];
 /// Image resource with the ICC profile.
 pub(crate) const PSD_ICC: u16 = 1039;
-const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
+pub(crate) const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
 
 enum Rec<'a> {
     Pixels(&'a LayerData),
