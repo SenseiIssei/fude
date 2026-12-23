@@ -81,7 +81,12 @@ impl App {
     /// A Krita file with every blend mode in a group: fude's picture against Krita's own
     /// render of it. Dissolve is left out of the comparison, its noise differs.
     fn krita_file(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        // The test files are in the source folder, not in the exe: a downloaded fude has none.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        if !dir.join("krita-modes.kra").exists() {
+            r.push_str("[skip] Krita file with all blend modes: only with the source folder\n");
+            return;
+        }
         self.open_path(dir.join("krita-modes.kra"));
         self.test_frame();
         let got = self.canvas.read_composite(&mut self.gpu);
