@@ -29,7 +29,7 @@ I wanted a painting app I can open the moment an idea shows up. Krita and Clip S
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/compare-dark.svg">
-  <img src="docs/readme/compare-light.svg" alt="fude next to Krita 5.3.5: window on screen after 30 ms instead of 4.6 s, 172 MB of memory instead of 505 MB, 12 MB on disk instead of 575 MB" width="100%">
+  <img src="docs/readme/compare-light.svg" alt="fude next to Krita 5.3.5: window on screen after 30 ms instead of 4.6 s, 170 MB of memory instead of 505 MB, 15 MB on disk instead of 575 MB" width="100%">
 </picture>
 
 <details>
@@ -40,14 +40,14 @@ Windows 11, RTX 4080, release build of fude 0.3, against Krita 5.3.5:
 | | fude | Krita |
 |---|---|---|
 | Main window on screen after launch | **30 ms** (about 0.1 s cold) | 4.6 s (13.9 s cold) |
-| Memory, empty (private bytes) | **172 MB** | 505 MB |
+| Memory, empty (private bytes) | **170 MB** | 505 MB |
 | CPU while idle | **0 %** | 0.2 to 0.8 % |
-| Threads | 18 to 19 | 61 to 76 |
-| Size on disk | **12 MB**, one file | 575 MB |
+| Threads | 19 | 61 to 76 |
+| Size on disk | **15 MB**, one file | 575 MB |
 
-An empty DX12 window with nothing in it already takes about 150 MB on this driver, so fude's own share at start is around 22 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 15 layers open, fude uses 493 MB.
+An empty DX12 window with nothing in it already takes about 150 MB on this driver, so fude's own share at start is around 20 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 17 layers open, fude uses 484 MB.
 
-Every pen sample goes straight into the frame: from the input event to the finished frame takes 0.8 ms (median, 95 % under 1.8 ms), and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
+Every pen sample goes straight into the frame: from the input event to the finished frame takes 0.9 ms on a simple 2400 x 1500 picture and 1.4 ms in that PSD (median, 95 % under 1.6 ms and 3 ms), and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
 
 </details>
 
@@ -82,7 +82,7 @@ Every pen sample goes straight into the frame: from the input event to the finis
 
 ## Install
 
-Download `fude.exe` from [Releases](https://github.com/SenseiIssei/fude/releases/latest) and run it. One 12 MB file, no installer, Windows 10 and 11.
+Download `fude.exe` from [Releases](https://github.com/SenseiIssei/fude/releases/latest) and run it. One 15 MB file, no installer, Windows 10 and 11.
 
 Or build it yourself with Rust:
 
