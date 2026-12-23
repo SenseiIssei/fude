@@ -188,8 +188,9 @@ pub fn export(path: &Path, rgba: &[u8], w: u32, h: u32, profile: &crate::icc::Do
 }
 
 /// A TIFF's first picture, header read, pixels still in the file.
-pub struct Tiff {
-    file: File,
+pub struct Tiff<R = File> {
+    file: R,
+    len: u64,
     big: bool,
     pub w: u32,
     pub h: u32,
@@ -223,8 +224,13 @@ const BAD: &str = "the TIFF file is damaged";
 
 impl Tiff {
     pub fn open(path: &Path) -> Result<Tiff, String> {
-        let mut file = File::open(path).map_err(|e| e.to_string())?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        Tiff::new(File::open(path).map_err(|e| e.to_string())?)
+    }
+}
+
+impl<R: Read + Seek> Tiff<R> {
+    pub fn new(mut file: R) -> Result<Tiff<R>, String> {
+        let len = file.seek(SeekFrom::End(0)).and_then(|n| file.rewind().map(|_| n)).map_err(|e| e.to_string())?;
         let mut head = [0u8; 8];
         file.read_exact(&mut head).map_err(|_| BAD)?;
         let big = match &head[..2] {
@@ -338,6 +344,11 @@ impl Tiff {
             Some(2) if samples > c => Alpha::Straight,
             _ => Alpha::None,
         };
+        // Empty LZW strips pack a little tighter than deflate, hence the four.
+        let (rows, wide) = (chunk.1 as u64, chunk.0 as u64);
+        let row = wide * samples as u64 * bits as u64 / 8;
+        let whole = w as u64 * h as u64 * samples as u64 * bits as u64 / 8;
+        crate::guard::packed(whole.max(row * rows), len.saturating_mul(4))?;
         let need = w.div_ceil(chunk.0) as usize * h.div_ceil(chunk.1) as usize * if planar { samples } else { 1 };
         if offsets.len() < need {
             return Err(BAD.into());
@@ -352,7 +363,7 @@ impl Tiff {
         let icc = raw(34675)?.map(|(_, v)| v).filter(|v| !v.is_empty());
         let photoshop_layers = find(37724).is_some_and(|e| u32_at(e, 4) > 64);
         let pages = u32_at(&dir, n * 12) != 0;
-        Ok(Tiff { file, big, w, h, color, alpha, bits, float, samples, icc, orientation, palette, compression, predictor, planar, tiled, chunk, offsets, counts, pages, photoshop_layers })
+        Ok(Tiff { file, len, big, w, h, color, alpha, bits, float, samples, icc, orientation, palette, compression, predictor, planar, tiled, chunk, offsets, counts, pages, photoshop_layers })
     }
 
     /// Decodes the picture strip by strip (or tile by tile). `sink(x, y, row)` gets part of
@@ -364,7 +375,6 @@ impl Tiff {
         let bytes = self.bits as usize / 8;
         let stride = (cw as usize * spp * self.bits as usize).div_ceil(8);
         let (across, down) = (self.w.div_ceil(cw), self.h.div_ceil(ch));
-        let file_len = self.file.metadata().map_err(|e| e.to_string())?.len();
         let (mut packed, mut plain) = (Vec::new(), Vec::new());
         let mut woven = if planes > 1 { vec![0u8; stride * planes * ch.min(self.h) as usize] } else { Vec::new() };
         let mut tmp = Vec::new();
@@ -376,7 +386,7 @@ impl Tiff {
                     let i = p * (across * down) as usize + (cy * across + cx) as usize;
                     let want = stride * if self.tiled { ch as usize } else { rows };
                     let at = self.offsets[i] as u64;
-                    let n = if self.compression == 1 { want as u64 } else { self.counts[i] as u64 }.min(file_len.saturating_sub(at));
+                    let n = if self.compression == 1 { want as u64 } else { self.counts[i] as u64 }.min(self.len.saturating_sub(at));
                     packed.resize(n as usize, 0);
                     self.file.seek(SeekFrom::Start(at)).and_then(|_| self.file.read_exact(&mut packed)).map_err(|_| BAD)?;
                     match self.compression {
@@ -550,11 +560,16 @@ pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
 /// linear and come out as sRGB, so their profile is left out.
 #[allow(clippy::type_complexity)]
 pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u8>>, bool), String> {
-    let mut t = Tiff::open(path)?;
+    pixels(Tiff::open(path)?)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn pixels<R: Read + Seek>(mut t: Tiff<R>) -> Result<(u32, u32, Vec<u8>, Option<Vec<u8>>, bool), String> {
     let (icc, gray) = (t.icc.take().filter(|_| !t.float), matches!(t.color, Color::Gray | Color::GrayInverted));
     let (w, h) = (t.w as usize, t.h as usize);
     let turned = (5..=8).contains(&t.orientation);
     let (ow, oh) = if turned { (h, w) } else { (w, h) };
+    crate::guard::room(ow as u64 * oh as u64 * 4)?;
     let mut out = vec![0u8; ow * oh * 4];
     let (color, bits, float, samples, alpha, turn) = (t.color, t.bits as usize, t.float, t.samples, t.alpha, t.orientation);
     let palette = std::mem::take(&mut t.palette);

@@ -26,8 +26,11 @@ mod canvas;
 mod color;
 mod display;
 mod frames;
+#[cfg(test)]
+mod fuzz;
 mod gif;
 mod gpu;
+mod guard;
 mod icc;
 mod io;
 mod keys;

@@ -1,0 +1,485 @@
+//! Unit tests that feed every reader cut and garbled files. A damaged file may give an
+//! error or a wrong picture, but never a panic (it would end the program), a hang or a
+//! request for far more memory than the file can be worth. `FUDE_FUZZ=20` makes a run 20
+//! times as long.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use crate::adjust::Adjust;
+use crate::io::{DocData, Extra, LayerData};
+use crate::tiff::Tiff;
+use crate::zip::{ZipReader, ZipWriter};
+
+/// Counts what the current thread holds and the most it held.
+struct Counting;
+
+thread_local! {
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+    static PEAK: Cell<i64> = const { Cell::new(0) };
+}
+
+fn count(by: i64) {
+    let _ = LIVE.try_with(|l| {
+        l.set(l.get() + by);
+        let _ = PEAK.try_with(|p| p.set(p.get().max(l.get())));
+    });
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        count(l.size() as i64);
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        count(l.size() as i64);
+        unsafe { System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        count(-(l.size() as i64));
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        count(n as i64 - l.size() as i64);
+        unsafe { System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// Small numbers that are the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % below.max(1)
+    }
+}
+
+fn rounds() -> usize {
+    std::env::var("FUDE_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+
+/// How often a file is cut short, at lengths spread over all of it.
+const CUTS: usize = 60;
+
+/// What a damaged size or count tends to become: huge, negative, just inside the limits.
+const FIELDS: [[u8; 4]; 7] = [
+    [0xff; 4],
+    [0x7f, 0xff, 0xff, 0xff],
+    [0xff, 0xff, 0xff, 0x7f],
+    [0, 0, 0x40, 0],
+    [0, 0x40, 0, 0],
+    [0, 0, 0, 0],
+    [0x7f, 0xc0, 0, 0],
+];
+
+/// Damaged version `k` of `b`: cut short first, then with a few random bytes, pieces
+/// taken out or doubled.
+fn damage(b: &[u8], k: usize, d: &mut Dice) -> (Vec<u8>, String) {
+    let n = b.len();
+    if k < CUTS {
+        // Every third length near the start, where the headers are, then evenly spread.
+        let at = if k < 24 { k * 3 } else { n * (k - 23) / (CUTS - 23) }.min(n);
+        return (b[..at].to_vec(), format!("cut to {at} of {n}"));
+    }
+    let mut v = b.to_vec();
+    if n == 0 {
+        return (v, "empty".into());
+    }
+    // Half of the hits land in the first kilobyte: headers matter more than pixels.
+    let near = |d: &mut Dice| if d.next(2) == 0 { d.next(n.min(1024)) } else { d.next(n) };
+    let at = near(d);
+    let to = (at + 1 + d.next(40)).min(n);
+    let what = d.next(3);
+    match what {
+        0 => drop(v.drain(at..to)),
+        1 => drop(v.splice(at..at, b[at..to].to_vec())),
+        _ => {
+            for _ in 0..1 + d.next(6) {
+                let i = near(d);
+                v[i] = d.next(256) as u8;
+            }
+        }
+    }
+    (v, format!("{} at {at}, number {k}", ["piece out", "piece doubled", "bytes"][what]))
+}
+
+/// Every field of the first and last `reach` bytes, blown up one at a time.
+fn fields(b: &[u8], reach: usize, k: usize) -> Option<(Vec<u8>, String)> {
+    let (i, f) = (k / FIELDS.len(), FIELDS[k % FIELDS.len()]);
+    let at = if i < reach { i } else { b.len().saturating_sub(reach).max(reach) + i - reach };
+    if i >= reach * 2 || at >= b.len() {
+        return None;
+    }
+    let mut v = b.to_vec();
+    v.iter_mut().skip(at).zip(f).for_each(|(o, s)| *o = s);
+    Some((v, format!("{f:02x?} at {at}")))
+}
+
+/// Every quoted number in an XML file, replaced by unlikely ones.
+fn numbers(b: &[u8], k: usize) -> Option<(Vec<u8>, String)> {
+    const NEW: [&str; 9] = ["0", "-1", "16384", "32768", "2147483647", "-2147483648", "4294967296", "NaN", "1e39"];
+    let s = std::str::from_utf8(b).ok()?;
+    let mut at = 0;
+    let mut found = Vec::new();
+    for part in s.split('"') {
+        if part.parse::<f64>().is_ok() {
+            found.push(at..at + part.len());
+        }
+        at += part.len() + 1;
+    }
+    let (r, new) = (found.get(k / NEW.len())?.clone(), NEW[k % NEW.len()]);
+    Some(([&s[..r.start], new, &s[r.end..]].concat().into_bytes(), format!("{new} at {}", r.start)))
+}
+
+/// Most memory a small damaged file may take while it is read.
+const LIMIT: i64 = 80 << 20;
+
+/// Runs `read` over damaged versions of every file in `files`, on a thread with the small
+/// stack the program's main thread has: `reach` for `fields`, `each` random ones per file.
+fn run(kind: &'static str, files: Vec<(String, Vec<u8>)>, reach: usize, each: usize, limit: i64, read: impl Fn(&[u8]) + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let work = std::thread::Builder::new().stack_size(1 << 20).spawn(move || {
+        let mut bad = Vec::new();
+        let (mut most, mut slow) = ((0, String::new()), (Duration::ZERO, String::new()));
+        for (name, whole) in files {
+            read(&whole);
+            let mut d = Dice(0x9e37_79b9_7f4a_7c15 ^ whole.len() as u64);
+            let xml = whole.starts_with(b"<?xml");
+            let swept = (0..).map_while(|k| if xml { numbers(&whole, k) } else { fields(&whole, reach * rounds(), k) });
+            let random = (0..CUTS + each * rounds()).map(|k| damage(&whole, k, &mut d));
+            for (b, how) in swept.chain(random) {
+                let case = format!("{name}, {how}");
+                let _ = tx.send(Some(case.clone()));
+                let t = Instant::now();
+                let start = LIVE.get();
+                PEAK.set(start);
+                let ok = catch_unwind(AssertUnwindSafe(|| read(&b))).is_ok();
+                let (used, took) = (PEAK.get() - start, t.elapsed());
+                if used > most.0 {
+                    most = (used, case.clone());
+                }
+                if took > slow.0 {
+                    slow = (took, case.clone());
+                }
+                if !ok || used > limit {
+                    bad.push(format!("{case}: {}", if ok { format!("{} MB", used >> 20) } else { "panic".into() }));
+                    if let Ok(dir) = std::env::var("FUDE_FUZZ_KEEP") {
+                        let _ = std::fs::write(Path::new(&dir).join(format!("{kind}-{}", bad.len())), &b);
+                    }
+                }
+            }
+        }
+        println!("{kind}: at most {} MB ({}), slowest {:?} ({})", most.0 >> 20, most.1, slow.0, slow.1);
+        let _ = tx.send(None);
+        bad
+    });
+    // A case that takes this long hangs, even on a busy machine.
+    let mut last = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(Some(c)) => last = c,
+            Ok(None) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("{kind} hangs: {last}"),
+            Err(_) => break,
+        }
+    }
+    let bad = work.unwrap().join().unwrap_or_else(|_| vec![format!("{last}: ended the thread")]);
+    assert!(bad.is_empty(), "{kind}, {} bad:\n{}", bad.len(), bad[..bad.len().min(30)].join("\n"));
+}
+
+fn testdata(dir: &str, ext: &str) -> Vec<(String, Vec<u8>)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(dir);
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == ext)).collect();
+    v.sort();
+    v.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(p).unwrap())).collect()
+}
+
+fn layer(name: &str, rgba: Vec<u8>) -> LayerData {
+    LayerData { name: name.into(), opacity: 0.8, blend: 3, visible: true, lock_alpha: false, clip: false, group: false, open: true, parent: None, rgba, mask: None, mask_on: true, adjust: None, extra: Default::default() }
+}
+
+const W: u32 = 40;
+const H: u32 = 30;
+
+fn pixels(seed: u32) -> Vec<u8> {
+    let mut v: Vec<u8> = (0..W * H).flat_map(|i| [(i * seed) as u8, (i / 5) as u8, (i * i >> 6) as u8, if i % 7 == 0 { 90 } else { 255 }]).collect();
+    crate::io::premultiply(&mut v);
+    v
+}
+
+/// A document with one of everything files hold.
+fn doc() -> DocData {
+    let mut layers = vec![layer("Paint", pixels(3))];
+    layers[0].mask = Some((0..W * H).map(|i| i as u8).collect());
+    let mut style = crate::style::Style::default();
+    style.fx.iter_mut().for_each(|f| f.on = true);
+    layers[0].extra.style = Some(style);
+    for k in 0..crate::adjust::KINDS.len() {
+        layers.push(LayerData { adjust: Some(Adjust::new(k, [0.1; 3], [0.9; 3])), clip: k % 2 == 0, parent: Some(9), ..layer(crate::adjust::KINDS[k], Vec::new()) });
+    }
+    layers.push(LayerData { group: true, ..layer("Group", Vec::new()) });
+    layers.push(layer("Top", pixels(7)));
+    let cel = Arc::new(crate::pack::Cel::pack(&pixels(5), W, [0, 0]));
+    let anim = crate::anim::AnimData {
+        doc: crate::anim::Anim { end: 8, ..Default::default() },
+        tracks: vec![crate::anim::TrackData { layer: 10, keys: vec![(0, cel.clone()), (3, cel.clone()), (6, cel)], live: 1, onion: true }],
+    };
+    DocData { w: W, h: H, active: 1, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim) } }
+}
+
+fn written(ext: &str, f: impl FnOnce(&Path)) -> (String, Vec<u8>) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let p = std::env::temp_dir().join(format!("fude-fuzz-{}-{}.{ext}", std::process::id(), N.fetch_add(1, Relaxed)));
+    f(&p);
+    let b = std::fs::read(&p).unwrap();
+    let _ = std::fs::remove_file(&p);
+    (format!("own {ext}"), b)
+}
+
+/// Goes through what a reader gave back the way opening it does.
+fn use_doc(d: DocData) {
+    let px = d.w as usize * d.h as usize;
+    for l in &d.layers {
+        assert!(l.opacity.is_finite(), "opacity");
+        assert!((l.blend as usize) < crate::canvas::BLEND_NAMES.len());
+        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() { 0 } else { px * 4 }, "pixels");
+        assert!(l.mask.as_ref().is_none_or(|m| m.len() == px), "mask");
+        if let Some(a) = &l.adjust {
+            assert_eq!(a.table().len(), 1024);
+            assert!(a.hsl().iter().all(|v| v.is_finite()));
+        }
+    }
+    if let Some(a) = &d.extra.anim {
+        let mut out = Vec::new();
+        for (_, c) in a.tracks.iter().flat_map(|t| &t.keys) {
+            c.unpack(&mut out);
+            assert_eq!(out.len() as u64, c.rect.w() as u64 * c.rect.h() as u64 * 4);
+            assert_eq!(c.unpack_doc(d.w, d.h).len(), px * 4);
+        }
+    }
+}
+
+#[test]
+fn fude() {
+    let own = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
+    run("fude", vec![own], 300, 1500, LIMIT, |b| {
+        if let Ok((d, _)) = crate::io::parse_fude(b) {
+            use_doc(d)
+        }
+    });
+}
+
+#[test]
+fn psd() {
+    let own = written("psd", |p| crate::io::export_psd(p, &doc(), pixels(3)).unwrap());
+    let deep = crate::io::tests::deep_psd();
+    run("psd", vec![own, ("16 bit ZIP".into(), deep)], 300, 1500, LIMIT, |b| {
+        if let Ok((d, _)) = crate::io::parse_psd(b) {
+            use_doc(d)
+        }
+    });
+}
+
+type Load = fn(ZipReader) -> Result<(DocData, crate::ora::Notes), String>;
+
+fn unzip(b: Vec<u8>, load: Load) -> Result<(), String> {
+    let (d, notes) = ZipReader::new(Cursor::new(b)).and_then(load)?;
+    let _ = notes.text();
+    use_doc(d);
+    Ok(())
+}
+
+/// The archive again with one entry changed.
+fn pack(all: &[(String, Vec<u8>)], name: &str, data: &[u8]) -> Vec<u8> {
+    let mut z = ZipWriter::new(Vec::new());
+    for (n, d) in all {
+        z.add(n, if n == name { data } else { d }, false).unwrap();
+    }
+    z.finish().unwrap()
+}
+
+fn entries(whole: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut z = ZipReader::new(Cursor::new(whole.to_vec())).unwrap();
+    let names: Vec<String> = z.entries.iter().map(|e| e.name.clone()).collect();
+    names.iter().map(|n| (n.clone(), z.read(n, 1 << 24).unwrap())).collect()
+}
+
+/// The archive itself, then single entries changed before they are packed, so the damage
+/// gets past the checksum.
+fn archive(ext: &'static str, whole: Vec<u8>, inside: &[&str], load: Load) {
+    let all = entries(&whole);
+    // A big file takes long to go through, and its archive is built like a small one's.
+    let (reach, each) = if whole.len() > 10_000 { (30, 100) } else { (300, 1000) };
+    run(ext, vec![("the archive".into(), whole)], reach, each, LIMIT, move |b| drop(unzip(b.to_vec(), load)));
+    for (name, data) in all.iter().filter(|(n, _)| inside.contains(&n.as_str())) {
+        let (all, name) = (all.clone(), name.clone());
+        run(ext, vec![(name.clone(), data.clone())], 200, 500, LIMIT, move |b| drop(unzip(pack(&all, &name, b), load)));
+    }
+}
+
+#[test]
+fn ora() {
+    let own = written("ora", |p| {
+        crate::ora::export_ora(p, &doc(), pixels(3)).unwrap();
+    });
+    archive("ora", own.1, &["stack.xml", "data/layer0.png"], crate::ora::read_ora);
+}
+
+#[test]
+fn kra() {
+    for (name, whole) in testdata("", "kra") {
+        let all = entries(&whole);
+        // The first layer with pixels stands for all of them, they are read alike.
+        let layer = all.iter().map(|e| e.0.as_str()).find(|n| n.contains("/layers/") && !n.contains('.')).unwrap();
+        let mut inside = vec![layer, "maindoc.xml"];
+        // The other file has dozens of layers, which takes long and shows nothing new.
+        inside.truncate(if name == "krita-p3.kra" { 2 } else { 1 });
+        archive("kra", whole, &inside, crate::ora::read_kra);
+    }
+}
+
+fn flat(b: &[u8]) {
+    let r = image::ImageReader::new(Cursor::new(b)).with_guessed_format().unwrap();
+    if let Ok(pic) = crate::io::decode_picture(r) {
+        assert_eq!(pic.rgba.len(), pic.w as usize * pic.h as usize * 4);
+    }
+}
+
+#[test]
+fn tiff() {
+    run("tif", testdata("tiff", "tif"), 300, 1000, 3 * LIMIT, |b| {
+        if let Ok((w, h, px, ..)) = Tiff::new(Cursor::new(b)).and_then(crate::tiff::pixels) {
+            assert_eq!(px.len(), w as usize * h as usize * 4);
+        }
+    });
+}
+
+/// These two formats can claim much for little; the image crate stops at 512 MB.
+#[test]
+fn webp_png_jpeg() {
+    run("webp", testdata("webp", "webp"), 150, 500, 700 << 20, flat);
+    let p3 = crate::icc::builtin(1);
+    run("png", vec![written("png", |p| crate::io::export_png(p, pixels(3), W, H, &p3).unwrap())], 60, 200, LIMIT, flat);
+    run("jpg", vec![written("jpg", |p| crate::io::export_jpeg(p, pixels(3), W, H, &p3).unwrap())], 60, 200, 700 << 20, flat);
+}
+
+#[test]
+fn abr() {
+    use crate::abr::fixtures;
+    use crate::abr_presets::fixtures as newer;
+    let files = vec![("version 2".to_string(), fixtures::v2_file()), ("version 6".into(), fixtures::v6_file()), ("version 10".into(), newer::v10_file())];
+    run("abr", files, 1000, 3000, LIMIT, |b| {
+        let _ = crate::abr::parse(b, &mut |t| {
+            assert_eq!(t.px.len(), t.w as usize * t.h as usize);
+            assert!(t.w > 0 && t.h > 0);
+        });
+        for p in crate::abr_presets::presets(b) {
+            let b = &p.brush;
+            assert!([b.size, b.hardness, b.spacing, b.dual.size, b.dual.spacing, b.dual.angle].iter().all(|v| v.is_finite()));
+        }
+        let _ = crate::abr_presets::pattern(b, newer::WEAVE);
+    });
+}
+
+#[test]
+fn gpl() {
+    let text = "GIMP Palette\nName: Test\nColumns: 4\n# c\n255 0 0 Red\n  0 128 255\tBlue\n300 -1 2 x\n".repeat(20);
+    run("gpl", vec![("palette".into(), text.into_bytes())], 100, 1000, LIMIT, |b| {
+        let _ = crate::app::parse_gpl(&String::from_utf8_lossy(b), "x");
+    });
+}
+
+#[test]
+fn icc() {
+    use crate::icc::{self, Intent, Profile, Transform};
+    let mut files: Vec<(String, Vec<u8>)> = vec![(icc::BUILTIN[1].to_string(), icc::or_srgb(&icc::builtin(1)).bytes.clone())];
+    files.push(("grey".into(), icc::tests::gray(2.2)));
+    files.push(("printer 2".into(), icc::tests::press_v2()));
+    files.push(("printer 4".into(), icc::tests::press_v4()));
+    run("icc", files, 60, 100, LIMIT, |b| {
+        let _ = icc::Embedded::read(Some(b.to_vec()), true);
+        let Ok(p) = Profile::parse(b.to_vec()) else { return };
+        let mut px: Vec<u8> = (0..=255).flat_map(|i| [i, 255 - i, i / 2, 255]).collect();
+        for t in [Transform::new(&p, &icc::srgb(), Intent::Relative, true), Transform::new(&icc::srgb(), &p, Intent::Perceptual, false)].into_iter().flatten() {
+            t.premul8(&mut px);
+        }
+    });
+    // The short look for the list of profiles reads from the disk.
+    let own = vec![("P3".to_string(), icc::or_srgb(&icc::builtin(1)).bytes.clone())];
+    let p = std::env::temp_dir().join(format!("fude-fuzz-{}.icc", std::process::id()));
+    let q = p.clone();
+    run("icc", own, 10, 100, LIMIT, move |b| {
+        std::fs::write(&p, b).unwrap();
+        let _ = Profile::peek(&p);
+    });
+    let _ = std::fs::remove_file(q);
+}
+
+/// Files that are whole but for a picture size far beyond what they hold.
+#[test]
+fn claimed_sizes() {
+    let peak = |what: &str, f: &dyn Fn() -> Option<String>| {
+        let start = LIVE.get();
+        PEAK.set(start);
+        let e = f().unwrap_or_else(|| panic!("{what} opened"));
+        let used = PEAK.get() - start;
+        assert!(used < LIMIT, "{what} took {} MB: {e}", used >> 20);
+    };
+    let side = 16384u32;
+    let (_, mut f) = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
+    f[8..12].copy_from_slice(&side.to_le_bytes());
+    f[12..16].copy_from_slice(&side.to_le_bytes());
+    peak("fude", &|| crate::io::parse_fude(&f).err());
+    let mut f = crate::io::tests::deep_psd();
+    f[14..18].copy_from_slice(&side.to_be_bytes());
+    f[18..22].copy_from_slice(&side.to_be_bytes());
+    peak("psd", &|| crate::io::parse_psd(&f).err());
+    // The size the archives' XML gives, by its first two numbers.
+    let (_, own) = written("ora", |p| {
+        crate::ora::export_ora(p, &doc(), pixels(3)).unwrap();
+    });
+    let all = entries(&own);
+    let xml = String::from_utf8(all.iter().find(|e| e.0 == "stack.xml").unwrap().1.clone()).unwrap();
+    let big = xml.replacen(&format!("w=\"{W}\" h=\"{H}\""), &format!("w=\"{side}\" h=\"{side}\""), 1);
+    assert_ne!(xml, big);
+    let f = pack(&all, "stack.xml", big.as_bytes());
+    peak("ora", &|| unzip(f.clone(), crate::ora::read_ora).err());
+    // A TIFF of one long strip: 16384 x 16384, 32 bit float RGB, no data.
+    let mut f = b"II*\0\x08\0\0\0".to_vec();
+    let tags = [(256u16, 4u16, side), (257, 4, side), (258, 3, 32), (259, 3, 8), (262, 3, 2), (273, 4, 8), (277, 3, 3), (278, 4, side), (279, 4, 50), (339, 3, 3)];
+    f.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+    for (t, ty, v) in tags {
+        f.extend_from_slice(&t.to_le_bytes());
+        f.extend_from_slice(&ty.to_le_bytes());
+        f.extend_from_slice(&1u32.to_le_bytes());
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    f.extend_from_slice(&[0; 4]);
+    peak("tiff", &|| Tiff::new(Cursor::new(&f[..])).and_then(crate::tiff::pixels).err());
+}
+
+/// Pictures over the image crate's 512 MB come back from fude's own files. Takes over a
+/// gigabyte, so only when asked for.
+#[test]
+#[ignore]
+fn large_layers_come_back() {
+    let (w, h) = (12000u32, 11500u32);
+    let mut d = doc();
+    (d.w, d.h) = (w, h);
+    d.layers = vec![layer("Large", vec![200; (w * h * 4) as usize])];
+    d.extra = Extra::default();
+    let (_, b) = written("fude", |p| crate::io::save_fude(p, &d).unwrap());
+    assert!(crate::io::parse_fude(&b).unwrap().0.layers[0].rgba == d.layers[0].rgba);
+}

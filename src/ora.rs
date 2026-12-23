@@ -1,6 +1,7 @@
 //! OpenRaster (.ora, read and write) and Krita (.kra, read): layers, groups, blend modes,
 //! opacity and visibility. What a format cannot hold comes back as a short note.
 
+use crate::guard;
 use crate::icc::{self, DocProfile, Embedded};
 use crate::io::{DocData, LayerData, premultiply, unpremultiply};
 use crate::zip::{Node, ZipReader, ZipWriter, escape, parse_xml};
@@ -117,24 +118,25 @@ impl Builder {
     }
 
     /// Copies a picture of size `sw` x `sh` to (x, y) on a document sized buffer.
-    fn place(&self, src: &[u8], sw: u32, sh: u32, x: i32, y: i32) -> Vec<u8> {
-        let (w, h) = (self.w as i32, self.h as i32);
-        let mut out = vec![0u8; (self.w * self.h * 4) as usize];
+    fn place(&self, src: &[u8], sw: u32, sh: u32, x: i32, y: i32) -> Result<Vec<u8>, String> {
+        let (w, h, sw, x, y) = (self.w as i64, self.h as i64, sw as i64, x as i64, y as i64);
+        guard::room((w * h * 4) as u64)?;
+        let mut out = vec![0u8; (w * h * 4) as usize];
         let x0 = x.max(0);
-        let x1 = (x + sw as i32).min(w);
+        let x1 = (x + sw).min(w);
         if x1 > x0 {
-            for sy in 0..sh as i32 {
+            for sy in 0..sh as i64 {
                 let dy = y + sy;
                 if dy < 0 || dy >= h {
                     continue;
                 }
-                let s = ((sy * sw as i32 + (x0 - x)) * 4) as usize;
+                let s = ((sy * sw + (x0 - x)) * 4) as usize;
                 let d = ((dy * w + x0) * 4) as usize;
                 let n = ((x1 - x0) * 4) as usize;
                 out[d..d + n].copy_from_slice(&src[s..s + n]);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Notes what colours layer `i` was stored in. The first profile found becomes the
@@ -162,16 +164,13 @@ impl Builder {
     }
 }
 
-const MAX_SIDE: u32 = 32768;
 const MAX_ENTRY: u64 = 1 << 31;
 const MAX_ICC: u64 = 64 << 20;
 
-fn size_of(w: Option<&str>, h: Option<&str>) -> Result<(u32, u32), String> {
+fn size_of(w: Option<&str>, h: Option<&str>, file: u64) -> Result<(u32, u32), String> {
     let w: u32 = w.and_then(|v| v.trim().parse().ok()).ok_or("the picture size is missing")?;
     let h: u32 = h.and_then(|v| v.trim().parse().ok()).ok_or("the picture size is missing")?;
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
-        return Err(format!("{w} x {h} is not a picture size fude can open"));
-    }
+    guard::document(w, h, file)?;
     Ok((w, h))
 }
 
@@ -185,13 +184,16 @@ fn picture(png: &[u8]) -> Result<crate::io::Picture, String> {
 }
 
 pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
-    let mut z = ZipReader::open(path)?;
+    read_ora(ZipReader::open(path)?)
+}
+
+pub(crate) fn read_ora(mut z: ZipReader) -> Result<(DocData, Notes), String> {
     let xml = String::from_utf8(z.read("stack.xml", 64 << 20)?).map_err(|_| "stack.xml is not text")?;
     let root = parse_xml(&xml)?;
     if root.name != "image" {
         return Err("stack.xml has no image".into());
     }
-    let (w, h) = size_of(root.attr("w"), root.attr("h"))?;
+    let (w, h) = size_of(root.attr("w"), root.attr("h"), z.len)?;
     let mut b = Builder::new(w, h);
     let mut notes = Notes::default();
     let top = root.child("stack").ok_or("stack.xml has no layers")?;
@@ -199,7 +201,7 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
         // Listed top first; fude builds bottom up.
         for n in st.children.iter().rev() {
             let name = n.attr("name").unwrap_or("Layer").to_string();
-            let opacity = num::<f32>(n, "opacity").unwrap_or(1.0).clamp(0.0, 1.0);
+            let opacity = guard::unit(num(n, "opacity").unwrap_or(1.0));
             let visible = n.attr("visibility") != Some("hidden");
             let op = n.attr("composite-op").unwrap_or("svg:src-over");
             let blend = ora_blend(op).unwrap_or_else(|| {
@@ -210,11 +212,12 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
                 "stack" => b.group(name, opacity, blend, visible, true, |b| walk(n, z, b, notes)),
                 "layer" => {
                     let src = n.attr("src").unwrap_or("");
-                    match z.read(src, MAX_ENTRY).and_then(|d| picture(&d).map_err(|e| format!("{src}: {e}"))) {
-                        Ok(p) => {
-                            let rgba = b.place(&p.rgba, p.w, p.h, num(n, "x").unwrap_or(0), num(n, "y").unwrap_or(0));
+                    let at = (num(n, "x").unwrap_or(0), num(n, "y").unwrap_or(0));
+                    let read = z.read(src, MAX_ENTRY).and_then(|d| picture(&d).map_err(|e| format!("{src}: {e}")));
+                    match read.and_then(|p| Ok((b.place(&p.rgba, p.w, p.h, at.0, at.1)?, p.color))) {
+                        Ok((rgba, color)) => {
                             let i = b.pixels(name, opacity, blend, visible, false, rgba, None);
-                            b.colors(i, p.color, notes);
+                            b.colors(i, color, notes);
                             i
                         }
                         Err(e) => {
@@ -449,7 +452,8 @@ fn kra_tiles(data: &[u8], fmt: &KraPixels, default: &[u8], ox: i32, oy: i32, w: 
             _ => {}
         }
     };
-    let (w, h) = (w as i32, h as i32);
+    let (w, h) = (w as i64, h as i64);
+    guard::room((w * h) as u64 * out_ch as u64)?;
     let mut out = vec![0u8; (w * h) as usize * out_ch];
     if default.len() == ps && default.iter().any(|&b| b != 0) {
         let mut d = [0u8; 4];
@@ -467,7 +471,7 @@ fn kra_tiles(data: &[u8], fmt: &KraPixels, default: &[u8], ox: i32, oy: i32, w: 
         let ty: i32 = it.next().and_then(|v| v.parse().ok()).ok_or(bad)?;
         let _codec = it.next();
         let n: usize = it.next().and_then(|v| v.trim().parse().ok()).ok_or(bad)?;
-        let body = data.get(p..p + n).ok_or(bad)?;
+        let body = data.get(p..p.saturating_add(n)).ok_or(bad)?;
         p += n;
         let (flag, rest) = body.split_first().ok_or(bad)?;
         let tile: &[u8] = if *flag == 1 {
@@ -486,13 +490,13 @@ fn kra_tiles(data: &[u8], fmt: &KraPixels, default: &[u8], ox: i32, oy: i32, w: 
         } else {
             rest.get(..tile_bytes).ok_or(bad)?
         };
-        let (x0, y0) = (tx + ox, ty + oy);
-        for y in 0..th as i32 {
+        let (x0, y0) = (tx as i64 + ox as i64, ty as i64 + oy as i64);
+        for y in 0..th as i64 {
             let dy = y0 + y;
             if dy < 0 || dy >= h {
                 continue;
             }
-            for x in 0..tw as i32 {
+            for x in 0..tw as i64 {
                 let dx = x0 + x;
                 if dx < 0 || dx >= w {
                     continue;
@@ -518,11 +522,14 @@ fn kra_format(cs: &str) -> Option<KraPixels> {
 }
 
 pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
-    let mut z = ZipReader::open(path)?;
+    read_kra(ZipReader::open(path)?)
+}
+
+pub(crate) fn read_kra(mut z: ZipReader) -> Result<(DocData, Notes), String> {
     let xml = String::from_utf8(z.read("maindoc.xml", 64 << 20)?).map_err(|_| "maindoc.xml is not text")?;
     let root = parse_xml(&xml)?;
     let img = root.find("IMAGE").ok_or("maindoc.xml has no image")?;
-    let (w, h) = size_of(img.attr("width"), img.attr("height"))?;
+    let (w, h) = size_of(img.attr("width"), img.attr("height"), z.len)?;
     let dir = format!("{}/layers/", img.attr("name").unwrap_or(""));
     let mut b = Builder::new(w, h);
     let mut notes = Notes::default();
@@ -549,7 +556,7 @@ pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
     fn walk(list: &Node, c: &mut Ctx, b: &mut Builder, notes: &mut Notes) {
         for n in list.children.iter().filter(|n| n.name == "layer").rev() {
             let name = n.attr("name").unwrap_or("Layer").to_string();
-            let opacity = (num::<f32>(n, "opacity").unwrap_or(255.0) / 255.0).clamp(0.0, 1.0);
+            let opacity = guard::unit(num::<f32>(n, "opacity").unwrap_or(255.0) / 255.0);
             let visible = n.attr("visible") != Some("0");
             let op = n.attr("compositeop").unwrap_or("normal");
             let blend = krita_blend(op).unwrap_or_else(|| {
@@ -626,7 +633,7 @@ pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
     if !b.layers.iter().any(|l| !l.group) {
         // Nothing fude could read: the flattened picture Krita stores alongside.
         if let Ok(p) = z.read("mergedimage.png", MAX_ENTRY).and_then(|d| picture(&d)) {
-            let rgba = b.place(&p.rgba, p.w, p.h, 0, 0);
+            let rgba = b.place(&p.rgba, p.w, p.h, 0, 0)?;
             b.layers.clear();
             b.profile = None;
             let i = b.pixels("Merged".into(), 1.0, 0, true, false, rgba, None);
