@@ -329,12 +329,12 @@ impl App {
             self.item(ui, "Reference image...", "", Action::OpenReference);
             ui.menu_button("Guides and assistants", |ui| {
                 ui.checkbox(&mut self.snap, "Snap to guides and grid");
-                if !self.guides.is_empty() {
+                if !self.canvas.aids.guides.is_empty() {
                     self.item(ui, "Clear guides", "", Action::ClearGuides);
                 }
                 ui.separator();
                 for (n, l) in [(0u8, "No perspective"), (1, "Perspective, one point"), (2, "Perspective, two point"), (3, "Perspective, three point")] {
-                    self.item(ui, &tick(self.persp == n, l), "", Action::Perspective(n));
+                    self.item(ui, &tick(self.canvas.aids.persp == n, l), "", Action::Perspective(n));
                 }
                 ui.separator();
                 for k in crate::assist::Kind::ALL {

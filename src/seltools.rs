@@ -43,7 +43,7 @@ impl App {
     /// The symmetry centre in document pixels: the picture's centre unless moved.
     pub fn sym_c(&self) -> [f32; 2] {
         let d = self.doc_size();
-        self.sym_center.unwrap_or([d[0] * 0.5, d[1] * 0.5])
+        self.canvas.aids.sym_center.unwrap_or([d[0] * 0.5, d[1] * 0.5])
     }
 
     /// Radial symmetry for the next stroke: axis count and centre.
@@ -166,8 +166,8 @@ impl App {
         if on {
             let tip = self.ka("Click the canvas to move the symmetry centre", crate::app::Action::SymCenter);
             ui.toggle_value(&mut self.sym_pick, "Centre").tip(tip);
-            if self.sym_center.is_some() && ui.small_button("Reset").tip("Back to the middle of the picture").clicked() {
-                self.sym_center = None;
+            if self.canvas.aids.sym_center.is_some() && ui.small_button("Reset").tip("Back to the middle of the picture").clicked() {
+                self.canvas.aids.sym_center = None;
             }
         }
     }

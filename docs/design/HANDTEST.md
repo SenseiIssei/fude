@@ -75,6 +75,7 @@ What the self test cannot do, because it needs the real window in front, a mouse
 - [ ] View, Guides and assistants, Ruler: a stroke anywhere lands on its line. Ellipse and curve the same; concentric ellipses follow the one through where the stroke starts.
 - [ ] Drag a round handle: the shape changes; the square moves it; dropped off the picture it goes away. Ctrl+Z brings each change back.
 - [ ] Save, close, open: the assistants and the perspective guide are still there.
+- [ ] Set two guides and a perspective guide on something in the picture, then crop, turn and mirror: they stay on it, also with Ctrl+Z.
 - [ ] View, Tile mode: the picture repeats around itself; a stroke over the right edge comes in on the left.
 
 ## Wintab only once the pen is there (real tablet)

@@ -50,6 +50,7 @@ impl Canvas {
             Op::Sel { x, y, tex } => self.qm_apply(gpu, x, y, tex),
             op @ Op::SelMask { .. } => self.sel_swap(gpu, op),
             Op::Assist { list } => Some(self.assist_swap(list)),
+            Op::Aids(m) => Some(self.follow_aids(m)),
             Op::Mask { id, tex } => {
                 let i = self.index_of(id)?;
                 self.ensure_full(gpu, i);

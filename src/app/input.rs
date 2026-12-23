@@ -141,7 +141,7 @@ impl App {
         let left = !p.barrel && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
         if self.sym_pick && left {
             self.sym_pick = false;
-            self.sym_center = Some(d);
+            self.canvas.aids.sym_center = Some(d);
             self.drag_src = None;
             self.window.request_redraw();
             return;
@@ -175,9 +175,9 @@ impl App {
                 let (in_top, in_left) = (y < r.min.y + RULER, x < r.min.x + RULER);
                 if in_top || in_left {
                     if in_top != in_left {
-                        self.guides.push((in_left, if in_left { d[0].round() } else { d[1].round() }));
+                        self.canvas.aids.guides.push((in_left, if in_left { d[0].round() } else { d[1].round() }));
                         self.show_guides = true;
-                        self.drag = Drag::Guide { k: self.guides.len() - 1 };
+                        self.drag = Drag::Guide { k: self.canvas.aids.guides.len() - 1 };
                     } else {
                         self.drag_src = None;
                     }
@@ -348,7 +348,7 @@ impl App {
                 self.canvas.add_second(self.engine.second_dabs());
                 self.last_end = Some(s);
                 self.persp_dir = None;
-                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
+                self.persp_start = (self.canvas.aids.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
             // Went to the path tool above.
@@ -632,13 +632,13 @@ impl App {
             Drag::Guide { k } => {
                 let k = *k;
                 let d = self.view.screen_to_doc(p.pos, doc);
-                if let Some(g) = self.guides.get_mut(k) {
+                if let Some(g) = self.canvas.aids.guides.get_mut(k) {
                     g.1 = if g.0 { d[0].round() } else { d[1].round() };
                 }
             }
             Drag::Vp { k } => {
                 let k = *k;
-                self.vps[k] = self.view.screen_to_doc(p.pos, doc);
+                self.canvas.aids.vps[k] = self.view.screen_to_doc(p.pos, doc);
             }
             Drag::Assist { k, h, .. } => {
                 let (k, h) = (*k, *h);
@@ -679,8 +679,8 @@ impl App {
                 let ppp = self.ppp();
                 let (x, y) = (p.pos[0] / ppp, p.pos[1] / ppp);
                 let off = !r.contains(egui::pos2(x, y)) || (self.show_rulers && (x < r.min.x + RULER || y < r.min.y + RULER));
-                if off && k < self.guides.len() {
-                    self.guides.remove(k);
+                if off && k < self.canvas.aids.guides.len() {
+                    self.canvas.aids.guides.remove(k);
                 }
             }
             Drag::Stroke { erase } => {

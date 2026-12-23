@@ -1804,7 +1804,7 @@ impl App {
         // ---- Guides, grid and snapping; perspective strokes.
         self.fit_view();
         self.show_grid = true;
-        self.guides = vec![(true, 1000.0), (false, 600.0)];
+        self.canvas.aids.guides = vec![(true, 1000.0), (false, 600.0)];
         let tol = 8.0 * self.ppp() / self.view.zoom;
         let snapped = self.snap_point([1000.0 + tol * 0.6, 600.0 - tol * 0.6]);
         let free = self.snap_point([1000.0 + tol * 3.0, 603.0 + tol * 3.0]);
@@ -1815,7 +1815,7 @@ impl App {
         self.brush = self.brushes[1].clone();
         self.set_color([0.2, 0.2, 0.25]);
         // Toward the right vanishing point, drawn a little off on purpose.
-        let vp = self.vps[1];
+        let vp = self.canvas.aids.vps[1];
         let o = [1300.0, 1200.0];
         let (dx, dy) = (vp[0] - o[0], vp[1] - o[1]);
         let l = dx.hypot(dy);
@@ -1841,7 +1841,7 @@ impl App {
         self.show_rulers = false;
         self.show_navigator = false;
         self.show_grid = false;
-        self.guides.clear();
+        self.canvas.aids.guides.clear();
         self.actions.push(Action::Perspective(0));
         self.test_frame();
 
@@ -2000,7 +2000,7 @@ impl App {
         // ---- Radial symmetry: four axes put a dab at each quarter turn.
         self.sym_radial = true;
         self.sym_axes = 4;
-        self.sym_center = None;
+        self.canvas.aids.sym_center = None;
         let d = 220.0;
         self.pointer_down(self.pen([c[0] + d, c[1]], 1.0));
         self.pointer_up(self.pen([c[0] + d, c[1]], 1.0));
@@ -2013,7 +2013,7 @@ impl App {
         self.test_frame();
         let target = [c[0] - 100.0, c[1] + 60.0];
         click(self, target);
-        let moved = self.sym_center.is_some_and(|m| (m[0] - target[0]).abs() < 1.0 && (m[1] - target[1]).abs() < 1.0) && !self.sym_pick;
+        let moved = self.canvas.aids.sym_center.is_some_and(|m| (m[0] - target[0]).abs() < 1.0 && (m[1] - target[1]).abs() < 1.0) && !self.sym_pick;
         self.sym_axes = 16;
         self.sym_x = true;
         self.pointer_down(self.pen([target[0] + 80.0, target[1]], 1.0));
@@ -2024,7 +2024,7 @@ impl App {
         self.sym_radial = false;
         self.sym_x = false;
         self.sym_axes = 6;
-        self.sym_center = None;
+        self.canvas.aids.sym_center = None;
         self.brush = keep;
         self.actions.push(Action::DeleteLayer);
         self.test_frame();
@@ -2141,8 +2141,8 @@ impl App {
         use crate::assist::Kind;
         let doc = self.doc_size();
         let c = [doc[0] * 0.5, doc[1] * 0.5];
-        let (persp0, snap0) = (self.persp, self.persp_snap);
-        self.persp = 0;
+        let (persp0, snap0) = (self.canvas.aids.persp, self.persp_snap);
+        self.canvas.aids.persp = 0;
         self.persp_snap = true;
         self.actions.push(Action::ClearAssists);
         self.actions.push(Action::NewLayer);
@@ -2268,7 +2268,7 @@ impl App {
         self.actions.push(Action::DeleteLayer);
         self.test_frame();
         self.brush = keep;
-        self.persp = persp0;
+        self.canvas.aids.persp = persp0;
         self.persp_snap = snap0;
     }
 }

@@ -55,6 +55,8 @@ pub struct Canvas {
     pub radial: Option<(u32, [f32; 2])>,
     /// Drawing assistants (assist.rs) and tile mode (tile.rs).
     pub assists: Vec<crate::assist::Assist>,
+    /// Guides, vanishing points and the centre of symmetry (aids.rs).
+    pub aids: crate::aids::Aids,
     pub wrap: bool,
     pub(crate) pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
@@ -122,6 +124,7 @@ impl Canvas {
             qm_pipe: None,
             radial: None,
             assists: Vec::new(),
+            aids: Default::default(),
             wrap: false,
             pending: Vec::with_capacity(1024),
             stamp_buf: Self::make_stamp_buf(gpu, stamp_cap),

@@ -711,7 +711,7 @@ impl App {
                 }
             }
             Action::ClearGuides => {
-                self.guides.clear();
+                self.canvas.aids.guides.clear();
                 self.say("Guides cleared");
             }
             Action::AddAssist(k) => self.assist_add(k),

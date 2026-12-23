@@ -81,8 +81,6 @@ pub struct App {
     pub sym_y: bool,
     pub sym_radial: bool,
     pub sym_axes: u8,
-    /// Where the symmetry axes cross, in document pixels (None: the middle).
-    pub sym_center: Option<[f32; 2]>,
     /// The next click on the canvas moves the symmetry centre.
     pub sym_pick: bool,
     /// Clone stamp and healing brush: the source point (Alt+click), and once a stroke has
@@ -178,17 +176,12 @@ pub struct App {
     pub grid_size: f32,
     pub grid_sub: u32,
     pub show_guides: bool,
-    /// Guides: vertical (x) or horizontal (y) and their document position.
-    pub guides: Vec<(bool, f32)>,
     pub snap: bool,
     pub show_rulers: bool,
     pub show_navigator: bool,
     /// Reference image window, None until one is opened.
     pub reference: Option<crate::reference::Reference>,
-    /// Perspective guide: how many vanishing points (0 off), where they are, and whether
-    /// strokes snap to it.
-    pub persp: u8,
-    pub vps: [[f32; 2]; 3],
+    /// Strokes snap to the perspective guide.
     pub persp_snap: bool,
     /// Perspective stroke: where it started and, once the direction is clear, the line
     /// it follows.
@@ -341,7 +334,6 @@ impl App {
             sym_y: false,
             sym_radial: false,
             sym_axes: 6,
-            sym_center: None,
             sym_pick: false,
             clone_src: None,
             clone_off: None,
@@ -403,14 +395,11 @@ impl App {
             grid_size: settings.f32("grid_size", 64.0).clamp(4.0, 2000.0),
             grid_sub: settings.usize("grid_sub", 4).clamp(1, 16) as u32,
             show_guides: true,
-            guides: Vec::new(),
             snap: settings.usize("snap", 1) == 1,
             string_len: settings.f32("string_len", 0.0).clamp(0.0, crate::stabilizer::MAX_STRING),
             show_rulers: settings.usize("rulers", 0) == 1,
             show_navigator: settings.usize("navigator", 0) == 1,
             reference: None,
-            persp: 0,
-            vps: [[0.0; 2]; 3],
             persp_snap: true,
             persp_start: None,
             persp_dir: None,

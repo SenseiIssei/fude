@@ -27,6 +27,8 @@ struct Look {
     /// Pixels of placed files. Another profile draws them anew from the file, which rounds
     /// a little differently than turning the pixels did.
     files: Vec<Vec<u8>>,
+    /// Guides, vanishing points and the centre of symmetry.
+    aids: Vec<f32>,
 }
 
 impl Look {
@@ -39,6 +41,9 @@ impl Look {
         }
         if self.parts.len() != o.parts.len() || self.seen.len() != o.seen.len() {
             return Some("number of parts".into());
+        }
+        if self.aids.len() != o.aids.len() || self.aids.iter().zip(&o.aids).any(|(a, b)| (a - b).abs() > 0.02) {
+            return Some(format!("guides {:?} / {:?}", self.aids, o.aids));
         }
         if self.files.len() != o.files.len() {
             return Some("number of files".into());
@@ -88,6 +93,7 @@ impl App {
         self.seam_edges(dir, r, check);
         self.seam_walk(dir, r, check);
         self.seam_files(dir, r, check);
+        self.seam_aids(r, check);
         self.seam_memory(dir, r, check);
         super::set_frame_size(super::W, super::H);
         self.brush = brush;
@@ -194,7 +200,9 @@ impl App {
             }
             None => seen.push(self.canvas.read_composite(&mut self.gpu)),
         }
-        Look { parts, seen, files }
+        let a = &self.canvas.aids;
+        let aids = a.guides.iter().flat_map(|g| [g.0 as u8 as f32, g.1]).chain(a.vps.into_iter().flatten()).chain(a.sym_center.into_iter().flatten()).collect();
+        Look { parts, seen, files, aids }
     }
 
     /// Goes back to `from` steps and forward again, twice, comparing with `log`: what the
@@ -714,6 +722,9 @@ impl App {
         for k in KINDS {
             self.seam_layer(k, dir);
         }
+        self.act(Action::Perspective(1 + (seed % 3) as u8));
+        self.canvas.aids.guides = vec![(true, 40.0), (false, 77.0)];
+        self.canvas.aids.sym_center = Some([33.0, 21.0]);
         let mut last = self.seam_look();
         let mut log = vec![(self.canvas.undo.len(), last.clone(), "start".to_string())];
         let mut trail = Vec::new();
@@ -948,9 +959,130 @@ impl App {
             .collect();
         l.parts.retain(|p| p.0 != "selection" && !p.0.starts_with("place and settings"));
         l.parts.extend(groups.into_iter().map(|g| (g, 0)));
-        l.parts.push((format!("guides {} {:?} {}", self.persp, self.vps, self.canvas.wrap), 0));
+        l.parts.push((format!("guides {} {:?} {}", self.canvas.aids.persp, self.canvas.aids.vps, self.canvas.wrap), 0));
         l.parts.push((format!("time lapse {}", self.canvas.lapse_on()), 0));
+        l.aids.clear();
         l
+    }
+
+    /// Where the painted rectangle of `seam_aids` lies: left, top, right, bottom.
+    fn painted(&mut self) -> [f32; 4] {
+        let i = self.canvas.active;
+        let (w, mask) = (self.canvas.w as usize, self.canvas.alpha_mask(&self.gpu, i));
+        let mut b = [f32::MAX, f32::MAX, 0.0, 0.0f32];
+        for (k, _) in mask.iter().enumerate().filter(|(_, v)| **v > 127) {
+            let (x, y) = ((k % w) as f32, (k / w) as f32);
+            b = [b[0].min(x), b[1].min(y), b[2].max(x + 1.0), b[3].max(y + 1.0)];
+        }
+        b
+    }
+
+    /// What of the aids is not where the rectangle's sides and corners are: guides on all
+    /// four sides, vanishing points on two corners, the centre of symmetry on a third.
+    fn aids_off(&mut self) -> Option<String> {
+        let b = self.painted();
+        let a = &self.canvas.aids;
+        let near = |x: f32, y: f32| (x - y).abs() < 0.6;
+        let side = |vertical: bool| {
+            let mut v: Vec<f32> = a.guides.iter().filter(|g| g.0 == vertical).map(|g| g.1).collect();
+            v.sort_by(f32::total_cmp);
+            v
+        };
+        let (x, y) = (side(true), side(false));
+        let lines = x.len() == 2 && y.len() == 2 && near(x[0], b[0]) && near(x[1], b[2]) && near(y[0], b[1]) && near(y[1], b[3]);
+        let corner = |p: [f32; 2]| (near(p[0], b[0]) || near(p[0], b[2])) && (near(p[1], b[1]) || near(p[1], b[3]));
+        let c = a.sym_center.unwrap_or_default();
+        // The centre lies across from the first point and beside the second.
+        let [p, q, _] = a.vps;
+        let across = !near(c[0], p[0]) && !near(c[1], p[1]) && near(c[0], q[0]) != near(c[1], q[1]);
+        // The two points were side by side: a quarter turn puts one above the other.
+        let horizon = a.upright() == near(p[0], q[0]);
+        (!(lines && corner(p) && corner(q) && corner(c) && across && horizon)).then(|| format!("rectangle {b:?}, {a:?}"))
+    }
+
+    /// Guides, vanishing points and the centre of symmetry stay on the picture when it is
+    /// cropped, resized, turned or mirrored, and come back with undo.
+    fn seam_aids(&mut self, r: &mut String, check: Check) {
+        self.page(200, 120);
+        self.act(Action::NewLayer);
+        self.fill_rect([40.0, 30.0], [130.0, 100.0], [0.1, 0.3, 0.6]);
+        self.canvas.aids = crate::aids::Aids {
+            guides: vec![(true, 40.0), (false, 30.0), (true, 130.0), (false, 100.0)],
+            persp: 2,
+            vps: [[40.0, 30.0], [130.0, 30.0], [0.0; 2]],
+            sym_center: Some([130.0, 100.0]),
+        };
+        let mut bad: Vec<String> = self.aids_off().map(|b| format!("start: {b}")).into_iter().collect();
+        let steps = [
+            Action::ResizeCanvas { w: 260, h: 170, dx: 31, dy: 17 },
+            Action::Reorient(1),
+            Action::ResizeImage { w: 340, h: 520 },
+            Action::Reorient(3),
+            Action::Reorient(4),
+            Action::ResizeCanvas { w: 480, h: 300, dx: -9, dy: -13 },
+            Action::Reorient(5),
+            Action::ResizeImage { w: 240, h: 300 },
+            Action::Reorient(2),
+            Action::Reorient(1),
+        ];
+        let first = self.canvas.undo.len();
+        let mut log = vec![self.canvas.aids.clone()];
+        for a in steps {
+            self.act(a.clone());
+            bad.extend(self.aids_off().map(|b| format!("{a:?}: {b}")));
+            log.push(self.canvas.aids.clone());
+        }
+        // Crop to exactly the rectangle: the guides end up on the edges of the picture. Its
+        // soft rim from the scaling is left out, so the layer's own outline will not do.
+        self.act(Action::SelectLayerPixels);
+        let rim = self.canvas.sel.as_ref().map(|s| s.bounds);
+        let b = self.painted();
+        self.apply_selection(rect_poly([b[0], b[1]], [b[2], b[3]]), SelMode::Replace);
+        self.act(Action::CropToSelection);
+        let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+        bad.extend(self.aids_off().map(|b| format!("crop: {b}")));
+        let edges = self.canvas.aids.guides.iter().all(|&(v, at)| at.abs() < 0.6 || (at - if v { w } else { h }).abs() < 0.6);
+        check(r, bad.is_empty() && edges, &format!("seams: guides, vanishing points and the centre of symmetry stay on the picture when it is cropped, resized, turned and mirrored ({edges}, {w} x {h}, rectangle {b:?}, with its rim {rim:?}, {bad:?})"));
+
+        // All the way back and forth, twice.
+        let last = self.canvas.undo.len();
+        let end = self.canvas.aids.clone();
+        let mut bad = Vec::new();
+        for _ in 0..2 {
+            while self.canvas.undo.len() > first {
+                self.act(Action::Undo);
+                bad.extend(self.aids_off().map(|b| format!("undo to {}: {b}", self.canvas.undo.len())));
+            }
+            let back = self.canvas.aids == log[0];
+            while self.canvas.undo.len() < last {
+                self.act(Action::Redo);
+                bad.extend(self.aids_off().map(|b| format!("redo to {}: {b}", self.canvas.undo.len())));
+            }
+            let near = self.canvas.aids.guides.iter().zip(&end.guides).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.02);
+            if !back || !near {
+                bad.push(format!("not the same: back {back}, forth {near}"));
+            }
+        }
+        check(r, bad.is_empty(), &format!("seams: undo and redo take guides, vanishing points and the centre of symmetry along ({bad:?})"));
+
+        // A guide set after the crop is not lost by its undo, it goes with the picture.
+        self.page(200, 120);
+        self.act(Action::ResizeCanvas { w: 100, h: 80, dx: -50, dy: -20 });
+        self.canvas.aids.guides.push((true, 10.0));
+        self.act(Action::Undo);
+        let undone = self.canvas.aids.guides.clone();
+        self.act(Action::Redo);
+        let redone = self.canvas.aids.guides.clone();
+        // One vanishing point: strokes keep to the turned horizon.
+        self.act(Action::Perspective(1));
+        let level = self.canvas.aids.upright();
+        self.act(Action::Reorient(1));
+        let turned = self.canvas.aids.upright();
+        self.act(Action::Undo);
+        let ok = undone == [(true, 60.0)] && redone == [(true, 10.0)] && !level && turned && !self.canvas.aids.upright();
+        check(r, ok, &format!("seams: a guide set after a crop survives its undo, the horizon turns with the picture ({undone:?}, {redone:?}, {level}, {turned})"));
+        self.act(Action::Perspective(0));
+        self.canvas.aids = Default::default();
     }
 
     fn seam_files(&mut self, dir: &Path, r: &mut String, check: Check) {
@@ -974,13 +1106,13 @@ impl App {
         check(r, bad.is_empty() && self.canvas.animated() == (self.canvas.depth == crate::depth::Depth::U8), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
 
         // What belongs to one document does not show up in the next.
-        self.guides = vec![(true, 20.0)];
-        self.sym_center = Some([10.0, 10.0]);
+        self.canvas.aids.guides = vec![(true, 20.0)];
+        self.canvas.aids.sym_center = Some([10.0, 10.0]);
         self.page(200, 100);
         check(
             r,
-            self.persp == 0 && self.guides.is_empty() && self.sym_center.is_none() && self.canvas.assists.is_empty(),
-            &format!("seams: a new picture starts without the guides of the last one (perspective {}, guides {}, centre {:?})", self.persp, self.guides.len(), self.sym_center),
+            self.canvas.aids.persp == 0 && self.canvas.aids.guides.is_empty() && self.canvas.aids.sym_center.is_none() && self.canvas.assists.is_empty(),
+            &format!("seams: a new picture starts without the guides of the last one (perspective {}, guides {}, centre {:?})", self.canvas.aids.persp, self.canvas.aids.guides.len(), self.canvas.aids.sym_center),
         );
     }
 

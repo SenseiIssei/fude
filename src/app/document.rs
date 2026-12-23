@@ -22,9 +22,6 @@ impl App {
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
-        // So do guides and the centre of symmetry.
-        self.guides.clear();
-        (self.persp, self.sym_center) = (0, None);
         self.vector.forget();
         if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;

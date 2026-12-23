@@ -100,7 +100,7 @@ impl App {
             }
         };
         if self.show_guides {
-            pass(&mut self.guides.iter().map(|&(vertical, at)| (if vertical { 0 } else { 1 }, at)), &mut done);
+            pass(&mut self.canvas.aids.guides.iter().map(|&(vertical, at)| (if vertical { 0 } else { 1 }, at)), &mut done);
         }
         if self.show_grid {
             let step = (self.grid_size / self.grid_sub.max(1) as f32).max(1.0);
@@ -112,13 +112,13 @@ impl App {
     }
 
     pub(super) fn vp_hit(&self, at: [f32; 2]) -> Option<usize> {
-        if self.persp == 0 {
+        if self.canvas.aids.persp == 0 {
             return None;
         }
         let doc = self.doc_size();
         let reach = 9.0 * self.ppp();
-        (0..self.persp as usize).find(|&k| {
-            let s = self.view.doc_to_screen(self.vps[k], doc);
+        (0..self.canvas.aids.persp as usize).find(|&k| {
+            let s = self.view.doc_to_screen(self.canvas.aids.vps[k], doc);
             (s[0] - at[0]).hypot(s[1] - at[1]) <= reach
         })
     }
@@ -130,25 +130,27 @@ impl App {
         let doc = self.doc_size();
         let d = self.view.screen_to_doc(at, doc);
         let tol = 5.0 * self.ppp() / self.view.zoom.max(1e-6);
-        self.guides.iter().position(|&(vertical, v)| (if vertical { d[0] } else { d[1] } - v).abs() <= tol)
+        self.canvas.aids.guides.iter().position(|&(vertical, v)| (if vertical { d[0] } else { d[1] } - v).abs() <= tol)
     }
 
     /// The perspective line a stroke from `o` heading along `dir` should follow: toward one
     /// of the vanishing points, or level and upright where the guide has no point for them.
     pub(super) fn persp_direction(&self, o: [f32; 2], dir: [f32; 2]) -> [f32; 2] {
         let mut cands: Vec<[f32; 2]> = Vec::with_capacity(5);
-        for vp in &self.vps[..self.persp as usize] {
+        for vp in &self.canvas.aids.vps[..self.canvas.aids.persp as usize] {
             let v = [vp[0] - o[0], vp[1] - o[1]];
             let l = v[0].hypot(v[1]);
             if l > 1e-3 {
                 cands.push([v[0] / l, v[1] / l]);
             }
         }
-        if self.persp < 3 {
-            cands.push([0.0, 1.0]);
+        // Turned by a quarter, what stood upright lies level.
+        let upright = self.canvas.aids.upright();
+        if self.canvas.aids.persp < 3 {
+            cands.push(if upright { [1.0, 0.0] } else { [0.0, 1.0] });
         }
-        if self.persp < 2 {
-            cands.push([1.0, 0.0]);
+        if self.canvas.aids.persp < 2 {
+            cands.push(if upright { [0.0, 1.0] } else { [1.0, 0.0] });
         }
         cands.into_iter().max_by(|a, b| {
             let da = (a[0] * dir[0] + a[1] * dir[1]).abs();
@@ -205,16 +207,16 @@ impl App {
     /// Perspective guide with n vanishing points, 0 is off.
     pub(super) fn set_perspective(&mut self, n: u8) {
         let n = n.min(3);
-        if n != self.persp {
+        if n != self.canvas.aids.persp {
             let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
             let horizon = h * 0.4;
-            self.vps = match n {
+            self.canvas.aids.vps = match n {
                 1 => [[w * 0.5, horizon], [0.0; 2], [0.0; 2]],
                 2 => [[-w * 0.25, horizon], [w * 1.25, horizon], [0.0; 2]],
                 _ => [[-w * 0.25, horizon], [w * 1.25, horizon], [w * 0.5, h * 2.2]],
             };
         }
-        self.persp = n;
+        self.canvas.aids.persp = n;
         if n > 0 {
             self.say("Drag the vanishing points. Strokes follow the nearest guide line while Snap is on");
         }

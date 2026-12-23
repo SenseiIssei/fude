@@ -389,11 +389,11 @@ impl App {
     /// file is byte for byte what it was before.
     pub(crate) fn guides_chunk(&self) -> Vec<u8> {
         let c = &self.canvas;
-        if c.assists.is_empty() && self.persp == 0 && !c.wrap {
+        if c.assists.is_empty() && self.canvas.aids.persp == 0 && !c.wrap {
             return Vec::new();
         }
-        let mut b = vec![1u8, c.wrap as u8, self.persp];
-        for v in self.vps.iter().flatten() {
+        let mut b = vec![1u8, c.wrap as u8, self.canvas.aids.persp];
+        for v in self.canvas.aids.vps.iter().flatten() {
             b.extend_from_slice(&v.to_le_bytes());
         }
         b.extend_from_slice(&(c.assists.len() as u16).to_le_bytes());
@@ -413,8 +413,8 @@ impl App {
     pub(crate) fn load_guides_chunk(&mut self, ext: &[u8]) {
         if let Some((wrap, persp, vps, list)) = find(ext) {
             self.canvas.wrap = wrap;
-            self.persp = persp;
-            self.vps = vps;
+            self.canvas.aids.persp = persp;
+            self.canvas.aids.vps = vps;
             self.canvas.assists = list;
         }
     }

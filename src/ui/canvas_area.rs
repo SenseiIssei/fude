@@ -97,22 +97,23 @@ impl App {
         // Guides
         if self.show_guides && !self.home {
             let st = Stroke::new(1.0, Color32::from_rgb(80, 200, 230));
-            for &(vertical, at) in &self.guides {
+            for &(vertical, at) in &self.canvas.aids.guides {
                 let (a, b) = if vertical { ([at, -doc[1]], [at, doc[1] * 2.0]) } else { ([-doc[0], at], [doc[0] * 2.0, at]) };
                 painter.line_segment([to(a), to(b)], st);
             }
         }
 
         // Perspective guide: lines fanning out of each vanishing point, and the horizon.
-        if self.persp > 0 && !self.home {
+        if self.canvas.aids.persp > 0 && !self.home {
             let st = Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 70));
             let reach = (doc[0] + doc[1]) * 3.0;
-            let vps = &self.vps[..self.persp as usize];
-            if self.persp >= 2 {
+            let vps = &self.canvas.aids.vps[..self.canvas.aids.persp as usize];
+            if self.canvas.aids.persp >= 2 {
                 painter.line_segment([to(vps[0]), to(vps[1])], Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 150)));
             } else {
-                let y = vps[0][1];
-                painter.line_segment([to([-doc[0], y]), to([doc[0] * 2.0, y])], Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 150)));
+                let [x, y] = vps[0];
+                let (a, b) = if self.canvas.aids.upright() { ([x, -doc[1]], [x, doc[1] * 2.0]) } else { ([-doc[0], y], [doc[0] * 2.0, y]) };
+                painter.line_segment([to(a), to(b)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 150, 90, 150)));
             }
             for vp in vps {
                 for k in 0..24 {

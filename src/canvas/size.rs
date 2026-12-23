@@ -1,5 +1,6 @@
 //! Document size: image size, canvas size, turning and mirroring.
 
+use crate::aids::Follow;
 use crate::depth::Depth;
 use crate::gpu::{self, Gpu, Tex};
 use super::{Canvas, IRect, Op};
@@ -149,6 +150,7 @@ impl Canvas {
             ops.extend(self.shift_fills(gpu, [dx as f32, dy as f32]));
         }
         ops.extend(self.map_assists(&|p| offset.map_or([p[0] * kx, p[1] * ky], |o| [p[0] + o[0] as f32, p[1] + o[1] as f32])));
+        ops.push(self.follow_aids(offset.map_or(Follow::scale([ow, oh], [w, h]), Follow::shift)));
         ops.extend(match offset {
             Some([dx, dy]) => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
             None => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
@@ -239,6 +241,7 @@ impl Canvas {
         };
         ops.extend(self.map_sources(gpu, IRect::full(ow as u32, oh as u32), |_| true, &turn, None));
         ops.extend(self.map_assists(&turn));
+        ops.push(self.follow_aids(Follow::turn(how, ow as u32, oh as u32)));
         self.push_history(label, ops);
     }
 }

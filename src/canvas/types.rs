@@ -282,6 +282,8 @@ pub enum Op {
     Source { id: u64, source: Option<Box<Source>>, tex: Option<(Tex, [i32; 2])> },
     /// The drawing assistants before a change.
     Assist { list: Vec<crate::assist::Assist> },
+    /// Which way guides, vanishing points and the centre of symmetry go.
+    Aids(crate::aids::Follow),
     /// A layer's style (None: it had none).
     Style { id: u64, style: Option<Box<Style>> },
     /// The document's colour profile.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,
+  resized, turned or mirrored, and come back with undo. A guide set after a crop is kept
+  when the crop is undone. After a quarter turn the horizon of the perspective guide stands
+  upright and strokes snap to it that way.
+
 ## 0.3.0 (23 December 2026)
 
 ### Painting and editing

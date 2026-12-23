@@ -5,6 +5,7 @@
 mod abr;
 mod abr_presets;
 mod adjust;
+mod aids;
 mod anim;
 mod blendkeys;
 mod clone;
