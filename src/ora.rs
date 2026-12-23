@@ -171,7 +171,7 @@ const MAX_ICC: u64 = 64 << 20;
 fn size_of(w: Option<&str>, h: Option<&str>, file: u64) -> Result<(u32, u32), String> {
     let w: u32 = w.and_then(|v| v.trim().parse().ok()).ok_or("the picture size is missing")?;
     let h: u32 = h.and_then(|v| v.trim().parse().ok()).ok_or("the picture size is missing")?;
-    guard::document(w, h, file)?;
+    guard::document(w, h, Depth::U8, file)?;
     Ok((w, h))
 }
 

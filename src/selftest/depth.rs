@@ -62,6 +62,7 @@ impl App {
             self.deep_colour(d, r, &mut check);
             self.same_as_8_bit(d, r, &mut check);
             self.computed_layers(d, dir, r, &mut check);
+            self.computed_files(d, dir, r, &mut check);
         }
         if have.len() == 2 {
             self.depth_ui_checks(dir, r, &mut check);
@@ -500,6 +501,75 @@ impl App {
         let (_, most) = self.lapse_off();
         self.canvas.lapse = None;
         check(r, painted > 1000 && most <= 2, &format!("{}: a time lapse ends as the picture did ({painted} pixels painted, {most} of 255 off at most)", d.name()));
+    }
+
+    /// Fill, file and shape layers one by one: made in the document's depth, there and back
+    /// through 8 bit with undo and redo, saved and opened.
+    fn computed_files(&mut self, d: Depth, dir: &Path, r: &mut String, check: Check) {
+        let file = dir.join("computed-16.png");
+        let ramp = pixels(Depth::U16, 100 * 40, |i| [0.4 + i as f32 * 5e-6, 0.3, 0.2, 1.0]);
+        let _ = crate::io::export_png16(&file, ramp, Depth::U16, 100, 40, &None);
+        for (k, name) in ["fill", "file", "shape"].into_iter().enumerate() {
+            self.deep_doc(200, 100, d);
+            match k {
+                0 => {
+                    let mut soft = Fill::new(1, [0.4; 3], [0.42; 3]);
+                    if let Fill::Gradient(g) = &mut soft {
+                        g.angle = 0.0;
+                    }
+                    self.canvas.add_fill(&self.gpu, soft);
+                }
+                1 => self.place_file(&file),
+                _ => {
+                    let v = Vector { paths: vec![Shape::ellipse([20.0, 20.0], [180.0, 80.0])], fill_on: true, ..Default::default() };
+                    self.canvas.add_vector(&self.gpu, v);
+                }
+            }
+            self.test_frame();
+            let i = self.canvas.active;
+            let format = |a: &App| a.canvas.layers.get(i).map(|l| l.tex.texture.format());
+            let kind = |a: &App| a.canvas.layers.get(i).map(|l| (l.fill.is_some(), l.source.is_some()));
+            let settled = |a: &mut App| {
+                a.test_frame();
+                let _ = a.wait_until(|a| a.canvas.file_layers().all(|(_, f)| !f.stale));
+                a.test_frame();
+                a.canvas.read_composite_raw(&mut a.gpu)
+            };
+            let was = settled(self);
+            let steps = steps(d, &was[50 * 200 * d.bytes()..][..200 * d.bytes()]);
+            let made = (format(self), kind(self));
+            self.actions.push(Action::Color(Cmd::Depth(Depth::U8)));
+            let low = settled(self);
+            let eight = format(self) != made.0 && off(Depth::U8, &low, &d.converted(was.clone(), Depth::U8)) < 2.01 / 255.0;
+            self.actions.push(Action::Undo);
+            let undone = settled(self) == was && format(self) == made.0;
+            self.actions.push(Action::Redo);
+            // The file is read again and rounds to 8 bit on its own, half a step to either side.
+            let redone = off(Depth::U8, &settled(self), &low) * 255.0;
+            self.actions.push(Action::Undo);
+            let _ = settled(self);
+            let path = dir.join(format!("computed-{name}-{}.fude", d.bits()));
+            let saved = crate::io::save_fude(&path, &self.collect_doc()).is_ok();
+            self.open_path(path);
+            let opened = settled(self) == was && self.canvas.depth == d && (format(self), kind(self)) == made;
+            check(
+                r,
+                steps > [50, 20, 1][k] && eight && undone && redone < if k == 1 { 1.01 } else { 0.01 } && saved && opened,
+                &format!("{}: a {name} layer has {steps} steps in a row, to 8 bit ({eight}), undone ({undone}), redone ({redone:.0} of 255 off), saved and opened ({opened})", d.name()),
+            );
+        }
+        // The film says that it is coarser than the picture.
+        self.deep_doc(64, 64, d);
+        self.actions.push(Action::LapseRecord);
+        self.test_frame();
+        let deep = self.status_text().to_string();
+        self.canvas.lapse = None;
+        self.deep_doc(64, 64, Depth::U8);
+        self.actions.push(Action::LapseRecord);
+        self.test_frame();
+        let plain = !self.status_text().contains("8 bit");
+        self.canvas.lapse = None;
+        check(r, plain && deep.contains("8 bit") && deep.contains(d.name()), &format!("{}: recording a time lapse says what it leaves out ({deep})", d.name()));
     }
 
     fn beyond_white(&mut self, dir: &Path, r: &mut String, check: Check) {

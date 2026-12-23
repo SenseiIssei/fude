@@ -279,7 +279,20 @@ impl App {
             self.depth_checks(dir, &mut r, &mut check);
         }
         if part(6) {
+            // Deep documents have none and say why, so the rest of this part is in 8 bit.
+            let d = depth();
+            if d != crate::depth::Depth::U8 {
+                self.new_document(64, 64, None);
+                let n = self.canvas.layers.len();
+                for (c, name) in [(crate::anim::Cmd::New, "New frame"), (crate::anim::Cmd::Animate, "Animate layer")] {
+                    self.cmd(c);
+                    let ok = !self.canvas.animated() && self.canvas.layers.len() == n && self.status_text().contains("8 bit");
+                    check(&mut r, ok, &format!("{name} in a {} document says why not ({})", d.name(), self.status_text()));
+                }
+                set_depth(8);
+            }
             self.animation(dir, &mut r, &mut check);
+            set_depth(d.bits() as u8);
         }
         if part(7) {
             self.time_lapse(dir, &mut r, &mut check);

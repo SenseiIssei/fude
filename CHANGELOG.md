@@ -151,8 +151,8 @@
   (corrections and blend modes other than Normal cut them off at white). PNG opens and
   exports with 16 bits, linked files too, PSD with 16 and 32, .fude keeps every bit. TIFF,
   OpenRaster and Krita files open in 8 bit, and JPEG, WebP, TIFF and OpenRaster exports are
-  8 bit. Text, shapes, patterns, masks and time lapses are 8 bit too, and animation only
-  works in 8 bit documents.
+  8 bit. Text, shapes, patterns, masks and time lapses are 8 bit too (recording says so), and
+  animation only works in 8 bit documents. Fude files from before open as they did.
 - CMYK: File, Export, For print (CMYK) writes the flat picture as TIFF or PSD in the inks of
   a printer profile, which is stored in the file. CMYK files in both formats open through
   their own profile and become sRGB; PSD files keep their layers. The document stays RGB.

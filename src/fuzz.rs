@@ -540,10 +540,21 @@ fn claimed_sizes() {
         assert!(used < LIMIT, "{what} took {} MB: {e}", used >> 20);
     };
     let side = 16384u32;
-    let (_, mut f) = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
-    f[8..12].copy_from_slice(&side.to_le_bytes());
-    f[12..16].copy_from_slice(&side.to_le_bytes());
-    peak("fude", &|| crate::io::parse_fude(&f).err());
+    for d in [Depth::U8, Depth::U16, Depth::F32] {
+        let whole = if d == Depth::U8 { doc() } else { deep_doc(d) };
+        let (_, mut f) = written("fude", |p| crate::io::save_fude(p, &whole).unwrap());
+        f[8..12].copy_from_slice(&side.to_le_bytes());
+        f[12..16].copy_from_slice(&side.to_le_bytes());
+        peak("fude", &|| crate::io::parse_fude(&f).err());
+        let (_, mut f) = written("psd", |p| crate::io::export_psd(p, &whole, Depth::U8.converted(pixels(3), d)).unwrap());
+        f[14..18].copy_from_slice(&side.to_be_bytes());
+        f[18..22].copy_from_slice(&side.to_be_bytes());
+        peak("psd", &|| crate::io::parse_psd(&f).err());
+    }
+    let mut f = crate::io::tests::deep_psd();
+    f[14..18].copy_from_slice(&side.to_be_bytes());
+    f[18..22].copy_from_slice(&side.to_be_bytes());
+    peak("psd", &|| crate::io::parse_psd(&f).err());
     let mut f = crate::io::tests::deep_psd();
     f[14..18].copy_from_slice(&side.to_be_bytes());
     f[18..22].copy_from_slice(&side.to_be_bytes());

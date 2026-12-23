@@ -298,7 +298,7 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
     let n = rd_u32(&mut c)? as usize;
     let active = rd_u32(&mut c)? as usize;
     // Layers are held against their own length; a group or adjustment takes no pixels.
-    guard::document(w, h, u64::MAX)?;
+    guard::document(w, h, Depth::U8, u64::MAX)?;
     if n > 1000 {
         return Err("file header is damaged".into());
     }
@@ -1445,13 +1445,13 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let w = r.u32()?;
     let depth = r.u16()?;
     let mode = r.u16()?;
-    guard::document(w, h, b.len() as u64)?;
     let bpc = match depth {
         8 => 1,
         16 => 2,
         32 => 4,
         d => return Err(format!("{d} bit PSD files are not supported, only 8, 16 and 32 bit")),
     };
+    guard::document(w, h, depth_of(bpc), b.len() as u64)?;
     let colours = match mode {
         3 => 3,
         1 => 1,
@@ -1560,12 +1560,11 @@ pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::Imag
     let mut file = r.into_inner();
     let len = file.seek(SeekFrom::End(0)).and_then(|n| file.rewind().map(|_| n)).map_err(|e| e.to_string())?;
     let mut dec = image::ImageReader::with_format(file, format).into_decoder().map_err(|e| e.to_string())?;
-    let (w, h) = dec.dimensions();
     // JPEG and WebP can hold a plain picture in next to nothing, up to a point that is fine.
     if dec.total_bytes() > 512 << 20 {
         guard::packed(dec.total_bytes(), len)?;
     }
-    guard::room(dec.total_bytes() + w as u64 * h as u64 * 4)?;
+    guard::room(guard::unpacked(&dec, deep))?;
     let mut color = Embedded::read(dec.icc_profile().ok().flatten(), !dec.color_type().has_color());
     let (w, h, depth, mut rgba) = read_pixels(dec, deep)?;
     depth.premultiply(&mut rgba);
@@ -1627,6 +1626,83 @@ pub(crate) mod tests {
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fude_psd_{}_{name}.psd", std::process::id()))
+    }
+
+    /// A file as fude wrote it at this version of the format.
+    fn old_fude(version: u32, doc: &DocData) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        for v in [version, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        let part = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        };
+        for l in &doc.layers {
+            part(&mut out, l.name.as_bytes());
+            out.extend_from_slice(&l.opacity.to_le_bytes());
+            out.extend_from_slice(&l.blend.to_le_bytes());
+            out.extend_from_slice(&[l.visible as u8, l.lock_alpha as u8]);
+            if version == 1 {
+                out.extend_from_slice(&[0, 0]);
+            } else {
+                out.extend_from_slice(&[l.clip as u8, l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2]);
+                out.extend_from_slice(&l.parent.map_or(NO_PARENT, |p| p as u32).to_le_bytes());
+            }
+            match &l.adjust {
+                _ if l.group => part(&mut out, &[]),
+                Some(a) => part(&mut out, &a.encode()),
+                None => part(&mut out, &encode_png(&l.rgba, doc.w, doc.h).unwrap()),
+            }
+            if version >= 3 && !l.group {
+                out.push(l.mask_on as u8);
+                part(&mut out, &l.mask.as_ref().map_or(Vec::new(), |m| encode_gray_png(m, doc.w, doc.h).unwrap()));
+            }
+            if version >= 5 {
+                part(&mut out, &l.extra.encode());
+            }
+        }
+        out
+    }
+
+    /// Every version of the format there has been still opens, in 8 bit and pixel for pixel.
+    #[test]
+    fn older_fude_files_open() {
+        let (w, h) = (6u32, 4u32);
+        for version in 1..=5 {
+            let mut a = layer("Below", 0.5, 2, true, false, None, pattern(w, h, 1));
+            a.lock_alpha = true;
+            let mut layers = vec![a, layer("Top", 1.0, 0, false, version > 1, (version > 1).then_some(2), pattern(w, h, 2))];
+            if version > 1 {
+                layers.push(group("Group", 0.7, 0, true, false, None));
+            }
+            if version > 2 {
+                layers[1].mask = Some((0..w * h).map(|i| (i * 10) as u8).collect());
+                layers[1].mask_on = false;
+            }
+            if version > 3 {
+                layers.push(LayerData { adjust: Some(crate::adjust::Adjust::Levels([9.0, 200.0, 1.5, 0.0, 255.0])), ..layer("Levels", 1.0, 0, true, false, None, Vec::new()) });
+            }
+            if version > 4 {
+                layers[0].extra.style = Some(Default::default());
+            }
+            let doc = DocData { w, h, active: 1, layers, ..Default::default() };
+            let file = old_fude(version, &doc);
+            let (back, _) = parse_fude(&file).unwrap_or_else(|e| panic!("version {version}: {e}"));
+            assert_eq!((back.w, back.h, back.active, back.depth, back.layers.len()), (w, h, 1, Depth::U8, doc.layers.len()), "version {version}");
+            for (l, was) in back.layers.iter().zip(&doc.layers) {
+                assert_eq!((&l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip), (&was.name, was.opacity, was.blend, was.visible, was.lock_alpha, was.clip), "version {version}");
+                assert_eq!((l.group, l.parent, &l.mask, l.mask_on), (was.group, was.parent, &was.mask, was.mask_on), "version {version}");
+                assert!(l.rgba == was.rgba && l.adjust == was.adjust && l.extra.style.is_some() == was.extra.style.is_some(), "version {version}");
+            }
+            // Version 5 is what an 8 bit document is still written as.
+            if version == 5 {
+                let path = temp("fude-v5.fude");
+                save_fude(&path, &doc).unwrap();
+                assert!(std::fs::read(&path).unwrap() == file);
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     #[test]
