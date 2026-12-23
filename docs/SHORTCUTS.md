@@ -71,7 +71,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
 | Undo | Ctrl+Z | Ctrl+Z | Ctrl+Z | Ctrl+Z |
-| Redo | Ctrl+Shift+Z | Ctrl+Shift+Z | Ctrl+Shift+Z, Ctrl+Y | Ctrl+Shift+Z, Ctrl+Y |
+| Redo | Ctrl+Shift+Z | Ctrl+Shift+Z | Ctrl+Shift+Z | Ctrl+Shift+Z |
 | Cut | Ctrl+X | Ctrl+X | Ctrl+X | Ctrl+X |
 | Copy | Ctrl+C | Ctrl+C | Ctrl+C | Ctrl+C |
 | Copy merged | Ctrl+Shift+C | Ctrl+Shift+C | Ctrl+Shift+C | Ctrl+Shift+C |
@@ -180,6 +180,9 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Show or hide the dock | - | - | Ctrl+Shift+D | Ctrl+Shift+D |
 | Show grid | Ctrl+' | Ctrl+Shift+' | Ctrl+' | Ctrl+Shift+' |
 | Show guides | Ctrl+; | - | Ctrl+; | Ctrl+; |
+| Proof setup | - | - | - | - |
+| Proof colours | Ctrl+Y | Ctrl+Y | Ctrl+Y | Ctrl+Y |
+| Gamut warning | Ctrl+Shift+Y | Ctrl+Shift+Y | Ctrl+Shift+Y | Ctrl+Shift+Y |
 | Monitor colours | - | - | - | - |
 | Show rulers | Ctrl+R | - | Ctrl+R | - |
 | Clear guides | - | - | - | - |

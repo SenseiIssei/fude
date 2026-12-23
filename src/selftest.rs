@@ -1489,6 +1489,7 @@ impl App {
                 ("blur", Some(A::Filter(FilterKind::Blur))),
                 ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
                 ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),
+                ("proof-setup", Some(A::Color(crate::color::Cmd::ProofSetup))),
                 ("shortcuts", Some(A::Shortcuts)),
                 ("about", Some(A::About)),
                 ("save-workspace", Some(A::SaveWorkspaceDialog)),
@@ -1514,6 +1515,7 @@ impl App {
                         }
                         idle(self, &format!("{tag}-{name}"), &mut busy);
                         self.canvas.cancel_preview();
+                        self.display.plain();
                         self.dialog = Dialog::None;
                         self.test_frame();
                         n += 1;

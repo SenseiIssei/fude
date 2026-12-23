@@ -786,6 +786,48 @@ impl Transform {
     }
 }
 
+/// Tells which of a document's colours a proof profile cannot reproduce: sent there and
+/// measured again, they come back as another colour.
+pub struct Gamut {
+    there: Transform,
+    back: Side,
+    /// Difference (Lab) that counts.
+    limit: f32,
+}
+
+fn lab_diff(x: [f32; 3], y: [f32; 3]) -> f32 {
+    (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f32>().sqrt()
+}
+
+impl Gamut {
+    pub fn new(doc: &Arc<Profile>, proof: &Arc<Profile>) -> Result<Gamut, String> {
+        let there = Transform::new(doc, proof, Intent::Relative, false)?;
+        let back = Side::source(proof, Intent::Relative)?;
+        let mut limit = 1.0;
+        if !matches!((&there.to, &back), (Side::Unmatrix(..), Side::Matrix(..))) {
+            // Tables miss by themselves, old ones by a lot: what calm, printable colours
+            // lose on a second trip does not count.
+            let trip = |x| back.to_xyz(&proof.bytes, there.to.from_xyz(&proof.bytes, x));
+            let mut own = 0.0;
+            for i in 0..27 {
+                let [l, a, b] = [i / 9, i / 3 % 3, i % 3].map(|v| v as f32 - 1.0);
+                let once = trip(lab_to_xyz([55.0 + 20.0 * l, 15.0 * a, 15.0 * b]));
+                own += lab_diff(xyz_to_lab(once), xyz_to_lab(trip(once))) / 27.0;
+            }
+            limit = 5.0 + own;
+        }
+        Ok(Gamut { there, back, limit })
+    }
+
+    /// Above 1 the colour is out of reach.
+    pub fn error(&self, c: [f32; 3]) -> f32 {
+        let (a, b) = (&self.there.a.bytes, &self.there.b.bytes);
+        let want = self.there.from.to_xyz(a, [c[0], c[1], c[2], 0.0]);
+        let got = self.back.to_xyz(b, self.there.to.from_xyz(b, want));
+        lab_diff(xyz_to_lab(want), xyz_to_lab(got)) / self.limit
+    }
+}
+
 /// Runs `f` over `data` cut into one piece per core (up to 8), whole items of `item`.
 pub fn in_parallel<T: Send>(data: &mut [T], item: usize, f: impl Fn(&mut [T]) + Sync) {
     let n = data.len() / item.max(1);
@@ -1124,6 +1166,32 @@ pub(crate) mod tests {
 
     /// Every kind of profile against LittleCMS 2 (double precision, values cut to 0..1).
     /// `FUDE_ICC_DUMP=<folder>` writes the profiles, to work the references out again.
+    /// Which of 8 x 8 x 8 colours are out of gamut, against those LittleCMS moves by more
+    /// than 5 (tables) or 1 (matrices) in Lab.
+    #[test]
+    fn gamut_like_littlecms() {
+        let press = Profile::parse(press_v2()).unwrap();
+        for (a, p, bits) in [
+            (srgb(), press, "3f8fffffffffffff7f838183f7ffffffff83818181c1e1ffff83818181c1c1e0ff8f8181c1c1c1e0ffff8181c1c1c1e0ffff81c1c1c1c0e0ffffffffffc5e1e0"),
+            (builtin(1).unwrap(), srgb(), "01f1fffffffffffff18181ffffffffffff818181c1ffffffff818181c1c1c1ffff818181c1c1c1ffff8181c1c1c1c1ffffff81c1c1c1c1e0ffffffffffffffe0"),
+        ] {
+            let g = Gamut::new(&a, &p).unwrap();
+            let (mut other, mut out) = (0, 0);
+            for i in 0..512usize {
+                let c = [i / 64, i / 8 % 8, i % 8].map(|v| v as f32 / 7.0);
+                let theirs = bits.as_bytes()[i / 4] as char;
+                let theirs = theirs.to_digit(16).unwrap() >> (3 - i % 4) & 1 == 1;
+                let mine = g.error(c) > 1.0;
+                other += (mine != theirs) as u32;
+                out += mine as u32;
+            }
+            println!("{}: {out} out, {other} differ", p.name);
+            assert!(other < 26, "{}: {other} of 512 differ", p.name);
+        }
+        let g = Gamut::new(&srgb(), &srgb()).unwrap();
+        assert!(g.error([1.0, 0.0, 0.0]) < 0.5 && g.error([0.2, 0.9, 0.4]) < 0.5);
+    }
+
     #[test]
     fn matches_littlecms() {
         let profile = |n: &str| match n {

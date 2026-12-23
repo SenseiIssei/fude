@@ -51,6 +51,10 @@
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
   off.
+- Soft proof: View, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
+  View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+  picks an installed CMYK or printer profile or one from a file, the intent, and whether
+  the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
 
 ### Fixed
 

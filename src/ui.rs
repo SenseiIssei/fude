@@ -464,7 +464,7 @@ pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, b
 /// A dialog that leaves the picture usable behind it (filters, preferences). Returns
 /// whether its close button was clicked, and what `body` returned.
 #[allow(clippy::too_many_arguments)]
-fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
+pub(crate) fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
     let mut out = None;
     let mut closed = false;
     let mut body = Some(body);
@@ -1064,7 +1064,12 @@ impl App {
             self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
             ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
-            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(crate::color::Cmd::Monitor));
+            use crate::color::Cmd;
+            self.item(ui, "    Proof setup...", "", Action::Color(Cmd::ProofSetup));
+            self.item(ui, &tick(self.display.proof.on, "Proof colours"), "", Action::Color(Cmd::Proof));
+            self.item(ui, &tick(self.display.proof.warn, "Gamut warning"), "", Action::Color(Cmd::Gamut));
+            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(Cmd::Monitor));
+            ui.separator();
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -2570,7 +2575,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
+                ui.label(dim(format!("{}  8 bit{}", crate::color::short_name(&self.canvas.profile), if self.display.proof.on { "  proof" } else { "" }))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
@@ -3476,6 +3481,7 @@ ui.add_space(4.0);
                 }
             }
             Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
+            Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
             Dialog::NewDoc { w, h, bg, prof } => {
                 let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {

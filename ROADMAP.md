@@ -58,7 +58,7 @@ Painting and files:
 
 - [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [ ] Layer styles: stroke, drop shadow, glow
-- [ ] Colour management with ICC profiles, soft proofing
+- [x] Colour management with ICC profiles, soft proofing
 - [ ] ORA and KRA, TIFF and WebP
 - [x] Second view of the same document
 - [ ] Frame animation with a timeline and onion skin
