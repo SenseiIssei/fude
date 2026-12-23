@@ -25,8 +25,9 @@
   one. They are saved in the .fude file with the perspective guide, and every change can
   be undone. "Strokes follow perspective and assistants" turns snapping off.
 - Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
-  every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
-  the Krita set now, as in Krita.
+  every side and strokes wrap over the edges, with every brush, dual brushes, smudging,
+  the clone stamp and the healing brush too. Fill, magic wand and colour picker work in the
+  repeated pictures as well. The magic wand has no key in the Krita set now, as in Krita.
 - Second view (View menu): the picture twice side by side, each pane with its own zoom,
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and

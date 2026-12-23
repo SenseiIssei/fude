@@ -1498,6 +1498,7 @@ impl App {
 
     /// Selects by colour around a document point, combined with the current selection.
     pub(crate) fn magic_wand(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
         let px = if self.wand_merged || self.canvas.active_no_pixels() {
             self.canvas.read_composite(&mut self.gpu)
@@ -1772,6 +1773,10 @@ impl App {
             self.drag_src = None;
             self.window.request_redraw();
             return;
+        }
+        // These draw one shape where it is dragged; only dabs go on across the edges.
+        if self.canvas.wrap && self.canvas.fold(d) != d && matches!(tool, Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+            self.say("In tile mode this tool works in the middle picture");
         }
         match tool {
             t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) => {
@@ -2262,6 +2267,7 @@ impl App {
     }
 
     fn pick(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let merged = self.pick_merged || self.canvas.active_no_pixels();
         if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, merged) {
             if c[3] > 0.0 {
@@ -2271,6 +2277,7 @@ impl App {
     }
 
     pub(crate) fn flood_fill(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
         if x < 0 || y < 0 || x >= self.canvas.w as i32 || y >= self.canvas.h as i32 {
             return;

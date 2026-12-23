@@ -222,13 +222,17 @@ impl DualStroke {
         Some(Box::new(Self { first, second, bind, pending: Vec::new(), buf: None }))
     }
 
-    /// Takes the second tip's new dabs, turned around the centre with radial symmetry.
+    /// Takes the second tip's new dabs, turned around the centre with radial symmetry and
+    /// carried over the edges in tile mode (`wrap`: the document's size).
     /// Returns where they start in `pending`.
-    pub fn add(&mut self, stamps: &mut Vec<StampInstance>, radial: Option<(u32, [f32; 2])>) -> usize {
+    pub fn add(&mut self, stamps: &mut Vec<StampInstance>, radial: Option<(u32, [f32; 2])>, wrap: Option<[f32; 2]>) -> usize {
         let start = self.pending.len();
         self.pending.append(stamps);
         if let Some((n, c)) = radial {
             crate::seltools::radial(&mut self.pending, start, n, c);
+        }
+        if let Some([w, h]) = wrap {
+            crate::tile::wrap(&mut self.pending, start, w, h);
         }
         start
     }

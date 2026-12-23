@@ -34,7 +34,7 @@ line are the P2 items.
 | ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); from version 6 on also computed round brushes, size, angle, scatter, flow, opacity and colour dynamics, dual brush and texture with its pattern. Not taken over: fade and wheel control, roundness and flow jitter, flips, noise, wet edges, bristle and erodible tips | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
-| Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, brush and eraser strokes wrap over the edges | Done |
+| Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, strokes of every brush, smudge, clone and heal wrap over the edges | Done |
 | Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
 | Ellipse, curve and ruler assistants | no | yes | ruler, parallel lines, ellipse, concentric ellipses, curve; saved, undoable, snapping can be turned off | Done |

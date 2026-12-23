@@ -2266,9 +2266,10 @@ impl Canvas {
     /// The second tip's dabs of a dual brush, drained from `stamps`.
     pub fn add_second(&mut self, stamps: &mut Vec<StampInstance>) {
         let radial = self.radial;
+        let wrap = self.wrap.then_some([self.w as f32, self.h as f32]);
         match self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
             Some(d) => {
-                let start = d.add(stamps, radial);
+                let start = d.add(stamps, radial, wrap);
                 if let Some(l) = self.lapse.as_mut() {
                     l.second_dabs(&d.pending[start..]);
                 }
@@ -2288,7 +2289,10 @@ impl Canvas {
         let lock = self.layers[i].lock_alpha;
         let Some(sm) = st.smudge.as_mut() else { return };
         let mut dirty = IRect::EMPTY;
-        for chunk in stamps.chunks(200) {
+        let wrap = self.wrap;
+        // A dab, and in tile mode its twins across the edges.
+        let mut twins: Vec<StampInstance> = Vec::new();
+        for chunk in stamps.chunks(if wrap { 50 } else { 200 }) {
             let mut enc = gpu.encoder("smudge");
             for s in chunk {
                 let delta = match sm.clone {
@@ -2298,56 +2302,67 @@ impl Canvas {
                         [s.pos[0] - last[0], s.pos[1] - last[1]]
                     }
                 };
-                let mut dab = IRect::EMPTY;
-                dab.add_circle(s.pos[0], s.pos[1], s.radius);
-                let mut dab = dab.intersect(&full);
-                if let Some(b) = sel_bounds {
-                    dab = dab.intersect(&b);
+                let paint = crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius);
+                twins.clear();
+                twins.push(*s);
+                if wrap {
+                    crate::tile::wrap(&mut twins, 0, self.w as f32, self.h as f32);
                 }
-                if dab.is_empty() || s.flow <= 0.0 {
-                    continue;
-                }
-                // Room around the dab for the pixels it pulls in (a clone reads orig instead).
-                let reach = if sm.clone.is_some() { 2 } else { delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2 };
-                let src = IRect::new(dab.x0 - reach, dab.y0 - reach, dab.x1 + reach, dab.y1 + reach).intersect(&full);
-                let need = src.w().max(src.h());
-                if need > sm.tmp_size {
-                    sm.tmp_size = need.next_power_of_two().min(gpu.max_tex);
-                    sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size);
-                }
-                let (cw, ch) = (src.w().min(sm.tmp_size), src.h().min(sm.tmp_size));
-                let layer = &self.layers[i];
-                gpu::copy_region(&mut enc, &layer.tex.texture, (src.x0 as u32, src.y0 as u32), &sm.tmp.texture, (0, 0), cw, ch);
-                let u = gpu::SmudgeUniform {
-                    pos: s.pos,
-                    delta,
-                    radius: s.radius,
-                    roundness: s.roundness,
-                    angle: s.angle,
-                    hardness: s.hardness,
-                    strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
-                    flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 },
-                    origin: [src.x0, src.y0],
-                    paint: crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius),
-                    size: [cw as i32, ch as i32],
-                    pad: [0; 2],
-                };
-                if sm.clone.is_some() {
-                    let sel = self.sel.as_ref().map(|s| &s.tex.view);
-                    crate::clone::dab(gpu, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                for s in &twins {
+                    let mut dab = IRect::EMPTY;
+                    dab.add_circle(s.pos[0], s.pos[1], s.radius);
+                    let mut dab = dab.intersect(&full);
+                    if let Some(b) = sel_bounds {
+                        dab = dab.intersect(&b);
+                    }
+                    if dab.is_empty() || s.flow <= 0.0 {
+                        continue;
+                    }
+                    // Room around the dab for the pixels it pulls in (a clone reads orig instead).
+                    let reach = if sm.clone.is_some() { 2 } else { delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2 };
+                    let src = IRect::new(dab.x0 - reach, dab.y0 - reach, dab.x1 + reach, dab.y1 + reach);
+                    let src = if wrap { src } else { src.intersect(&full) };
+                    let need = src.w().max(src.h());
+                    if need > sm.tmp_size {
+                        sm.tmp_size = need.next_power_of_two().min(gpu.max_tex);
+                        sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size);
+                    }
+                    let (cw, ch) = (src.w().min(sm.tmp_size), src.h().min(sm.tmp_size));
+                    let layer = &self.layers[i];
+                    for (from, to, n) in crate::tile::pieces(IRect::new(src.x0, src.y0, src.x0 + cw as i32, src.y0 + ch as i32), self.w, self.h) {
+                        gpu::copy_region(&mut enc, &layer.tex.texture, (from[0], from[1]), &sm.tmp.texture, (to[0], to[1]), n[0], n[1]);
+                    }
+                    let u = gpu::SmudgeUniform {
+                        pos: s.pos,
+                        delta,
+                        radius: s.radius,
+                        roundness: s.roundness,
+                        angle: s.angle,
+                        hardness: s.hardness,
+                        strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
+                        flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 } | if wrap { crate::clone::WRAP } else { 0 },
+                        origin: [src.x0, src.y0],
+                        paint,
+                        size: [cw as i32, ch as i32],
+                        pad: [0; 2],
+                    };
+                    if sm.clone.is_some() {
+                        let sel = self.sel.as_ref().map(|s| &s.tex.view);
+                        crate::clone::dab(gpu, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                        dirty = dirty.union(&dab);
+                        continue;
+                    }
+                    let off = gpu.arena.push(&u);
+                    let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
+                    let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
+                    let mut pass = gpu::load_pass(&mut enc, &layer.tex.view, "smudge");
+                    pass.set_pipeline(&gpu.smudge_pipeline);
+                    pass.set_bind_group(0, &bind, &[off]);
+                    pass.set_scissor_rect(dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h());
+                    pass.draw(0..3, 0..1);
+                    drop(pass);
                     dirty = dirty.union(&dab);
-                    continue;
                 }
-                let off = gpu.arena.push(&u);
-                let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
-                let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
-                let mut pass = gpu::load_pass(&mut enc, &layer.tex.view, "smudge");
-                pass.set_pipeline(&gpu.smudge_pipeline);
-                pass.set_bind_group(0, &bind, &[off]);
-                pass.set_scissor_rect(dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h());
-                pass.draw(0..3, 0..1);
-                drop(pass);
-                dirty = dirty.union(&dab);
             }
             gpu.submit(enc);
         }

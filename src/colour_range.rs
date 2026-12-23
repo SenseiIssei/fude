@@ -191,6 +191,7 @@ impl App {
 
     /// A click on the picture while the window is open.
     pub(crate) fn colour_range_click(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let merged = self.wand_merged || self.canvas.active_no_pixels();
         let c = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, merged);
         let (add, remove) = (self.mods.shift_key(), self.mods.alt_key());
