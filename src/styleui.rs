@@ -28,7 +28,7 @@ fn fx_settings(ui: &mut Ui, k: usize, f: &mut Fx, fg: [f32; 3]) {
         });
         let c = c32(f.color);
         let mut rgb = [c.r(), c.g(), c.b()];
-        if ui.color_edit_button_srgb(&mut rgb).tip("Colour of the effect").changed() {
+        if crate::theme::swatch_rim(ui.color_edit_button_srgb(&mut rgb)).tip("Colour of the effect").changed() {
             f.color = rgb.map(|v| v as f32 / 255.0);
         }
         if ui.small_button("Foreground").tip("Use the foreground colour").clicked() {
