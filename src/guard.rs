@@ -68,11 +68,15 @@ pub fn unit(v: f32) -> f32 {
 
 /// A PNG that must be exactly `w` x `h`: looked at before any pixel is unpacked.
 pub fn png(b: &[u8], w: u32, h: u32) -> Result<image::DynamicImage, String> {
+    any_png(b, |pw, ph| if (pw, ph) == (w, h) { Ok(()) } else { Err("a layer's size does not match the document".into()) })
+}
+
+/// A PNG whose size `fine` accepts.
+pub fn any_png(b: &[u8], fine: impl FnOnce(u32, u32) -> Result<(), String>) -> Result<image::DynamicImage, String> {
     use image::ImageDecoder;
     let dec = image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(b), image::Limits::no_limits()).map_err(|e| e.to_string())?;
-    if dec.dimensions() != (w, h) {
-        return Err("a layer's size does not match the document".into());
-    }
+    let (w, h) = dec.dimensions();
+    fine(w, h)?;
     let n = dec.total_bytes();
     if n / DEFLATE > b.len() as u64 {
         return Err("a layer is damaged".into());
