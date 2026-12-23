@@ -61,7 +61,8 @@ Painting and files:
 - [ ] Colour management with ICC profiles, soft proofing
 - [x] ORA and KRA, TIFF and WebP
 - [x] Second view of the same document
-- [ ] Frame animation with a timeline and onion skin
+- [x] Frame animation with a timeline
+- [x] Onion skin
 
 ## Later
 
@@ -71,8 +72,8 @@ Painting and files:
 - [x] Ellipse, curve and ruler assistants, wrap around mode
 - [x] Dodge, burn and sponge
 - [x] Dual brush and texture modes, also from .abr files
-- [ ] Colour range selection
-- [ ] Content aware fill with classic patch matching
+- [x] Colour range selection
+- [x] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 - [ ] Scripting

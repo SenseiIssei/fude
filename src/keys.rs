@@ -62,6 +62,9 @@ pub const RESERVED: [&str; 6] = ["Space", "R", "Escape", "Enter", "F6", "F10"];
 pub fn commands() -> Vec<Cmd> {
     use Action as A;
     use Target::{Act, Tool as T};
+    use crate::anim::Cmd as Frame;
+    use crate::timeline::Act as Do;
+    let t = |a| Act(A::Time(a));
     let c = |id, group, label, default, krita, target| Cmd { id, group, label, default, krita, target };
     vec![
         c("new", "File", "New", "Ctrl+N", "=", Act(A::New)),
@@ -72,6 +75,7 @@ pub fn commands() -> Vec<Cmd> {
         c("export_png", "File", "Export PNG", "Ctrl+Alt+Shift+W", "=", Act(A::ExportPng)),
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
+        c("export_frames", "File", "Export animation", "", "", Act(A::ExportFrames)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
         c("export_tiff", "File", "Export TIFF", "", "", Act(A::ExportTiff)),
         c("export_webp", "File", "Export WebP", "", "", Act(A::ExportWebp)),
@@ -87,7 +91,10 @@ pub fn commands() -> Vec<Cmd> {
         c("transform", "Edit", "Free transform", "Ctrl+T", "=", Act(A::Transform)),
         c("clear", "Edit", "Clear", "Delete|Backspace", "Delete", Act(A::ClearLayer)),
         c("fill", "Edit", "Fill with foreground colour", "Alt+Delete|Alt+Backspace", "Shift+Backspace", Act(A::FillFg)),
+        c("content_fill", "Edit", "Content-aware fill", "Shift+F5", "=", Act(A::ContentFill)),
         c("fill_bg", "Edit", "Fill with background colour", "Ctrl+Delete|Ctrl+Backspace", "Backspace", Act(A::FillBg)),
+        c("assign_profile", "Edit", "Assign colour profile", "", "=", Act(A::Color(crate::color::Cmd::Assign))),
+        c("convert_profile", "Edit", "Convert to colour profile", "", "=", Act(A::Color(crate::color::Cmd::Convert))),
         c("new_layer", "Layer", "New layer", "Ctrl+Shift+N", "Insert", Act(A::NewLayer)),
         c("adj_levels", "Layer", "New adjustment layer: Levels", "", "=", Act(A::NewAdjust(0))),
         c("adj_curves", "Layer", "New adjustment layer: Curves", "", "=", Act(A::NewAdjust(1))),
@@ -151,6 +158,7 @@ pub fn commands() -> Vec<Cmd> {
         c("invert_sel", "Select", "Invert selection", "Ctrl+Shift+I", "=", Act(A::InvertSel)),
         c("quick_mask", "Select", "Quick mask", "Q", "=", Act(A::QuickMask)),
         c("layer_pixels", "Select", "Layer pixels", "", "=", Act(A::SelectLayerPixels)),
+        c("colour_range", "Select", "Colour range", "", "=", Act(A::ColourRange)),
         c("grow", "Select", "Grow selection", "", "=", Act(A::SelModifyDialog(0))),
         c("shrink", "Select", "Shrink selection", "", "=", Act(A::SelModifyDialog(1))),
         c("feather", "Select", "Feather selection", "Shift+F6", "=", Act(A::SelModifyDialog(2))),
@@ -168,6 +176,7 @@ pub fn commands() -> Vec<Cmd> {
         c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", "=", Act(A::ToggleDock)),
         c("grid", "View", "Show grid", "Ctrl+'", "Ctrl+Shift+'", Act(A::ToggleGrid)),
         c("guides", "View", "Show guides", "Ctrl+;", "=", Act(A::ToggleGuides)),
+        c("monitor_colors", "View", "Monitor colours", "", "=", Act(A::Color(crate::color::Cmd::Monitor))),
         c("rulers", "View", "Show rulers", "Ctrl+R", "", Act(A::ToggleRulers)),
         c("clear_guides", "View", "Clear guides", "", "=", Act(A::ClearGuides)),
         c("navigator", "View", "Navigator", "", "=", Act(A::ToggleNavigator)),
@@ -233,6 +242,24 @@ pub fn commands() -> Vec<Cmd> {
         c("opacity_80", "Brush", "Opacity 80%", "8", "", Act(A::Opacity(8))),
         c("opacity_90", "Brush", "Opacity 90%", "9", "", Act(A::Opacity(9))),
         c("opacity_100", "Brush", "Opacity 100%", "0", "", Act(A::Opacity(10))),
+        c("timeline", "Animation", "Show or hide the timeline", "F9", "=", t(Do::Show)),
+        c("anim_play", "Animation", "Play or stop the animation", "K", "=", t(Do::Play)),
+        c("anim_next", "Animation", "Next frame", "Right", "=", t(Do::Step(true))),
+        c("anim_prev", "Animation", "Previous frame", "Left", "=", t(Do::Step(false))),
+        c("anim_next_key", "Animation", "Next drawing", "Shift+Right", "=", t(Do::Drawing(true))),
+        c("anim_prev_key", "Animation", "Previous drawing", "Shift+Left", "=", t(Do::Drawing(false))),
+        c("anim_first", "Animation", "First frame", "Home", "=", t(Do::First)),
+        c("anim_last", "Animation", "Last frame", "End", "=", t(Do::Last)),
+        c("anim_loop", "Animation", "Play in a loop", "", "=", t(Do::Loop)),
+        c("anim_new", "Animation", "New frame", "F7", "=", t(Do::Cmd(Frame::New))),
+        c("anim_dup", "Animation", "Duplicate frame", "F8", "=", t(Do::Cmd(Frame::Duplicate))),
+        c("anim_delete", "Animation", "Delete frame", "Shift+F7", "=", t(Do::Cmd(Frame::Delete))),
+        c("anim_longer", "Animation", "Hold frame longer", "F5", "=", t(Do::Cmd(Frame::Hold(true)))),
+        c("anim_shorter", "Animation", "Hold frame shorter", "Shift+F5", "=", t(Do::Cmd(Frame::Hold(false)))),
+        c("anim_earlier", "Animation", "Move frame earlier", "Ctrl+Shift+Left", "=", t(Do::Cmd(Frame::Swap(false)))),
+        c("anim_later", "Animation", "Move frame later", "Ctrl+Shift+Right", "=", t(Do::Cmd(Frame::Swap(true)))),
+        c("anim_onion", "Animation", "Onion skin of the layer", "Shift+F9", "=", t(Do::Onion)),
+        c("anim_layer", "Animation", "Animate the layer, or stop animating it", "", "=", t(Do::Cmd(Frame::Animate))),
         c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
         c("about", "Help", "About Fude", "", "=", Act(A::About)),
     ]

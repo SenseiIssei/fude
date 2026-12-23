@@ -82,7 +82,10 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
+| Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
+| Assign colour profile | - | - | - | - |
+| Convert to colour profile | - | - | - | - |
 
 ### Layer
 
@@ -201,6 +204,7 @@ The blend mode of the active layer.
 | Invert selection | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I |
 | Quick mask | Q | - | Q | Q |
 | Layer pixels | Ctrl+click on the thumbnail | - | - | - |
+| Colour range | - | - | - | - |
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
 | Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
@@ -223,6 +227,7 @@ The blend mode of the active layer.
 | Show or hide the dock | - | - | Ctrl+Shift+D | Ctrl+Shift+D |
 | Show grid | Ctrl+' | Ctrl+Shift+' | Ctrl+' | Ctrl+Shift+' |
 | Show guides | Ctrl+; | - | Ctrl+; | Ctrl+; |
+| Monitor colours | - | - | - | - |
 | Show rulers | Ctrl+R | - | Ctrl+R | - |
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |
@@ -313,6 +318,32 @@ The blend mode of the active layer.
 | Opacity 80% | 8 | - | 8 | - |
 | Opacity 90% | 9 | - | 9 | - |
 | Opacity 100% | 0 | - | 0 | - |
+
+### Animation
+
+Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
+its timeline panel is active.
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Show or hide the timeline | - | - | F9 | F9 |
+| Play or stop the animation | - | - | K | K |
+| Next frame | - | - | Right | Right |
+| Previous frame | - | - | Left | Left |
+| Next drawing | - | - | Shift+Right | Shift+Right |
+| Previous drawing | - | - | Shift+Left | Shift+Left |
+| First frame | - | - | Home | Home |
+| Last frame | - | - | End | End |
+| Play in a loop | - | - | - | - |
+| New frame | - | - | F7 | F7 |
+| Duplicate frame | - | - | F8 | F8 |
+| Delete frame | - | - | Shift+F7 | Shift+F7 |
+| Hold frame longer | - | - | F5 | F5 |
+| Hold frame shorter | - | - | Shift+F5 | Shift+F5 |
+| Move frame earlier | - | - | Ctrl+Shift+Left | Ctrl+Shift+Left |
+| Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
+| Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |
+| Animate the layer, or stop animating it | - | - | - | - |
 
 ### Help
 

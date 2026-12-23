@@ -4,6 +4,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+use crate::icc::{self, DocProfile, Embedded};
 use crate::ora::Notes;
 use crate::psd_adjust::Found;
 
@@ -30,12 +31,63 @@ pub struct LayerData {
     pub extra: crate::extras::Extras,
 }
 
+#[derive(Default)]
 pub struct DocData {
     pub w: u32,
     pub h: u32,
     pub active: usize,
     /// Bottom to top.
     pub layers: Vec<LayerData>,
+    /// What the colours mean, None is sRGB.
+    pub profile: DocProfile,
+    /// Something the reader has to say about the colours.
+    pub note: Option<&'static str>,
+    pub extra: Extra,
+}
+
+/// What only Fude files hold. Each part is a block of its own after the layers: a tag of
+/// four letters, a length and the content. Readers skip tags they do not know, and files
+/// without any are the same as before, so this needs no new version number.
+#[derive(Default)]
+pub struct Extra {
+    /// "ANIM"
+    pub anim: Option<crate::anim::AnimData>,
+}
+
+impl Extra {
+    fn write(&self, out: &mut Vec<u8>) {
+        if let Some(a) = &self.anim {
+            block(out, b"ANIM", |out| a.write(out));
+        }
+    }
+
+    /// The parts, and a note when one is damaged: the picture opens all the same.
+    fn read(mut b: &[u8], w: u32, h: u32, layers: usize) -> (Self, Option<&'static str>) {
+        use crate::pack::{take, take_u32};
+        let (mut e, mut note) = (Self::default(), None);
+        while let Some(tag) = take(&mut b, 4) {
+            let data = take_u32(&mut b).and_then(|n| take(&mut b, n as usize));
+            if tag == b"ANIM" {
+                e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
+                if e.anim.is_none() {
+                    note = Some("its animation is damaged and was left out");
+                }
+            }
+            if data.is_none() {
+                break;
+            }
+        }
+        (e, note)
+    }
+}
+
+fn block(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
+    out.extend_from_slice(tag);
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    f(out);
+    let n = (out.len() - at - 4) as u32;
+    out[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
 const MAGIC: &[u8; 4] = b"FUDE";
@@ -46,17 +98,32 @@ const MAGIC: &[u8; 4] = b"FUDE";
 /// 5 added a list of tagged blocks at the end of each layer (extras.rs), its length first.
 const VERSION: u32 = 5;
 const NO_PARENT: u32 = u32::MAX;
+/// After the layers a file can end with extra blocks: a four letter tag, the length and
+/// the data. Readers skip the tags they do not know, so these need no new version.
+/// ICCP holds the document's colour profile, missing for sRGB.
+const TAG_PROFILE: &[u8; 4] = b"ICCP";
 
 pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    png_with(rgba, w, h, Vec::new())
+}
+
+/// A PNG that says what its colours mean.
+pub(crate) fn encode_png_in(rgba: &[u8], w: u32, h: u32, profile: &DocProfile) -> Result<Vec<u8>, String> {
+    png_with(rgba, w, h, icc::or_srgb(profile).bytes.clone())
+}
+
+fn png_with(rgba: &[u8], w: u32, h: u32, icc: Vec<u8>) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     let mut out = Vec::new();
-    image::codecs::png::PngEncoder::new_with_quality(
+    let mut enc = image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
         image::codecs::png::CompressionType::Fast,
         image::codecs::png::FilterType::Adaptive,
-    )
-    .write_image(rgba, w, h, image::ExtendedColorType::Rgba8)
-    .map_err(|e| e.to_string())?;
+    );
+    if !icc.is_empty() {
+        enc.set_icc_profile(icc).map_err(|e| e.to_string())?;
+    }
+    enc.write_image(rgba, w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -147,6 +214,12 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.extend_from_slice(&extra);
     }
     out.extend_from_slice(ext);
+    if let Some(p) = &doc.profile {
+        out.extend_from_slice(TAG_PROFILE);
+        out.extend_from_slice(&(p.bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&p.bytes);
+    }
+    doc.extra.write(&mut out);
     write_atomic(path, &out)
 }
 
@@ -263,8 +336,19 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
             rgba,
         });
     }
+    let (extra, damaged) = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len());
+    let mut color = Embedded::default();
+    let mut at = c.position() as usize;
+    while let Some(head) = bytes.get(at..at + 8) {
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(data) = bytes.get(at + 8..(at + 8).saturating_add(len)) else { break };
+        if &head[..4] == TAG_PROFILE {
+            color = Embedded::read(Some(data.to_vec()), false);
+        }
+        at += 8 + len;
+    }
     let ext = bytes[(c.position() as usize).min(bytes.len())..].to_vec();
-    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers }, ext))
+    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: damaged.or(color.note), extra }, ext))
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
@@ -289,12 +373,13 @@ pub fn premultiply(rgba: &mut [u8]) {
     }
 }
 
-pub fn export_png(path: &Path, mut rgba: Vec<u8>, w: u32, h: u32) -> Result<(), String> {
+pub fn export_png(path: &Path, mut rgba: Vec<u8>, w: u32, h: u32, profile: &DocProfile) -> Result<(), String> {
     unpremultiply(&mut rgba);
-    write_atomic(path, &encode_png(&rgba, w, h)?)
+    write_atomic(path, &encode_png_in(&rgba, w, h, profile)?)
 }
 
-pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32) -> Result<(), String> {
+pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32, profile: &DocProfile) -> Result<(), String> {
+    use image::ImageEncoder;
     // Premultiplied over white is simply rgb + (1 - a) * 255.
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for px in rgba.chunks_exact(4) {
@@ -304,9 +389,9 @@ pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32) -> Result<(), Str
         }
     }
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
-        .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
-        .map_err(|e| e.to_string())?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+    enc.set_icc_profile(icc::or_srgb(profile).bytes.clone()).map_err(|e| e.to_string())?;
+    enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
     write_atomic(path, &out)
 }
 
@@ -316,6 +401,8 @@ const PSD_KEYS: [&[u8; 4]; 27] = [
     b"lddg", b"fsub", b"hue ", b"sat ", b"colr", b"lum ", b"lbrn", b"lLit", b"vLit", b"pLit", b"hMix", b"fdiv",
     b"dkCl", b"lgCl", b"diss",
 ];
+/// Image resource with the ICC profile.
+const PSD_ICC: u16 = 1039;
 const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
 
 enum Rec<'a> {
@@ -449,7 +536,16 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     be16(&mut out, 8);
     be16(&mut out, 3);
     be32(&mut out, 0); // colour mode data
-    be32(&mut out, 0); // image resources
+    // Image resources: only the colour profile, with an empty name.
+    let icc = icc::or_srgb(&doc.profile);
+    let n = icc.bytes.len();
+    be32(&mut out, (12 + n + n % 2) as u32);
+    out.extend_from_slice(b"8BIM");
+    be16(&mut out, PSD_ICC);
+    be16(&mut out, 0);
+    be32(&mut out, n as u32);
+    out.extend_from_slice(&icc.bytes);
+    out.resize(out.len() + n % 2, 0);
 
     let mut info = Vec::new();
     be16(&mut info, recs.len() as u16);
@@ -1221,6 +1317,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     r.take(cm)?;
     let res = r.u32()? as usize;
     let res = r.take(res)?;
+    let color = Embedded::read(psd_profile(res).map(|p| p.to_vec()), gray);
     let lm_len = r.u32()? as usize;
     let lm = r.take(lm_len)?;
 
@@ -1235,7 +1332,10 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
         layers.push(read_psd_merged(&b[r.p..], nch, gray, merged_alpha, bpc, w, h)?);
     }
     let active = layers.iter().rposition(|l| !l.group).unwrap_or(0);
-    Ok((DocData { w: w as u32, h: h as u32, active, layers }, notes))
+    for l in &mut layers {
+        color.apply(&mut l.rgba);
+    }
+    Ok((DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.
@@ -1245,16 +1345,55 @@ pub fn is_tiff(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
-/// Loads PNG/JPEG/TIFF/WebP into premultiplied RGBA.
-pub fn import_image(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
-    if is_tiff(path) {
-        return crate::tiff::load(path);
+/// The ICC profile among a PSD's image resources (id 1039).
+fn psd_profile(res: &[u8]) -> Option<&[u8]> {
+    let mut r = Rd::new(res);
+    while r.take(4).ok()? == b"8BIM" {
+        let id = r.u16().ok()?;
+        // The name is a length byte and text, padded to an even size together.
+        let n = r.take(1).ok()?[0] as usize;
+        r.take(n + (n + 1) % 2).ok()?;
+        let len = r.u32().ok()? as usize;
+        let data = r.take(len).ok()?;
+        if id == PSD_ICC {
+            return Some(data);
+        }
+        r.take(len % 2).ok()?;
     }
-    let img = image::open(path).map_err(|e| e.to_string())?.into_rgba8();
+    None
+}
+
+/// A flat picture: premultiplied RGBA and what its colours mean.
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    pub color: Embedded,
+}
+
+/// Loads PNG/JPEG/TIFF/WebP.
+pub fn import_image(path: &Path) -> Result<Picture, String> {
+    if is_tiff(path) {
+        let (w, h, mut rgba, icc, gray) = crate::tiff::load_with_profile(path)?;
+        let mut color = Embedded::read(icc, gray);
+        color.apply_all(&mut rgba);
+        return Ok(Picture { w, h, rgba, color });
+    }
+    decode_picture(image::ImageReader::open(path).map_err(|e| e.to_string())?)
+}
+
+pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>) -> Result<Picture, String> {
+    use image::ImageDecoder;
+    let mut dec = r.into_decoder().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.reserve(dec.total_bytes()).map_err(|e| e.to_string())?;
+    let mut color = Embedded::read(dec.icc_profile().ok().flatten(), !dec.color_type().has_color());
+    let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?.into_rgba8();
     let (w, h) = img.dimensions();
-    let mut data = img.into_raw();
-    premultiply(&mut data);
-    Ok((w, h, data))
+    let mut rgba = img.into_raw();
+    premultiply(&mut rgba);
+    color.apply_all(&mut rgba);
+    Ok(Picture { w, h, rgba, color })
 }
 
 /// What `import_image` left aside in a file, for the status line.
@@ -1276,6 +1415,17 @@ pub fn ensure_ext(mut p: PathBuf, ext: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// A cut off or broken animation is named, never a reason not to open the picture.
+    #[test]
+    fn damaged_animation_is_left_out() {
+        for b in [&b"ANIM\xff\0\0\0xx"[..], b"ANIM\x02\0\0\0xx", b"ANIM"] {
+            let (e, note) = super::Extra::read(b, 4, 4, 1);
+            assert!(e.anim.is_none() && note.is_some());
+        }
+        let (e, note) = super::Extra::read(b"NEXT\0\0\0\0tail", 4, 4, 1);
+        assert!(e.anim.is_none() && note.is_none());
+    }
+
     use super::*;
 
     fn layer(name: &str, opacity: f32, blend: u32, visible: bool, clip: bool, parent: Option<usize>, rgba: Vec<u8>) -> LayerData {
@@ -1309,7 +1459,7 @@ mod tests {
         a.mask = Some((0..w * h).map(|i| (i * 10) as u8).collect());
         a.mask_on = false;
         let b = layer("Plain", 0.5, 2, true, false, None, pattern(w, h, 2));
-        let doc = DocData { w, h, active: 1, layers: vec![a, b] };
+        let doc = DocData { w, h, active: 1, layers: vec![a, b], ..Default::default() };
         let path = std::env::temp_dir().join(format!("fude-mask-test-{}.fude", std::process::id()));
         save_fude(&path, &doc).unwrap();
         let back = load_fude(&path).unwrap();
@@ -1333,7 +1483,7 @@ mod tests {
         b.mask = Some(mask.clone());
         let mut c = layer("Invert", 1.0, 0, false, false, None, Vec::new());
         c.adjust = Some(Adjust::Invert);
-        let doc = DocData { w, h, active: 0, layers: vec![a, b, c] };
+        let doc = DocData { w, h, active: 0, layers: vec![a, b, c], ..Default::default() };
         let path = temp("adjust");
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
@@ -1352,7 +1502,7 @@ mod tests {
         let (w, h) = (2u32, 1u32);
         let mut a = layer("Masked", 1.0, 0, true, false, None, vec![255, 0, 0, 255, 255, 0, 0, 255]);
         a.mask = Some(vec![255, 0]);
-        let doc = DocData { w, h, active: 0, layers: vec![a] };
+        let doc = DocData { w, h, active: 0, layers: vec![a], ..Default::default() };
         let path = std::env::temp_dir().join(format!("fude-mask-psd-{}.psd", std::process::id()));
         export_psd(&path, &doc, vec![255, 0, 0, 255, 0, 0, 0, 0]).unwrap();
         let back = load_psd(&path).unwrap();
@@ -1390,7 +1540,7 @@ mod tests {
     fn psd_keeps_every_blend_mode() {
         let (w, h) = (2u32, 2u32);
         let layers: Vec<LayerData> = (0..=LAST_BLEND).map(|m| layer(&format!("m{m}"), 1.0, m, true, false, None, pattern(w, h, 1))).collect();
-        let doc = DocData { w, h, active: 0, layers };
+        let doc = DocData { w, h, active: 0, layers, ..Default::default() };
         let path = temp("blend_modes");
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
@@ -1406,6 +1556,7 @@ mod tests {
         let mut detail = layer("Detail", 0.25, 3, true, true, Some(2), pattern(w, h, 3));
         detail.lock_alpha = true;
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 0,
@@ -1418,6 +1569,7 @@ mod tests {
                 layer("Top", 0.8, 12, true, true, None, pattern(w, h, 4)),
                 group("Empty", 1.0, 13, false, true, None),
             ],
+            ..Default::default()
         };
         let path = temp("round_trip");
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();

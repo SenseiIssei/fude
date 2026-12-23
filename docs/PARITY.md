@@ -55,8 +55,8 @@ line are the P2 items.
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
 | Quick mask (paint the selection) | yes | yes (global selection mask) | yes, Q: brush and eraser paint the selection as a red film | Done |
-| Colour range selection | yes | yes (select from colour range) | no | P3 |
-| Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
+| Colour range selection | yes | yes (select from colour range) | yes: sampled colours (add, remove), tolerance, shadows, midtones, highlights, invert, within or with the selection there is, preview in the window. No single hues, skin tones or preview on the canvas | Done |
+| Content aware fill, patch | yes (AI assisted) | no (smart patch as an extra tool) | yes, classic patch matching without AI: from around the selection or from a dragged place, matched to the edge, from all layers if wanted, in the background with cancel. No brush version and no turned or scaled pieces | Done |
 
 ## Layers
 
@@ -97,7 +97,7 @@ line are the P2 items.
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
-| Colour management / ICC profiles, soft proofing | yes | yes | no, sRGB only | P2 |
+| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert, matrix and table profiles (v2, v4), shown through the monitor's profile; no soft proof yet | P2 |
 | 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
 | CMYK | yes | yes | no | P3 |
 
@@ -105,8 +105,9 @@ line are the P2 items.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Frame animation with timeline | yes | yes | no | P2 |
-| Onion skin | yes | yes | no | P2 |
+| Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated | Done |
+| Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
+| Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
 | Time lapse recording | no | yes (recorder) | no | P3 |
 
 ## Files and workflow

@@ -32,7 +32,7 @@ impl App {
         for ext in ["tif", "webp"] {
             let p = dir.join(format!("export.{ext}"));
             let t0 = Instant::now();
-            let res = if ext == "tif" { crate::tiff::export(&p, &want, 1200, 800) } else { crate::webp::export(&p, want.clone(), 1200, 800) };
+            let res = if ext == "tif" { crate::tiff::export(&p, &want, 1200, 800, &None) } else { crate::webp::export(&p, want.clone(), 1200, 800, &None) };
             let out = t0.elapsed().as_secs_f32() * 1000.0;
             let t0 = Instant::now();
             self.open_path(p.clone());

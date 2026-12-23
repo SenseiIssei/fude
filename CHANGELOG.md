@@ -42,6 +42,28 @@
   "Dry Paint".
 - Brush textures cut in with one of nine modes, from Multiply to Height, and can be
   inverted. Height lets only the peaks take paint until you press harder.
+- Select by colour range (Select menu): click one or more colours in the picture and set the
+  tolerance, or take the shadows, midtones or highlights, with a preview.
+- Content-aware fill (Shift+F5, Edit menu): fills the selection with matching pieces of what
+  is around it, or patches it from a place you drag the outline to. Classic patch matching
+  in the background, with progress and Cancel.
+
+### Animation
+
+- Frame by frame animation with a timeline (F9, closed by default). New frame (F7) turns the
+  active layer into an animated one; every other layer stays as it is. Duplicate (F8), delete
+  (Shift+F7), hold longer or shorter (F5, Shift+F5), move by dragging or with
+  Ctrl+Shift+Left / Right, frame rate, range, and K to play, in a loop or once. Left and
+  Right step through the frames, Shift jumps between drawings. Every step can be undone.
+  Only the frame shown is a picture in memory, the others wait packed. A picture without
+  animation pays nothing.
+- Onion skin (Shift+F9, or the circles beside a layer in the timeline): the drawings before
+  and after shine through below the layer, each side with its own number and tint, fainter
+  the further away they are. On or off per layer. Export, colour picker and fill see only
+  the picture itself.
+- Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
+  100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
+  from before open as they did.
 
 ### Layers
 
@@ -76,10 +98,25 @@
   saturation, brightness / contrast, invert, posterize, gradient map and black and white.
   Threshold and colorize open as gradient maps. What fude does not have is named in the
   status line.
+- Colour profiles: PNG, JPEG, WebP, PSD, OpenRaster, Krita and .fude files keep their ICC
+  profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
+  use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
+  colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
+  steps. Placed and pasted pictures are converted, and every export says which colours it
+  holds.
+- The canvas, its small pictures and the colour swatches are shown through the monitor's
+  own profile from Windows, per monitor, also after the window moved or the profile
+  changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
+  off.
 
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.
+- Fully quiet when idle: the tablet driver's Wintab, which wakes the app every second while
+  it is loaded, now loads only when the pen first shows up (hovering is enough). The
+  first stroke may still come from Windows Ink, Wintab takes over between strokes. With
+  Windows Ink switched off in the driver, Wintab loads at start or after the first click
+  on the canvas, as needed.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools

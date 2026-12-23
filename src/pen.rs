@@ -152,9 +152,20 @@ mod wintab {
         pub queue_size_set: unsafe extern "system" fn(Hctx, i32) -> i32,
     }
 
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+
+    /// The API if wintab32.dll was loaded already; never loads it.
+    pub fn loaded() -> Option<&'static Api> {
+        API.get().and_then(|a| a.as_ref())
+    }
+
+    /// The driver ships Wintab (checked without loading it).
+    pub fn present() -> bool {
+        std::env::var_os("SystemRoot").is_some_and(|r| std::path::Path::new(&r).join("System32").join("wintab32.dll").is_file())
+    }
+
     /// Loads wintab32.dll from System32 once. None if the driver brings no Wintab.
     pub fn api() -> Option<&'static Api> {
-        static API: OnceLock<Option<Api>> = OnceLock::new();
         API.get_or_init(|| unsafe {
             let name: [u16; 13] = [
                 b'w' as u16, b'i' as u16, b'n' as u16, b't' as u16, b'a' as u16, b'b' as u16, b'3' as u16,
@@ -327,6 +338,60 @@ mod imp {
         /// Per Wintab cursor index: 0 unknown, 1 pen, 2 eraser.
         static ERASER: Cell<[u8; 32]> = const { Cell::new([0; 32]) };
         static INK_TILT: Cell<bool> = const { Cell::new(false) };
+        /// When to load Wintab (penload.rs).
+        static LOADER: Cell<crate::penload::Loader> = const { Cell::new(crate::penload::Loader::new()) };
+    }
+
+    /// Posted to the window to load Wintab outside any pen message.
+    const WM_TAB_LOAD: u32 = WM_APP + 0x1f0d;
+
+    /// Feeds the loader and does what it says.
+    fn load_step(ev: crate::penload::Ev) {
+        use crate::penload::Do;
+        let mut l = LOADER.get();
+        let d = l.step(ev);
+        LOADER.set(l);
+        let hwnd = HWND_.get();
+        match d {
+            Do::Nothing => {}
+            Do::Post => unsafe {
+                PostMessageW(hwnd, WM_TAB_LOAD, 0, 0);
+            },
+            Do::Open => {
+                let t0 = Instant::now();
+                let ok = !hwnd.is_null() && tab_open(hwnd);
+                if crate::lat::wakes() {
+                    crate::lat::wake(format_args!("wintab load after {ev:?}: open {ok}, {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0));
+                }
+                load_step(crate::penload::Ev::Opened(ok));
+            }
+        }
+    }
+
+    /// Windows Ink lists a pen device (integrated or external).
+    pub fn ink_has_pen() -> bool {
+        let mut n = 0u32;
+        unsafe {
+            if GetPointerDevices(&mut n, std::ptr::null_mut()) == 0 || n == 0 {
+                return false;
+            }
+            let mut v: Vec<POINTER_DEVICE_INFO> = vec![std::mem::zeroed(); n as usize];
+            if GetPointerDevices(&mut n, v.as_mut_ptr()) == 0 {
+                return false;
+            }
+            v.iter().take(n as usize).any(|d| d.pointerDeviceType == POINTER_DEVICE_TYPE_INTEGRATED_PEN || d.pointerDeviceType == POINTER_DEVICE_TYPE_EXTERNAL_PEN)
+        }
+    }
+
+    /// wintab32.dll is in the process (loaded by us or anyone else).
+    pub fn wintab_in_process() -> bool {
+        let name: Vec<u16> = "wintab32.dll\0".encode_utf16().collect();
+        unsafe { !windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr()).is_null() }
+    }
+
+    /// Wintab is on and present but waits for the pen.
+    pub fn wintab_waiting() -> bool {
+        TAB.get().is_none() && LOADER.get().waiting() && wt::loaded().is_none() && wt::present()
     }
 
     pub fn set_rotate180(on: bool) {
@@ -361,24 +426,20 @@ mod imp {
                 SetWindowFeedbackSetting(hwnd, f, 0, 4, &off as *const i32 as *const _);
             }
         }
-        if WANT_TAB.get() {
-            tab_open(hwnd);
-        }
+        load_step(crate::penload::Ev::Start { ink_pen: ink_has_pen() });
     }
 
     /// Switches Wintab on or off (on by default). Returns whether Wintab is available and
     /// open. Before `install` it only records the choice and reports availability.
     pub fn set_wintab(on: bool) -> bool {
         WANT_TAB.set(on);
-        let hwnd = HWND_.get();
         if !on {
             tab_close();
+            load_step(crate::penload::Ev::Want(false));
             return false;
         }
-        if hwnd.is_null() {
-            return wt::api().is_some_and(|a| a.pressure().is_some());
-        }
-        tab_open(hwnd)
+        load_step(crate::penload::Ev::Want(true));
+        TAB.get().is_some() || (wt::loaded().is_none() && wt::present())
     }
 
     /// Wintab device name and pressure levels, if the driver offers Wintab (open or not).
@@ -386,7 +447,7 @@ mod imp {
         if let Some(t) = TAB.get() {
             return Some((t.api.device_name(), t.levels));
         }
-        let api = wt::api()?;
+        let api = wt::loaded()?;
         let (min, max) = api.pressure()?;
         Some((api.device_name(), (max - min + 1) as u32))
     }
@@ -908,6 +969,7 @@ mod imp {
                     return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 }
                 SEEN.with(|c| c.set(true));
+                load_step(crate::penload::Ev::PenSeen);
                 let mut info: POINTER_PEN_INFO = unsafe { std::mem::zeroed() };
                 if unsafe { GetPointerPenInfo(pid, &mut info) } == 0 {
                     return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
@@ -963,6 +1025,20 @@ mod imp {
                 }
                 unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
             }
+            WM_TAB_LOAD => {
+                let stroke = ACTIVE.get().is_some() || ROUTE.get().stroke != Src::None;
+                load_step(crate::penload::Ev::Posted { stroke });
+                0
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                // Not from Ink (mouse, or a pen whose driver has Ink switched off).
+                let from_ink = (unsafe { GetMessageExtraInfo() } as u32 & 0xffff_ff00) == 0xff51_5700;
+                let (x, y) = ((lparam & 0xffff) as i16 as f32, ((lparam >> 16) & 0xffff) as i16 as f32);
+                if !from_ink && LOADER.get().waiting() && hit(x, y) {
+                    load_step(crate::penload::Ev::MouseUpOnCanvas);
+                }
+                unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+            }
             WM_DESTROY => {
                 tab_close();
                 unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -1015,12 +1091,21 @@ mod imp {
     pub fn wintab_info() -> Option<(String, u32)> {
         None
     }
+    pub fn wintab_waiting() -> bool {
+        false
+    }
+    pub fn ink_has_pen() -> bool {
+        false
+    }
+    pub fn wintab_in_process() -> bool {
+        false
+    }
 }
 
 pub use imp::{drain, inject, install, seen, set_rotate180};
 // For the app's settings; Wintab is on by default until the app calls these.
 #[allow(unused_imports)]
-pub use imp::{set_wintab, wintab_info};
+pub use imp::{ink_has_pen, set_wintab, wintab_in_process, wintab_info, wintab_waiting};
 
 #[cfg(all(test, windows))]
 mod tests {
