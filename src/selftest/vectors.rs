@@ -233,6 +233,72 @@ impl App {
         let again = self.canvas.active_vector().is_some();
         check(r, edit && plain && merged && again, &format!("rasterize and merge ({edit}, {plain}, {merged}, {again})"));
 
+        // ---------- while it is dragged ----------
+        // Out of the old pixels' box, past the canvas edge and back, with effects and a mask.
+        let mut bad = Vec::new();
+        for what in ["plain", "style", "mask"] {
+            self.new_document(400, 300, Some([1.0; 3]));
+            self.test_frame();
+            let paths = vec![Path::ellipse([120.0, 90.0], [260.0, 210.0]), Path::rect([150.0, 120.0], [180.0, 260.0])];
+            self.canvas.add_vector(&self.gpu, Vector { paths, width: 6.0, fill_on: true, fill: [0.2, 0.7, 0.9], line: [0.5, 0.1, 0.0], holes: true, ..Default::default() });
+            match what {
+                "style" => {
+                    let mut s = crate::style::Style::default();
+                    (s.fx[crate::style::SHADOW].on, s.fx[crate::style::STROKE].on) = (true, true);
+                    self.canvas.apply_style(Some(s), "Layer style");
+                }
+                "mask" => {
+                    self.canvas.add_mask_from(&self.gpu, false);
+                }
+                _ => {}
+            }
+            self.tool = Tool::Path;
+            self.test_frame();
+            let start = self.seen();
+            let small = self.canvas.layers[self.canvas.active].tex.bytes();
+            let steps = self.canvas.undo.len();
+            for cancel in [true, false] {
+                self.pointer_down(self.pen([190.0, 90.0], 1.0));
+                for p in [[195.0, 80.0], [230.0, 30.0], [330.0, 5.0], [500.0, -90.0], [380.0, 100.0], [210.0, 60.0]] {
+                    self.pointer_move(self.pen(p, 1.0));
+                    self.test_frame();
+                    let seen = self.seen();
+                    // The same shape, drawn as a whole.
+                    let i = self.canvas.active;
+                    let v = self.vec_now();
+                    let t = self.canvas.draw_vector(&self.gpu, &v, self.canvas.full());
+                    let part = self.canvas.swap_pixels(&self.gpu, i, t);
+                    let d = biggest_diff(&seen, &self.seen());
+                    self.canvas.swap_pixels(&self.gpu, i, part);
+                    if d > 2 || biggest_diff(&seen, &start) < 50 {
+                        bad.push(format!("{what} at {p:?}: {d}"));
+                    }
+                }
+                if cancel {
+                    self.vec_cancel();
+                    self.drag = crate::app::Drag::None;
+                    self.test_frame();
+                    let d = biggest_diff(&start, &self.seen());
+                    if d != 0 || self.canvas.undo.len() != steps {
+                        bad.push(format!("{what} cancelled: {d}"));
+                    }
+                }
+            }
+            let last = self.seen();
+            self.pointer_up(self.pen([210.0, 60.0], 1.0));
+            self.test_frame();
+            let end = biggest_diff(&last, &self.seen());
+            let l = &self.canvas.layers[self.canvas.active];
+            let tight = what == "mask" || l.tex.bytes() < small * 2;
+            self.actions.push(Action::Undo);
+            self.test_frame();
+            let back = biggest_diff(&start, &self.seen());
+            if end > 2 || !tight || back != 0 || self.canvas.undo.len() != steps {
+                bad.push(format!("{what} let go: {end}, {tight}, undone {back}"));
+            }
+        }
+        check(r, bad.is_empty(), &format!("while a point is dragged only what changed is drawn, and it looks like the whole ({bad:?})"));
+
         // ---------- time ----------
         self.new_document(3000, 2000, Some([1.0; 3]));
         self.test_frame();
@@ -249,17 +315,47 @@ impl App {
         self.tool = Tool::Path;
         let at = [1500.0, 100.0];
         self.pointer_down(self.pen(at, 1.0));
-        // The fastest frame: the others show what else the computer is doing.
-        let mut ms = f32::MAX;
-        for k in 0..20 {
+        let frame = |app: &mut App, move_to: Option<[f32; 2]>| {
             let t = Instant::now();
-            self.pointer_move(self.pen([at[0] + 40.0, at[1] + 40.0 + k as f32 * 5.0], 1.0));
-            self.test_frame();
-            let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-            ms = ms.min(t.elapsed().as_secs_f32() * 1000.0);
+            match move_to {
+                Some(p) => app.pointer_move(app.pen(p, 1.0)),
+                None => app.pointer_up(app.pen(at, 1.0)),
+            }
+            app.test_frame();
+            let _ = app.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            t.elapsed().as_secs_f32() * 1000.0
+        };
+        // Slowly, then 60 px a frame. The middle one of the frames, and the first, which
+        // makes the working copy.
+        let first = frame(self, Some([at[0] + 40.0, at[1] + 40.0]));
+        let mut middle = |step: f32| {
+            let mut ms: Vec<f32> = (1..=20).map(|k| frame(self, Some([at[0] + 40.0, at[1] + 40.0 + k as f32 * step]))).collect();
+            ms.sort_by(f32::total_cmp);
+            (ms[10], ms[0])
+        };
+        // Without moving on: what a frame costs anyway.
+        let (still, slow, fast) = (middle(0.0), middle(5.0), middle(60.0));
+        let v = self.vec_now();
+        let mut w = v.clone();
+        if let Some((p, i)) = self.vec_sel() {
+            let a = &mut w.paths[p].pts[i];
+            (a.p[1], a.a[1], a.b[1]) = (a.p[1] + 5.0, a.a[1] + 5.0, a.b[1] + 5.0);
         }
-        self.pointer_up(self.pen(at, 1.0));
-        check(r, ms < 200.0, &format!("dragging a point of a shape that covers 3000 x 2000 px: {ms:.1} ms per frame, {own:.1} of them to work out its pixels"));
+        let part = (0..9).map(|_| {
+            let t = Instant::now();
+            drop(crate::patch::patches(&v, &w, &self.canvas.full()));
+            t.elapsed().as_secs_f32() * 1000.0
+        });
+        let part = part.fold(f32::MAX, f32::min);
+        let up = frame(self, None);
+        check(
+            r,
+            slow.1 < 100.0 && slow.1 < own * 1.5,
+            &format!(
+                "dragging a point of a shape that covers 3000 x 2000 px: {:.1} ms per frame (fastest {:.1}), 60 px a frame {:.1} ({:.1}), without moving {:.1} ({:.1}), first {first:.1}, letting go {up:.1}; what changed takes {part:.1}, all pixels {own:.1}",
+                slow.0, slow.1, fast.0, fast.1, still.0, still.1
+            ),
+        );
         self.vector = Default::default();
         self.tool = Tool::Brush;
         self.style_page();
