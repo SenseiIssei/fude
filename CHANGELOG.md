@@ -8,8 +8,9 @@
   lasso draws straight lines, as in Photoshop.
 - Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
-- Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
-  file, old and new versions, become brush presets with their names and spacing.
+- Import Photoshop brushes (File menu or the Brush panel): the brushes of an .abr file, old
+  and new versions, become brush presets. Newer files bring their dynamics (size, angle,
+  scatter, flow, opacity, colour), dual brush and texture with its pattern along.
 - Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
   touch paints lighter and does not build up when you go over the same spot, and it never
   lightens what a firmer touch painted in the same stroke.
@@ -18,6 +19,14 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
+- Drawing assistants (View, Assistants): ruler, parallel lines, ellipse, concentric
+  ellipses and curve. A stroke follows the assistant nearest to where it starts. Round
+  handles shape them, the square moves them, a handle dropped off the picture removes
+  one. They are saved in the .fude file with the perspective guide, and every change can
+  be undone. "Strokes follow the assistants" turns snapping off.
+- Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
+  every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
+  the Krita set now, as in Krita.
 - Second view (View menu): the picture twice side by side, each pane with its own zoom,
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and
@@ -25,12 +34,25 @@
 - Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
   keep the same offset. The healing brush lets the copy take on the colour and light of the
   spot it covers, so a blemish disappears without a patch.
+- Dodge, burn and sponge (O, again for the next one, Alt swaps dodge and burn): lighten or
+  darken the shadows, midtones or highlights with an exposure of 1 to 100 %, or take colour
+  away or add it at the same brightness. The number keys set the exposure.
+- Dual brush (Brush settings, "Dual brush"): a second tip with its own size, spacing and
+  scatter runs along the same line, and the brush paints only where both agree. New preset
+  "Dry Paint".
+- Brush textures cut in with one of nine modes, from Multiply to Height, and can be
+  inverted. Height lets only the peaks take paint until you press harder.
+- Select by colour range (Select menu): click one or more colours in the picture and set the
+  tolerance, or take the shadows, midtones or highlights, with a preview.
+- Content-aware fill (Shift+F5, Edit menu): fills the selection with matching pieces of what
+  is around it, or patches it from a place you drag the outline to. Classic patch matching
+  in the background, with progress and Cancel.
 
 ### Animation
 
 - Frame by frame animation with a timeline (F9, closed by default). New frame (F7) turns the
   active layer into an animated one; every other layer stays as it is. Duplicate (F8), delete
-  (Shift+F7), hold longer or shorter (F5, Shift+F5), move by dragging or with
+  (Shift+F7), hold longer or shorter (F5, Ctrl+F5), move by dragging or with
   Ctrl+Shift+Left / Right, frame rate, range, and K to play, in a loop or once. Left and
   Right step through the frames, Shift jumps between drawings. Every step can be undone.
   Only the frame shown is a picture in memory, the others wait packed. A picture without
@@ -53,6 +75,15 @@
   linear light, vivid light, pin light, hard mix, divide, darker and lighter colour, and
   dissolve join the others. The menu follows Photoshop's order and groups, and PSD files
   keep every mode in both directions.
+- Shortcuts for the blend modes: Shift+Alt with Photoshop's letters (M is multiply, S is
+  screen), Shift+Plus and Shift+Minus for the next and previous one. The Krita set steps with
+  Shift+Alt+Plus and Minus, as Krita does. Every mode is in the command palette too.
+- Layer styles (Layer menu, or double click a layer in the panel): stroke, drop shadow, outer
+  and inner glow, inner shadow and colour overlay. They follow the paint while you draw, the
+  pixels stay as they are, and they can be hidden, copied to another layer, cleared or
+  turned into pixels. Photoshop files keep them in both directions; bevel, satin and
+  gradient or pattern effects are named when a file is opened. Only layers with a style take
+  memory for it, and only as much as their paint and the effect cover.
 
 ### Files
 
@@ -62,10 +93,36 @@
 - Krita files (.kra) open with their layers, groups, blend modes, opacity and transparency
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
+- TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
+  bit pictures in RGB, grey, palette and CMYK (without a colour profile), and TIFF pictures
+  can be reference images.
+- PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
+  saturation, brightness / contrast, invert, posterize, gradient map and black and white.
+  Threshold and colorize open as gradient maps. What fude does not have is named in the
+  status line.
+- Colour profiles: PNG, JPEG, PSD, OpenRaster, Krita and .fude files keep their ICC
+  profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
+  use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
+  colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
+  steps. Placed and pasted pictures are converted, and every export says which colours it
+  holds.
+- The canvas, its small pictures and the colour swatches are shown through the monitor's
+  own profile from Windows, per monitor, also after the window moved or the profile
+  changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
+  off.
+- Soft proof: View, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
+  View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+  picks an installed CMYK or printer profile or one from a file, the intent, and whether
+  the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
 
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.
+- Fully quiet when idle: the tablet driver's Wintab, which wakes the app every second while
+  it is loaded, now loads only when the pen first shows up (hovering is enough). The
+  first stroke may still come from Windows Ink, Wintab takes over between strokes. With
+  Windows Ink switched off in the driver, Wintab loads at start or after the first click
+  on the canvas, as needed.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools

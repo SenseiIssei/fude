@@ -1,6 +1,7 @@
 //! OpenRaster (.ora, read and write) and Krita (.kra, read): layers, groups, blend modes,
 //! opacity and visibility. What a format cannot hold comes back as a short note.
 
+use crate::icc::{self, DocProfile, Embedded};
 use crate::io::{DocData, LayerData, premultiply, unpremultiply};
 use crate::zip::{Node, ZipReader, ZipWriter, escape, parse_xml};
 use std::path::Path;
@@ -64,7 +65,7 @@ fn ora_op(blend: u32) -> String {
 pub struct Notes(Vec<(String, usize)>);
 
 impl Notes {
-    fn add(&mut self, what: impl Into<String>) {
+    pub fn add(&mut self, what: impl Into<String>) {
         let what = what.into();
         match self.0.iter_mut().find(|(w, _)| *w == what) {
             Some((_, n)) => *n += 1,
@@ -87,9 +88,16 @@ struct Builder {
     h: u32,
     layers: Vec<LayerData>,
     active: Option<usize>,
+    /// The document's profile once one turned up, and each pixel layer's own.
+    profile: DocProfile,
+    own: Vec<(usize, DocProfile)>,
 }
 
 impl Builder {
+    fn new(w: u32, h: u32) -> Self {
+        Builder { w, h, layers: Vec::new(), active: None, profile: None, own: Vec::new() }
+    }
+
     fn group(&mut self, name: String, opacity: f32, blend: u32, visible: bool, open: bool, kids: impl FnOnce(&mut Self)) -> usize {
         let first = self.layers.len();
         kids(self);
@@ -99,17 +107,16 @@ impl Builder {
                 l.parent = Some(gi);
             }
         }
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None, extra: Default::default() });
         gi
     }
 
     fn pixels(&mut self, name: String, opacity: f32, blend: u32, visible: bool, clip: bool, rgba: Vec<u8>, mask: Option<Vec<u8>>) -> usize {
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None, extra: Default::default() });
         self.layers.len() - 1
     }
 
-    /// Copies a straight RGBA picture of size `sw` x `sh` to (x, y) on a document sized,
-    /// premultiplied buffer.
+    /// Copies a picture of size `sw` x `sh` to (x, y) on a document sized buffer.
     fn place(&self, src: &[u8], sw: u32, sh: u32, x: i32, y: i32) -> Vec<u8> {
         let (w, h) = (self.w as i32, self.h as i32);
         let mut out = vec![0u8; (self.w * self.h * 4) as usize];
@@ -127,18 +134,37 @@ impl Builder {
                 out[d..d + n].copy_from_slice(&src[s..s + n]);
             }
         }
-        premultiply(&mut out);
         out
     }
 
-    fn finish(self) -> DocData {
+    /// Notes what colours layer `i` was stored in. The first profile found becomes the
+    /// document's when the file names none.
+    fn colors(&mut self, i: usize, e: Embedded, notes: &mut Notes) {
+        e.apply(&mut self.layers[i].rgba);
+        if let Some(n) = e.note {
+            notes.add(n);
+        }
+        if self.profile.is_none() {
+            self.profile = e.profile.clone();
+        }
+        self.own.push((i, e.profile));
+    }
+
+    /// Layers in other colours than the document's are converted to them.
+    fn finish(mut self, notes: &mut Notes) -> DocData {
+        for (i, p) in std::mem::take(&mut self.own) {
+            if let Err(e) = icc::convert_pixels(&mut self.layers[i].rgba, &p, &self.profile) {
+                notes.add(e);
+            }
+        }
         let n = self.layers.len();
-        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, extra: Default::default() }
+        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None, extra: Default::default() }
     }
 }
 
 const MAX_SIDE: u32 = 32768;
 const MAX_ENTRY: u64 = 1 << 31;
+const MAX_ICC: u64 = 64 << 20;
 
 fn size_of(w: Option<&str>, h: Option<&str>) -> Result<(u32, u32), String> {
     let w: u32 = w.and_then(|v| v.trim().parse().ok()).ok_or("the picture size is missing")?;
@@ -153,6 +179,11 @@ fn num<T: std::str::FromStr>(n: &Node, k: &str) -> Option<T> {
     n.attr(k).and_then(|v| v.trim().parse().ok())
 }
 
+fn picture(png: &[u8]) -> Result<crate::io::Picture, String> {
+    let r = image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format().map_err(|e| e.to_string())?;
+    crate::io::decode_picture(r)
+}
+
 pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
     let mut z = ZipReader::open(path)?;
     let xml = String::from_utf8(z.read("stack.xml", 64 << 20)?).map_err(|_| "stack.xml is not text")?;
@@ -161,7 +192,7 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
         return Err("stack.xml has no image".into());
     }
     let (w, h) = size_of(root.attr("w"), root.attr("h"))?;
-    let mut b = Builder { w, h, layers: Vec::new(), active: None };
+    let mut b = Builder::new(w, h);
     let mut notes = Notes::default();
     let top = root.child("stack").ok_or("stack.xml has no layers")?;
     fn walk(st: &Node, z: &mut ZipReader, b: &mut Builder, notes: &mut Notes) {
@@ -179,13 +210,12 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
                 "stack" => b.group(name, opacity, blend, visible, true, |b| walk(n, z, b, notes)),
                 "layer" => {
                     let src = n.attr("src").unwrap_or("");
-                    let img = z.read(src, MAX_ENTRY).and_then(|d| image::load_from_memory(&d).map_err(|e| format!("{src}: {e}")));
-                    match img {
-                        Ok(img) => {
-                            let img = img.into_rgba8();
-                            let (sw, sh) = img.dimensions();
-                            let rgba = b.place(img.as_raw(), sw, sh, num(n, "x").unwrap_or(0), num(n, "y").unwrap_or(0));
-                            b.pixels(name, opacity, blend, visible, false, rgba, None)
+                    match z.read(src, MAX_ENTRY).and_then(|d| picture(&d).map_err(|e| format!("{src}: {e}"))) {
+                        Ok(p) => {
+                            let rgba = b.place(&p.rgba, p.w, p.h, num(n, "x").unwrap_or(0), num(n, "y").unwrap_or(0));
+                            let i = b.pixels(name, opacity, blend, visible, false, rgba, None);
+                            b.colors(i, p.color, notes);
+                            i
                         }
                         Err(e) => {
                             notes.add(format!("a layer could not be read ({e})"));
@@ -204,12 +234,12 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
         }
     }
     walk(top, &mut z, &mut b, &mut notes);
-    Ok((b.finish(), notes))
+    Ok((b.finish(&mut notes), notes))
 }
 
 /// Bakes a layer's mask into its pixels and gives the straight pixels inside the smallest
 /// box that holds them, with that box: (x, y, w, h).
-fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32) -> Result<(Vec<u8>, [u32; 4]), String> {
+fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32, profile: &DocProfile) -> Result<(Vec<u8>, [u32; 4]), String> {
     let mut px = l.rgba.clone();
     let scale = |px: &mut [u8], m: &mut dyn Iterator<Item = u8>| {
         for (p, mv) in px.chunks_exact_mut(4).zip(m) {
@@ -248,7 +278,7 @@ fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32) -> Result<
     }
     drop(px);
     unpremultiply(&mut out);
-    let png = crate::io::encode_png(&out, cw, ch)?;
+    let png = crate::io::encode_png_in(&out, cw, ch, profile)?;
     Ok((png, [x0, y0, cw, ch]))
 }
 
@@ -316,7 +346,7 @@ pub fn export_ora(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<Not
             if l.lock_alpha {
                 notes.add("lock alpha left out");
             }
-            let (png, [x, y, _, _]) = layer_png(l, base, w, h).map_err(std::io::Error::other)?;
+            let (png, [x, y, _, _]) = layer_png(l, base, w, h, &doc.profile).map_err(std::io::Error::other)?;
             let src = format!("data/layer{n}.png");
             n += 1;
             z.add(&src, &png, false)?;
@@ -324,14 +354,14 @@ pub fn export_ora(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<Not
         }
         xml.push_str("</image>\n");
         z.add("stack.xml", xml.as_bytes(), true)?;
-        let png = crate::io::encode_png(&merged, w, h).map_err(std::io::Error::other)?;
+        let png = crate::io::encode_png_in(&merged, w, h, &doc.profile).map_err(std::io::Error::other)?;
         z.add("mergedimage.png", &png, false)?;
         drop(png);
         let img = image::RgbaImage::from_raw(w, h, std::mem::take(&mut merged)).ok_or_else(|| std::io::Error::other("bad size"))?;
         let s = 256.0 / w.max(h) as f32;
         let (tw, th) = (((w as f32 * s).round() as u32).clamp(1, 256), ((h as f32 * s).round() as u32).clamp(1, 256));
         let thumb = if w.max(h) > 256 { image::imageops::thumbnail(&img, tw, th) } else { img };
-        let png = crate::io::encode_png(thumb.as_raw(), thumb.width(), thumb.height()).map_err(std::io::Error::other)?;
+        let png = crate::io::encode_png_in(thumb.as_raw(), thumb.width(), thumb.height(), &doc.profile).map_err(std::io::Error::other)?;
         z.add("Thumbnails/thumbnail.png", &png, false)?;
         z.finish()?;
         Ok(())
@@ -494,13 +524,19 @@ pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
     let img = root.find("IMAGE").ok_or("maindoc.xml has no image")?;
     let (w, h) = size_of(img.attr("width"), img.attr("height"))?;
     let dir = format!("{}/layers/", img.attr("name").unwrap_or(""));
-    let mut b = Builder { w, h, layers: Vec::new(), active: None };
+    let mut b = Builder::new(w, h);
     let mut notes = Notes::default();
     let doc_cs = img.attr("colorspacename").unwrap_or("RGBA").to_string();
     struct Ctx<'a> {
         z: &'a mut ZipReader,
         dir: &'a str,
         doc_cs: &'a str,
+    }
+    /// The profile stored beside a layer.
+    fn layer_icc(c: &mut Ctx, n: &Node) -> Embedded {
+        let gray = n.attr("colorspacename").unwrap_or(c.doc_cs).starts_with("GRAY");
+        let file = format!("{}{}.icc", c.dir, n.attr("filename").unwrap_or(""));
+        Embedded::read(c.z.read(&file, MAX_ICC).ok(), gray)
     }
     fn read_px(c: &mut Ctx, n: &Node, out_ch: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
         let file = n.attr("filename").ok_or("a layer has no data")?;
@@ -558,7 +594,10 @@ pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
                     if n.attr("channellockflags").is_some_and(|f| f.ends_with('0')) {
                         notes.add("lock alpha left out");
                     }
-                    b.pixels(name, opacity, blend, visible, n.attr("inheritalpha") == Some("1"), rgba, mask)
+                    let i = b.pixels(name, opacity, blend, visible, n.attr("inheritalpha") == Some("1"), rgba, mask);
+                    let e = layer_icc(c, n);
+                    b.colors(i, e, notes);
+                    i
                 }
                 t => {
                     let what = match t {
@@ -578,21 +617,24 @@ pub fn load_kra(path: &Path) -> Result<(DocData, Notes), String> {
             }
         }
     }
+    let icc = z.read(&format!("{}/annotations/icc", img.attr("name").unwrap_or("")), MAX_ICC).ok();
+    b.profile = Embedded::read(icc, doc_cs.starts_with("GRAY")).profile;
     if let Some(list) = img.child("layers") {
         let mut c = Ctx { z: &mut z, dir: &dir, doc_cs: &doc_cs };
         walk(list, &mut c, &mut b, &mut notes);
     }
     if !b.layers.iter().any(|l| !l.group) {
         // Nothing fude could read: the flattened picture Krita stores alongside.
-        if let Ok(img) = z.read("mergedimage.png", MAX_ENTRY).and_then(|d| image::load_from_memory(&d).map_err(|e| e.to_string())) {
-            let img = img.into_rgba8();
-            let rgba = b.place(img.as_raw(), img.width(), img.height(), 0, 0);
+        if let Ok(p) = z.read("mergedimage.png", MAX_ENTRY).and_then(|d| picture(&d)) {
+            let rgba = b.place(&p.rgba, p.w, p.h, 0, 0);
             b.layers.clear();
-            b.pixels("Merged".into(), 1.0, 0, true, false, rgba, None);
+            b.profile = None;
+            let i = b.pixels("Merged".into(), 1.0, 0, true, false, rgba, None);
+            b.colors(i, p.color, &mut notes);
             notes.add("only the merged picture could be read");
         }
     }
-    Ok((b.finish(), notes))
+    Ok((b.finish(&mut notes), notes))
 }
 
 #[cfg(test)]
@@ -644,6 +686,34 @@ mod tests {
         assert_eq!(doc.layers[28].rgba[(2 * 40 + 4) * 4 + 3], 0);
     }
 
+    /// Written by Krita 5.3 from a Display P3 picture, its preview and author data left out.
+    #[test]
+    fn krita_profile_reads() {
+        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/krita-p3.kra"));
+        let (doc, notes) = load_kra(path).unwrap();
+        assert!(notes.text().is_none(), "{:?}", notes.text());
+        assert_eq!(doc.profile, icc::builtin(1));
+        assert_eq!(doc.layers[0].rgba[..4], [30, 160, 220, 255]);
+        assert_eq!(doc.layers[0].rgba[39 * 4..][..4], [200, 100, 50, 255]);
+    }
+
+    /// Layers in different colours: the first profile is the document's, the rest follow.
+    #[test]
+    fn mixed_layer_profiles() {
+        let mut b = Builder::new(1, 1);
+        let mut notes = Notes::default();
+        for p in [None, icc::builtin(1), icc::builtin(2)] {
+            let i = b.pixels("L".into(), 1.0, 0, true, false, vec![200, 100, 50, 255], None);
+            b.colors(i, Embedded { profile: p, ..Default::default() }, &mut notes);
+        }
+        let doc = b.finish(&mut notes);
+        assert_eq!(doc.profile, icc::builtin(1));
+        assert_eq!(doc.layers[0].rgba, [187, 105, 62, 255]);
+        assert_eq!(doc.layers[1].rgba, [200, 100, 50, 255]);
+        assert_eq!(doc.layers[2].rgba[3], 255);
+        assert_ne!(doc.layers[2].rgba, doc.layers[1].rgba);
+    }
+
     #[test]
     fn ora_round_trip() {
         let (w, h) = (6u32, 4u32);
@@ -666,6 +736,7 @@ mod tests {
             mask: None,
             mask_on: true,
             adjust: None,
+            extra: Default::default(),
         };
         let doc = DocData {
             extra: Default::default(),
@@ -673,6 +744,7 @@ mod tests {
             h,
             active: 1,
             layers: vec![l("Base", 0, None, px([10, 20, 30, 255]), false), l("In & out", 19, Some(2), px([200, 100, 50, 128]), false), l("Group", 3, None, Vec::new(), true), l("Top", 26, None, px([1, 2, 3, 255]), false)],
+            ..Default::default()
         };
         let path = std::env::temp_dir().join(format!("fude-ora-{}.ora", std::process::id()));
         export_ora(&path, &doc, vec![255; (w * h * 4) as usize]).unwrap();

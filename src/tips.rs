@@ -206,6 +206,24 @@ pub fn save_tip_gray(px: &[u8], w: u32, h: u32, k: usize) -> Result<String, Stri
     Ok(name)
 }
 
+/// Saves an imported pattern as a texture, repeated `times` across and down so that its
+/// proportions and seams survive in the square.
+pub fn save_texture_gray(px: &[u8], w: u32, h: u32, times: [u32; 2], k: usize) -> Result<String, String> {
+    let mut wide = Vec::with_capacity(px.len() * (times[0] * times[1]) as usize);
+    for _ in 0..times[1] {
+        for row in px.chunks_exact(w as usize) {
+            (0..times[0]).for_each(|_| wide.extend_from_slice(row));
+        }
+    }
+    let fitted = fit_gray(&wide, w * times[0], h * times[1], PAPER_SIZE, false);
+    let dir = tips_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let name = format!("abr-{stamp}-{k}-texture.png");
+    image::GrayImage::from_raw(PAPER_SIZE, PAPER_SIZE, fitted).ok_or("bad size")?.save(dir.join(&name)).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -460,8 +460,8 @@ impl App {
 }
 
 /// Puts a brush's tip and paper pictures into video memory unless they are there already.
-/// Says which of the two exist.
-pub(crate) fn load_tools(gpu: &mut Gpu, loaded: &mut Option<Tools>, on: &mut [bool; 2], t: &Tools) -> [bool; 2] {
+/// Says which exist, the second tip of a dual brush last.
+pub(crate) fn load_tools(gpu: &mut Gpu, loaded: &mut Option<Tools>, on: &mut [bool; 2], t: &Tools) -> [bool; 3] {
     if loaded.as_ref().is_none_or(|l| (l.tip, &l.tip_file) != (t.tip, &t.tip_file)) {
         let px = crate::tips::tip_pixels(t.tip, &t.tip_file);
         if let Some(px) = &px {
@@ -476,10 +476,11 @@ pub(crate) fn load_tools(gpu: &mut Gpu, loaded: &mut Option<Tools>, on: &mut [bo
         }
         on[1] = px.is_some();
     }
+    // The second tip has a texture of its own, which knows what is in it.
     if loaded.as_ref() != Some(t) {
         *loaded = Some(t.clone());
     }
-    *on
+    [on[0], on[1], t.second != 0 && crate::dual::load_tip(gpu, t.second, &t.second_file)]
 }
 
 impl App {

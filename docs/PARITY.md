@@ -23,25 +23,25 @@ line are the P2 items.
 | Tilt (angle follows the pen) | yes | yes | yes, angle mode "Tilt" | Done |
 | Stabiliser / smoothing | yes (smoothing, pulled string) | yes (basic, weighted, stabiliser with dead zone) | weighted smoothing plus a pulled string (up to 80 pt, drawn while painting), the line finishes at the pen | Done |
 | Brush tips: round, image tips, tip from selection | yes | yes | 5 built in tips, picture tips, "define tip" from a selection | Done |
-| Paper texture / grain | yes (texture) | yes (texture) | 4 built in textures, texture from a selection | Done |
+| Paper texture / grain | yes (texture) | yes (texture) | yes: 4 built in textures, texture from a selection, size, depth, invert and nine modes (multiply, subtract, darken, overlay, dodge, burn, linear burn, hard mix, height) | Done |
 | Scatter, size and angle jitter | yes | yes | yes | Done |
 | Smudge and blender brushes | yes | yes | yes, smudge mode on any brush | Done |
 | Colour dynamics (hue / value jitter per dab) | yes | yes | yes: hue, saturation, brightness and towards the background colour, per dab, with the stroke's opacity, selection and lock alpha | Done |
 | Opacity from pressure (separate from flow) | yes | yes | yes: each dab carries its own opacity, a light dab never builds up past it nor lightens a firmer one; also for the eraser and smudge | Done |
 | Wet colour mixing (paint picks up colour) | yes (mixer brush) | yes (colour smudge) | yes: smudge brushes with a paint load; the brush colour mixes with the paint it drags along and runs out along the stroke ("Wet Mix" preset) | Done |
-| Dual brush, texture per tip | yes | yes (masked brush) | no | P3 |
+| Dual brush, texture per tip | yes | yes (masked brush) | yes: second tip with own size, hardness, spacing, scatter and mode, saved with the preset; the texture belongs to the first tip | Done |
 | Brush presets, saved | yes | yes | yes, 14 brushes and 3 erasers, saved to a file | Done |
-| ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); dynamics are left to fude's own settings | Done |
+| ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); from version 6 on also computed round brushes, size, angle, scatter, flow, opacity and colour dynamics, dual brush and texture with its pattern. Not taken over: fade and wheel control, roundness and flow jitter, flips, noise, wet edges, bristle and erodible tips | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
-| Wrap around mode for seamless textures | pattern preview | yes | no | P3 |
+| Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, brush and eraser strokes wrap over the edges | Done |
 | Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
-| Ellipse, curve and ruler assistants | no | yes | no | P3 |
+| Ellipse, curve and ruler assistants | no | yes | ruler, parallel lines, ellipse, concentric ellipses, curve; saved, undoable, snapping can be turned off | Done |
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
 | Clone stamp / healing brush | yes | yes (clone, heal) | yes: Alt+click sets the source, aligned offset, the healing brush matches colour and light of the spot (classic, no AI) | Done |
 | Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |
-| Dodge / burn tools | yes | yes | blend modes only | P3 |
+| Dodge, burn and sponge tools | yes | yes (as brush engines and blend modes) | yes, one tool (O): shadows, midtones or highlights with exposure, the sponge takes colour away or adds it; works with every tip, pressure and symmetry. Not yet: Photoshop's "protect tones" | Done |
 
 ## Fill and selection
 
@@ -55,8 +55,8 @@ line are the P2 items.
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
 | Quick mask (paint the selection) | yes | yes (global selection mask) | yes, Q: brush and eraser paint the selection as a red film | Done |
-| Colour range selection | yes | yes (select from colour range) | no | P3 |
-| Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
+| Colour range selection | yes | yes (select from colour range) | yes: sampled colours (add, remove), tolerance, shadows, midtones, highlights, invert, within or with the selection there is, preview in the window. No single hues, skin tones or preview on the canvas | Done |
+| Content aware fill, patch | yes (AI assisted) | no (smart patch as an extra tool) | yes, classic patch matching without AI: from around the selection or from a dragged place, matched to the edge, from all layers if wanted, in the background with cancel. No brush version and no turned or scaled pieces | Done |
 
 ## Layers
 
@@ -69,7 +69,7 @@ line are the P2 items.
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
-| Layer styles (stroke, drop shadow, glow) | yes | yes | no | P2 |
+| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
 | Vector layers | yes (shape layers) | yes | no | P3 |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
@@ -97,7 +97,7 @@ line are the P2 items.
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
-| Colour management / ICC profiles, soft proofing | yes | yes | no, sRGB only | P2 |
+| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert, matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
 | 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
 | CMYK | yes | yes | no | P3 |
 
@@ -116,15 +116,18 @@ line are the P2 items.
 |---|---|---|---|---|
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8 and 16 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
-| Adjustment layers in PSD files | yes | partly | not yet: left out of the layers, the merged picture keeps their effect | P2 |
+| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out | Done |
+| Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
-| TIFF, WebP | yes | yes | no | P2 |
+| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
+| WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |
+| Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |

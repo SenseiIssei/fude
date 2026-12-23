@@ -3,20 +3,31 @@
 //! Fude: a lean, low latency painting app for pen tablets.
 
 mod abr;
+mod abr_presets;
 mod adjust;
 mod anim;
+mod blendkeys;
 mod clone;
-mod ora;
+mod colour_range;
+mod content_fill;
 mod onion;
+mod ora;
 mod pack;
+mod psd_adjust;
+mod tiff;
 mod zip;
+mod dual;
 mod dynamics;
+mod extras;
 mod app;
 mod brush;
 mod canvas;
+mod color;
+mod display;
 mod frames;
 mod gif;
 mod gpu;
+mod icc;
 mod io;
 mod keys;
 mod lapse;
@@ -27,16 +38,25 @@ mod lat;
 mod theme;
 mod tips;
 mod timeline;
+mod tone;
+mod patchmatch;
 mod pen;
 mod quickmask;
 mod selhist;
 mod splitview;
+mod assist;
+mod tile;
+mod penload;
 mod seltools;
 mod raster;
 mod reference;
 mod selftest;
 mod settings;
 mod stabilizer;
+mod style;
+mod stylegpu;
+mod stylepsd;
+mod styleui;
 mod ui;
 
 use std::sync::Arc;
@@ -77,6 +97,8 @@ fn parse_args() -> Args {
         match arg.to_str() {
             Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
+            // Only one part of the self test (1 to 6); the parts can run at the same time.
+            Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
             Some("--window-pos") => a.pos = pair(it.next(), ',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),

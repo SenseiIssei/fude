@@ -31,6 +31,12 @@ const STROKE_MASK: u32 = 1024u;
 const ADJUST: u32 = 2048u;
 // The stroke's colour comes per pixel from scol_tex (colour dynamics).
 const STROKE_COLORS: u32 = 4096u;
+// Layer styles: writes the layer times its mask, nothing else.
+const BAKE: u32 = 8192u;
+// layer_tex is a coverage picture (MASK_FULL: everywhere), drawn in u.color.
+const COVER: u32 = 16384u;
+// Colours what is below and keeps its coverage; below_tex starts at u.origin.
+const ATOP: u32 = 32768u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -227,7 +233,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy) + u.origin;
     var below = vec4(0.0);
     if ((u.flags & HAS_BELOW) != 0u) {
-        below = textureLoad(below_tex, p, 0);
+        below = textureLoad(below_tex, select(p, vec2<i32>(pos.xy), (u.flags & ATOP) != 0u), 0);
     }
     if ((u.flags & HIDDEN) != 0u) {
         return below;
@@ -238,6 +244,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var l = vec4(0.0);
     if (!adjust && all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(layer_tex)))) {
         l = textureLoad(layer_tex, lp, 0);
+    }
+    if ((u.flags & COVER) != 0u) {
+        let c = select(l.r, 1.0, (u.flags & MASK_FULL) != 0u);
+        l = vec4(u.color.rgb * c, c);
     }
     // The mask has its own size: a masked layer is document sized, an adjustment
     // layer's table is not.
@@ -293,6 +303,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         return l;
     }
+    if ((u.flags & BAKE) != 0u) {
+        return l * mv;
+    }
     var ca = 1.0;
     if ((u.flags & CLIP) != 0u) {
         let cp = p - u.clip_off;
@@ -301,15 +314,17 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             ca = textureLoad(clip_tex, cp, 0).a;
         }
     }
-    if (adjust) {
+    let atop = (u.flags & ATOP) != 0u;
+    if (adjust || atop) {
         // Changes the colour below and keeps its coverage.
-        var k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        var k = clamp(mv * ca * u.layer_opacity * select(1.0, l.a, atop), 0.0, 1.0);
         if (u.mode == 26u) { k = dissolve(p, k); }
         if (below.a <= 0.0 || k <= 0.0) {
             return below;
         }
         let cb = unpremul(below);
-        var cs = adjusted(cb);
+        var cs = u.color.rgb;
+        if (adjust) { cs = adjusted(cb); }
         if (u.mode != 0u && u.mode != 26u) {
             cs = blend_rgb(u.mode, cb, cs);
         }

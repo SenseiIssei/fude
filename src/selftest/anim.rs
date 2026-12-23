@@ -1,4 +1,4 @@
-//! Self test checks for the animation timeline. `FUDE_SELFTEST=anim` runs only these.
+//! Self test checks for the animation timeline. `--part 6` runs only these.
 
 use std::path::Path;
 use std::time::Instant;

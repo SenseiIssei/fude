@@ -431,7 +431,7 @@ pub fn setup_style(ctx: &egui::Context) {
 
 /// Private bytes of this process (what Task Manager calls the commit size).
 #[cfg(windows)]
-fn private_bytes() -> u64 {
+pub(crate) fn private_bytes() -> u64 {
     // The kernel32 entry point: the psapi.dll one would load a whole extra DLL.
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -442,12 +442,12 @@ fn private_bytes() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn private_bytes() -> u64 {
+pub(crate) fn private_bytes() -> u64 {
     0
 }
 
 /// A modal dialog in the house style: title row, then `body` with even margins.
-fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     let mut body = Some(body);
     egui::Modal::new(egui::Id::unique(id)).frame(theme::dialog_frame()).show(ctx, |ui| {
@@ -466,7 +466,7 @@ fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl F
 /// A dialog that leaves the picture usable behind it (filters, preferences). Returns
 /// whether its close button was clicked, and what `body` returned.
 #[allow(clippy::too_many_arguments)]
-fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
+pub(crate) fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
     let mut out = None;
     let mut closed = false;
     let mut body = Some(body);
@@ -497,7 +497,9 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn c32(c: [f32; 3]) -> Color32 {
+/// A document colour the way the canvas shows it on this monitor.
+pub(crate) fn c32(c: [f32; 3]) -> Color32 {
+    let c = crate::display::on_screen(c);
     Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
@@ -926,6 +928,7 @@ impl App {
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
+            self.item(ui, "Export TIFF...", "", Action::ExportTiff);
             self.item(ui, "Export animation...", "", Action::ExportFrames);
             ui.menu_button("Time lapse", |ui| self.lapse_menu(ui));
             ui.separator();
@@ -954,8 +957,12 @@ impl App {
             self.item(ui, "Fill with colour", "Alt+Del", Action::FillFg);
             self.item(ui, "Fill with background colour", "", Action::FillBg);
             self.item(ui, "Clear", "Del", Action::ClearLayer);
+            self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
+            ui.separator();
+            self.item(ui, "Assign colour profile...", "", Action::Color(crate::color::Cmd::Assign));
+            self.item(ui, "Convert to colour profile...", "", Action::Color(crate::color::Cmd::Convert));
         }));
         self.menu_key(ui, "Edit", &r.response);
         let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
@@ -1002,6 +1009,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -1038,6 +1046,7 @@ impl App {
             let qm = if self.canvas.qm_on { format!("{TICK}Quick mask") } else { "    Quick mask".to_string() };
             self.item(ui, &qm, "Q", Action::QuickMask);
             self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
+            self.item(ui, "Colour range...", "", Action::ColourRange);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
@@ -1066,6 +1075,12 @@ impl App {
             self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
             ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            use crate::color::Cmd;
+            self.item(ui, "    Proof setup...", "", Action::Color(Cmd::ProofSetup));
+            self.item(ui, &tick(self.display.proof.on, "Proof colours"), "", Action::Color(Cmd::Proof));
+            self.item(ui, &tick(self.display.proof.warn, "Gamut warning"), "", Action::Color(Cmd::Gamut));
+            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(Cmd::Monitor));
+            ui.separator();
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -1082,6 +1097,17 @@ impl App {
                 ui.separator();
                 ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
             });
+            ui.menu_button("Assistants", |ui| {
+                for k in crate::assist::Kind::ALL {
+                    self.item(ui, k.label(), "", Action::AddAssist(k));
+                }
+                ui.separator();
+                if !self.canvas.assists.is_empty() {
+                    self.item(ui, "Remove assistants", "", Action::ClearAssists);
+                }
+                ui.checkbox(&mut self.persp_snap, "Strokes follow the assistants");
+            });
+            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.separator();
             self.item(ui, "Command palette...", "", Action::CommandPalette);
             ui.menu_button("Workspace", |ui| {
@@ -1291,6 +1317,7 @@ impl App {
             Tool::LassoFill => {
                 ui.label(egui::RichText::new("Drag around an area to fill it with the foreground colour").color(th().text_dim));
             }
+            Tool::Tone => self.tone_options(ui),
             Tool::Clone | Tool::Heal => {
                 let b = &mut self.brush;
                 ui.label("Size");
@@ -1399,7 +1426,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 6 || i == 7 || i == 11 || i == 12 {
+                if matches!(tool, Tool::Fill | Tool::Picker | Tool::RectSel | Tool::Text) {
                     ui.add_space(3.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top() + 0.5, Stroke::new(1.0, t.line));
@@ -1990,7 +2017,7 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Paper grain");
+            ui.label("Texture depth").tip("How strongly the paper texture shows; 0 turns it off");
             pct_slider(ui, &mut b.grain, "");
             ui.end_row();
             ui.label("Texture");
@@ -2007,7 +2034,8 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Grain scale");
+            crate::dual::texture_rows(ui, b);
+            ui.label("Texture size");
             ui.add(egui::Slider::new(&mut b.grain_scale, 0.5..=20.0).logarithmic(true).max_decimals(1));
             ui.end_row();
             ui.label("Scatter");
@@ -2022,6 +2050,7 @@ Right click removes it" } else { "" };
             ui.label("Stabilizer");
             pct_slider(ui, &mut b.smoothing, "");
             ui.end_row();
+            crate::dual::dual_rows(ui, b);
         });
         ui.horizontal(|ui| {
             if ui.button("Define tip").tip("The selected part of the picture becomes the tip (dark paints)").clicked() {
@@ -2117,6 +2146,7 @@ Right click removes it" } else { "" };
         }
         let info = match crate::pen::wintab_info() {
             Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+            None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
             None => "Wintab: no driver found (Windows Ink only)".to_string(),
         };
         ui.label(egui::RichText::new(info).color(th().text_dim).size(11.0));
@@ -2443,6 +2473,9 @@ ui.add_space(4.0);
                     if lock {
                         info.push("locked alpha".into());
                     }
+                    if let Some(s) = &self.canvas.layers[i].style {
+                        info.push(if s.set.on { "fx" } else { "fx off" }.into());
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2460,6 +2493,9 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].pixels() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::StyleDialog);
                     } else {
                         self.ui.rename = Some((id, name.clone()));
                     }
@@ -2576,7 +2612,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim("sRGB  8 bit".into())).tip("Colour space and depth of the layers");
+                ui.label(dim(format!("{}  8 bit{}", crate::color::short_name(&self.canvas.profile), if self.display.proof.on { "  proof" } else { "" }))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
@@ -2713,6 +2749,7 @@ ui.add_space(4.0);
         };
         if !self.home {
             self.symmetry_guides(&painter, &to);
+            self.content_fill_guides(&painter, &to);
         }
         let z = self.view.zoom / ppp;
 
@@ -2770,6 +2807,8 @@ ui.add_space(4.0);
                 painter.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
             }
         }
+
+        self.assist_overlay(&painter, &to);
 
         // Selection outlines and the shape being dragged
         let (outlines, active, closed) = self.overlay_shapes();
@@ -2893,7 +2932,7 @@ ui.add_space(4.0);
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
         let liquify = self.liquify.as_ref().map(|l| l.size);
-        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
+        if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px().or(self.hover) {
                 let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
@@ -3379,6 +3418,7 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));
@@ -3419,6 +3459,8 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::ColourRange(s) => keep = self.colour_range_window(ctx, s),
+            Dialog::ContentFill(s) => keep = self.content_fill_window(ctx, s),
             Dialog::SelModify { kind, r } => {
                 let (title, what) = match kind {
                     0 => ("Grow selection", "Grow by"),
@@ -3481,8 +3523,10 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
-            Dialog::NewDoc { w, h, bg } => {
-                let b = modal(ctx, "newdoc", "New canvas", 380.0, |ui| {
+            Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
+            Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
+            Dialog::NewDoc { w, h, bg, prof } => {
+                let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Preset");
                         egui::ComboBox::from_id_salt("newdoc-preset").selected_text("Choose a size").width(220.0).show_ui(ui, |ui| {
@@ -3523,7 +3567,11 @@ ui.add_space(4.0);
                             }
                         });
                         ui.end_row();
+                        ui.label("Colour profile");
+                        prof.ui(ui, &mut self.actions);
+                        ui.end_row();
                     });
+                    prof.error_ui(ui);
                     let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
                     theme::hint(ui, &format!("About {mb} MB of video memory per layer"));
                     theme::footer(ui, "Create", Some("Cancel"), &[])
@@ -3536,8 +3584,11 @@ ui.add_space(4.0);
                             3 => Some([0.12, 0.12, 0.14]),
                             _ => None,
                         };
-                        self.new_document(*w, *h, col);
-                        keep = false;
+                        if let Some(p) = prof.chosen() {
+                            self.new_document(*w, *h, col);
+                            self.canvas.profile = p;
+                            keep = false;
+                        }
                     }
                     Btn::Cancel => keep = false,
                     _ => {}
@@ -4027,6 +4078,7 @@ ui.add_space(4.0);
                     ui.label("Free and open source under the MIT licence. Made by SenseiIssei.");
                     let tablet = match crate::pen::wintab_info() {
                         Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+                        None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
                         None => "Wintab: none, Windows Ink only".to_string(),
                     };
                     theme::hint(ui, &format!("Graphics: {}", self.gpu.adapter_name));
@@ -4155,7 +4207,7 @@ ui.add_space(4.0);
             },
         };
         let doc = self.collect_doc();
-        match crate::io::save_fude(&path, &doc) {
+        match crate::io::save_fude_ext(&path, &doc, &self.guides_chunk()) {
             Ok(()) => {
                 self.saved_revision = self.canvas.revision;
                 self.add_recent(&path);
@@ -4174,7 +4226,7 @@ ui.add_space(4.0);
     }
 }
 
-fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response {
+pub(crate) fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response {
     ui.add(egui::Slider::new(v, 0.0..=1.0).text(text).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| {
         s.trim().trim_end_matches('%').parse::<f64>().ok().map(|v| v / 100.0)
     }))

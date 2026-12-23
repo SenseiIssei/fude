@@ -13,8 +13,12 @@ use crate::adjust::Adjust;
 use crate::canvas::{Canvas, IRect, Layer, Op, Selection, StrokeStyle};
 use crate::clone::Source;
 use crate::dynamics::{DynColors, Wants};
+use crate::dual::DualStyle;
 use crate::gpu::{Gpu, StampInstance, Tex};
+use crate::icc::{DocProfile, Profile};
 use crate::pack::{Cel, take, take_u32};
+use crate::style::Style;
+use crate::tone::Tone;
 
 /// A recording stops here, long before it could get in the way.
 pub const LIMIT: usize = 64 * 1024 * 1024;
@@ -31,18 +35,26 @@ const BRUSH: u8 = 6;
 const STROKE: u8 = 7;
 const SMUDGE: u8 = 8;
 const SWAP: u8 = 9;
+const TONE: u8 = 10;
+const PROFILE: u8 = 11;
+
+fn is_stroke(kind: u8) -> bool {
+    matches!(kind, STROKE | SMUDGE | TONE)
+}
 
 /// Strokes are numbered through all documents, so a step in the history can never be taken
 /// for a stroke of another recording.
 static NEXT_STROKE: AtomicU32 = AtomicU32::new(1);
 
-/// Tip and paper of a brush: number and file of each.
+/// Tip, paper and second tip of a brush: number and file of each.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Tools {
     pub tip: u32,
     pub tip_file: String,
     pub paper: u32,
     pub paper_file: String,
+    pub second: u32,
+    pub second_file: String,
 }
 
 /// What the recording knows of a layer.
@@ -57,6 +69,7 @@ struct Known {
     /// Visible, lock alpha, clip, group, mask, mask on.
     flags: u8,
     adjust: Vec<u8>,
+    style: Vec<u8>,
 }
 
 /// A spot to write down before the picture changes again.
@@ -72,6 +85,8 @@ struct Live {
     head: Vec<u8>,
     seeds: bool,
     dabs: Vec<StampInstance>,
+    /// Of a dual brush's second tip.
+    second: Vec<StampInstance>,
 }
 
 pub struct Rec {
@@ -94,6 +109,7 @@ pub struct Rec {
     /// something is painted, not for every frame stepped through.
     turned: Vec<u64>,
     sel: u32,
+    profile: DocProfile,
     tools: Tools,
     live: Option<Live>,
     /// The stroke is being committed: the next history step is it.
@@ -196,6 +212,8 @@ fn dabs(b: &mut &[u8], n: usize) -> Option<Vec<StampInstance>> {
 fn put_style(out: &mut Vec<u8>, s: &StrokeStyle) {
     put_f(out, &[s.color[0], s.color[1], s.color[2], s.opacity, s.grain, s.grain_scale]);
     out.extend_from_slice(&[s.erase as u8, s.tip as u8, s.paper as u8, s.extra.ceiling as u8, s.extra.colors.is_some() as u8]);
+    out.extend_from_slice(&[s.grain_mode as u8, s.grain_invert as u8]);
+    out.extend_from_slice(&s.dual.map_or([0; 3], |d| [1, d.mode as u8, d.tip as u8]));
     if let Some(c) = s.extra.colors {
         put_f(out, &c.fg);
         put_f(out, &c.bg);
@@ -205,14 +223,15 @@ fn put_style(out: &mut Vec<u8>, s: &StrokeStyle) {
 
 fn style(b: &mut &[u8]) -> Option<StrokeStyle> {
     let [r, g, bl, opacity, grain, grain_scale] = floats(b)?;
-    let f = take(b, 5)?;
+    let f = take(b, 10)?;
+    let dual = (f[7] != 0).then(|| DualStyle { mode: f[8] as u32, tip: f[9] != 0 });
     let colors = if f[4] != 0 { Some(DynColors { fg: floats(b)?, bg: floats(b)?, jitter: floats(b)? }) } else { None };
-    Some(StrokeStyle { color: [r, g, bl], opacity, grain, grain_scale, erase: f[0] != 0, tip: f[1] != 0, paper: f[2] != 0, extra: Wants { ceiling: f[3] != 0, colors } })
+    Some(StrokeStyle { color: [r, g, bl], opacity, grain, grain_scale, erase: f[0] != 0, tip: f[1] != 0, paper: f[2] != 0, grain_mode: f[5] as u32, grain_invert: f[6] != 0, dual, extra: Wants { ceiling: f[3] != 0, colors } })
 }
 
 impl Tools {
     fn write(&self, out: &mut Vec<u8>) {
-        for (n, s) in [(self.tip, &self.tip_file), (self.paper, &self.paper_file)] {
+        for (n, s) in [(self.tip, &self.tip_file), (self.paper, &self.paper_file), (self.second, &self.second_file)] {
             put(out, n);
             put(out, s.len() as u32);
             out.extend_from_slice(s.as_bytes());
@@ -224,8 +243,8 @@ impl Tools {
             let (n, len) = (take_u32(b)?, take_u32(b)?);
             Some((n, String::from_utf8_lossy(take(b, len as usize)?).into_owned()))
         };
-        let ((tip, tip_file), (paper, paper_file)) = (one()?, one()?);
-        Some(Self { tip, tip_file, paper, paper_file })
+        let ((tip, tip_file), (paper, paper_file), (second, second_file)) = (one()?, one()?, one()?);
+        Some(Self { tip, tip_file, paper, paper_file, second, second_file })
     }
 }
 
@@ -245,6 +264,7 @@ impl Rec {
             spots: Vec::new(),
             turned: Vec::new(),
             sel: 0,
+            profile: None,
             tools: Tools::default(),
             live: None,
             ending: false,
@@ -280,6 +300,12 @@ impl Rec {
         self.live = None;
         self.spots = Vec::new();
         self.turned = Vec::new();
+    }
+
+    pub(crate) fn second_dabs(&mut self, dabs: &[StampInstance]) {
+        if let Some(l) = &mut self.live {
+            l.second.extend_from_slice(dabs);
+        }
     }
 
     fn num(&self, id: u64) -> Option<u32> {
@@ -319,6 +345,7 @@ fn known(l: &Layer, num: u32, parent: u32) -> Known {
         blend: l.blend,
         flags: flags.iter().enumerate().fold(0, |f, (k, &on)| f | (on as u8) << k),
         adjust: l.adjust.as_ref().map(|a| a.encode()).unwrap_or_default(),
+        style: l.style.as_ref().map(|s| s.set.encode()).unwrap_or_default(),
     }
 }
 
@@ -364,6 +391,15 @@ impl Canvas {
                 put(o, h);
             });
         }
+        if r.profile != self.profile {
+            r.profile = self.profile.clone();
+            let p = &self.profile;
+            r.event(PROFILE, |o| {
+                if let Some(p) = p {
+                    o.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(&p.bytes, 6));
+                }
+            });
+        }
         // Layers: numbers for new ones first, a parent can come after its layers.
         let mut nums = Vec::with_capacity(self.layers.len());
         for l in &self.layers {
@@ -394,8 +430,10 @@ impl Canvas {
                     put_f(o, &[k.opacity]);
                     put(o, k.blend);
                     o.push(k.flags);
-                    put(o, k.adjust.len() as u32);
-                    o.extend_from_slice(&k.adjust);
+                    for part in [&k.adjust, &k.style] {
+                        put(o, part.len() as u32);
+                        o.extend_from_slice(part);
+                    }
                 }
             });
             r.known = now;
@@ -489,7 +527,19 @@ impl Canvas {
                 STROKE
             }
         };
-        r.live = Some(Live { kind, head, seeds: st.style.extra.colors.is_some(), dabs: Vec::new() });
+        r.live = Some(Live { kind, head, seeds: st.style.extra.colors.is_some(), dabs: Vec::new(), second: Vec::new() });
+    }
+
+    /// The smudge that just began is a dodge, burn or sponge stroke.
+    pub(crate) fn lapse_tone(&mut self, s: &StrokeStyle, t: Tone) {
+        if let Some(l) = self.lapse.as_mut().and_then(|r| r.live.as_mut()) {
+            l.kind = TONE;
+            // Behind the layer's number.
+            l.head.truncate(4);
+            put_style(&mut l.head, s);
+            l.head.extend_from_slice(&t.to_bytes());
+            put_f(&mut l.head, &[t.exposure]);
+        }
     }
 
     pub(crate) fn lapse_dabs(&mut self, from: usize) {
@@ -527,6 +577,10 @@ impl Canvas {
                     put(o, l.dabs.len() as u32);
                     o.extend_from_slice(&l.head);
                     put_dabs(o, &l.dabs, l.seeds);
+                    if !l.second.is_empty() {
+                        put(o, l.second.len() as u32);
+                        put_dabs(o, &l.second, false);
+                    }
                 });
                 n
             }
@@ -571,7 +625,7 @@ impl Canvas {
     /// Takes over a recording from a file, which goes on where it was.
     pub fn set_lapse_data(&mut self, s: Saved) {
         // Numbers in the file must not come up again.
-        let last = events(&s.blocks).filter(|e| matches!(e.0, STROKE | SMUDGE)).filter_map(|(_, mut b)| take_u32(&mut b)).max().unwrap_or(0);
+        let last = events(&s.blocks).filter(|e| is_stroke(e.0)).filter_map(|(_, mut b)| take_u32(&mut b)).max().unwrap_or(0);
         NEXT_STROKE.fetch_max(last.saturating_add(1), Ordering::Relaxed);
         let mut r = Rec { on: s.on, layers: s.layers, blocks: s.blocks, ..Rec::new() };
         // Continues without a break when every layer is known, else from a fresh start.
@@ -581,6 +635,7 @@ impl Canvas {
             r.names = r.known.iter().map(|k| (k.id, k.num)).collect();
             r.size = (self.w, self.h);
         }
+        r.profile = self.profile.clone();
         // Whatever selection or brush came last in the file, the next stroke states its own.
         r.sel = u32::MAX;
         r.tools.tip = u32::MAX;
@@ -637,7 +692,7 @@ fn events(blocks: &[Arc<[u8]>]) -> impl Iterator<Item = (u8, &[u8])> {
 /// How much of the film an event is worth: long strokes take longer, but not by much.
 fn weight(kind: u8, mut b: &[u8]) -> f32 {
     match kind {
-        STROKE | SMUDGE => {
+        STROKE | SMUDGE | TONE => {
             let _ = take_u32(&mut b);
             1.0 + (take_u32(&mut b).unwrap_or(0) as f32).sqrt() * 0.3
         }
@@ -657,15 +712,19 @@ pub struct Replay {
     swaps: Vec<(u32, u32)>,
     saved: Vec<(u32, Op)>,
     /// Whether the brush's tip and paper pictures are there.
-    have: [bool; 2],
+    have: [bool; 3],
     stroke: Option<Painting>,
     total: f32,
     done: f32,
+    /// Go no further than this many bytes of the recording (the self test looks at the
+    /// picture there).
+    pub stop: usize,
 }
 
 struct Painting {
     n: u32,
     dabs: Vec<StampInstance>,
+    second: Vec<StampInstance>,
     next: usize,
     weight: f32,
     from: f32,
@@ -677,12 +736,12 @@ impl Replay {
         swapped.sort_unstable();
         let swaps = swapped.chunk_by(|a, b| a == b).map(|c| (c[0], c.len() as u32)).collect();
         let total = events(&s.blocks).map(|(k, b)| weight(k, b)).sum();
-        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None), swaps, saved: Vec::new(), have: [false; 2], stroke: None, total, done: 0.0 }
+        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None), swaps, saved: Vec::new(), have: [false; 3], stroke: None, total, done: 0.0, stop: usize::MAX }
     }
 
     /// Paints up to `part` (0..1) of the recording. False when `until` came first; call
     /// again then. `tools` loads a brush's tip and paper and says which of them exist.
-    pub fn run(&mut self, gpu: &mut Gpu, part: f32, until: Instant, tools: &mut dyn FnMut(&mut Gpu, &Tools) -> [bool; 2]) -> bool {
+    pub fn run(&mut self, gpu: &mut Gpu, part: f32, until: Instant, tools: &mut dyn FnMut(&mut Gpu, &Tools) -> [bool; 3]) -> bool {
         let goal = if part >= 1.0 { f32::INFINITY } else { self.total * part };
         loop {
             if Instant::now() >= until {
@@ -694,6 +753,9 @@ impl Replay {
                 let to = ((p.dabs.len() as f32 * share) as usize).min(p.next + 2000);
                 if to > p.next {
                     self.canvas.add_stamps(gpu, &p.dabs[p.next..to]);
+                    // The second tip keeps pace.
+                    let at = |k: usize| p.second.len() * k / p.dabs.len();
+                    self.canvas.add_second(&mut p.second[at(p.next)..at(to)].to_vec());
                     p.next = to;
                 }
                 if p.next < p.dabs.len() {
@@ -709,7 +771,7 @@ impl Replay {
                 self.keep(n);
                 continue;
             }
-            if self.done >= goal {
+            if self.done >= goal || self.blocks[..self.at.0].iter().map(|b| b.len()).sum::<usize>() + self.at.1 >= self.stop {
                 return true;
             }
             let Some((kind, e)) = self.next() else { return true };
@@ -754,7 +816,7 @@ impl Replay {
         self.canvas.index_of(take_u32(b)? as u64)
     }
 
-    fn apply(&mut self, gpu: &mut Gpu, kind: u8, b: &mut &[u8], weight: f32, tools: &mut dyn FnMut(&mut Gpu, &Tools) -> [bool; 2]) -> Option<()> {
+    fn apply(&mut self, gpu: &mut Gpu, kind: u8, b: &mut &[u8], weight: f32, tools: &mut dyn FnMut(&mut Gpu, &Tools) -> [bool; 3]) -> Option<()> {
         let c = &mut self.canvas;
         match kind {
             SIZE => {
@@ -762,7 +824,9 @@ impl Replay {
                 if w == 0 || h == 0 || w.max(h) > gpu.max_tex {
                     return None;
                 }
+                let profile = c.profile.take();
                 *c = Canvas::new(gpu, w, h, None);
+                c.profile = profile;
                 c.remove_all_layers();
             }
             LAYERS => self.layers(gpu, b)?,
@@ -809,28 +873,57 @@ impl Replay {
                 }
             }
             BRUSH => self.have = tools(gpu, &Tools::read(b)?),
-            STROKE | SMUDGE => {
+            PROFILE => {
+                c.profile = if b.is_empty() {
+                    None
+                } else {
+                    Profile::for_document(miniz_oxide::inflate::decompress_to_vec_with_limit(b, 64 << 20).ok()?).ok()?
+                };
+            }
+            STROKE | SMUDGE | TONE => {
                 let (n, count) = (take_u32(b)?, take_u32(b)? as usize);
                 let i = self.layer(b)?;
                 let c = &mut self.canvas;
                 c.active = i;
-                let ok = if kind == STROKE {
-                    c.edit_mask = take(b, 1)?[0] != 0;
+                let paint = |s: &mut Self, b: &mut &[u8]| {
+                    let dabs = dabs(b, count)?;
+                    let second = if b.is_empty() { Vec::new() } else { take_u32(b).and_then(|n| self::dabs(b, n as usize))? };
+                    s.stroke = Some(Painting { n, dabs, second, next: 0, weight, from: s.done });
+                    Some(())
+                };
+                let brush = |b: &mut &[u8], have: [bool; 3]| {
                     let mut s = style(b)?;
-                    s.tip &= self.have[0];
-                    s.paper &= self.have[1];
-                    let dabs = dabs(b, count)?;
-                    self.stroke = Some(Painting { n, dabs, next: 0, weight, from: self.done });
-                    c.begin_stroke(gpu, s)
-                } else {
-                    c.edit_mask = false;
-                    let [strength] = floats(b)?;
-                    let paint = floats(b)?;
-                    let clone = take(b, 1)?[0];
-                    let offset = floats(b)?;
-                    let dabs = dabs(b, count)?;
-                    self.stroke = Some(Painting { n, dabs, next: 0, weight, from: self.done });
-                    c.begin_smudge(gpu, strength, paint, (clone > 0).then_some(Source { offset, heal: clone > 1 }))
+                    s.tip &= have[0];
+                    s.paper &= have[1];
+                    if let Some(d) = &mut s.dual {
+                        d.tip &= have[2];
+                    }
+                    Some(s)
+                };
+                let ok = match kind {
+                    STROKE => {
+                        c.edit_mask = take(b, 1)?[0] != 0;
+                        let s = brush(b, self.have)?;
+                        paint(self, b)?;
+                        self.canvas.begin_stroke(gpu, s)
+                    }
+                    TONE => {
+                        c.edit_mask = false;
+                        let s = brush(b, self.have)?;
+                        let t = take(b, 3)?;
+                        let t = Tone::from_bytes([t[0], t[1], t[2]], floats::<1>(b)?[0]);
+                        paint(self, b)?;
+                        self.canvas.begin_tone(gpu, s, t)
+                    }
+                    _ => {
+                        c.edit_mask = false;
+                        let [strength] = floats(b)?;
+                        let wet = floats(b)?;
+                        let clone = take(b, 1)?[0];
+                        let offset = floats(b)?;
+                        paint(self, b)?;
+                        self.canvas.begin_smudge(gpu, strength, wet, (clone > 0).then_some(Source { offset, heal: clone > 1 }))
+                    }
                 };
                 if !ok {
                     self.stroke = None;
@@ -860,6 +953,8 @@ impl Replay {
             let (num, parent, [opacity], blend, flags) = (take_u32(b)?, take_u32(b)?, floats(b)?, take_u32(b)?, take(b, 1)?[0]);
             let len = take_u32(b)? as usize;
             let adjust = take(b, len)?;
+            let len2 = take_u32(b)? as usize;
+            let look = take(b, len2)?;
             let mut l = match old.iter().position(|l| l.id == num as u64) {
                 Some(k) => old.swap_remove(k),
                 None if flags & 8 != 0 => c.create_group(gpu, ""),
@@ -877,6 +972,7 @@ impl Replay {
             }
             (l.id, l.parent) = (num as u64, parent as u64);
             c.layers.push(l);
+            c.set_style(c.layers.len() - 1, if look.is_empty() { None } else { Style::decode(look) });
         }
         // A group sits above its layers, so a damaged file cannot make a circle.
         for i in 0..c.layers.len() {

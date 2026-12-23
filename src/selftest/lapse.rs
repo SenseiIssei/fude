@@ -1,4 +1,4 @@
-//! Self test checks for the time lapse. `FUDE_SELFTEST=lapse` runs only these.
+//! Self test checks for the time lapse. `--part 7` runs only these.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ impl App {
         (d.clone().filter(|&d| d > 0).count(), d.max().unwrap_or(0))
     }
 
-    fn act(&mut self, a: Action) {
+    pub(super) fn act(&mut self, a: Action) {
         self.actions.push(a);
         self.test_frame();
     }
@@ -67,14 +67,12 @@ impl App {
 
         // Starts in the middle of the work.
         self.act(Action::LapseRecord);
-        let mut bad: Vec<String> = Vec::new();
-        let mut done = 0;
+        // Where in the recording what kind of work was done, and the picture then.
+        let mut log: Vec<(usize, String, [u32; 2], Vec<u8>)> = Vec::new();
         let mut see = |app: &mut App, what: &str| {
-            done += 1;
-            let off = app.lapse_off();
-            if off.0 > 0 {
-                bad.push(format!("{what} {off:?}"));
-            }
+            app.canvas.lapse_flush(&app.gpu, true);
+            let at = app.canvas.lapse.as_ref().map_or(0, |l| l.bytes());
+            log.push((at, what.to_string(), [app.canvas.w, app.canvas.h], app.canvas.read_composite(&mut app.gpu)));
         };
         see(self, "start");
         for i in 0..self.brushes.len() {
@@ -93,6 +91,26 @@ impl App {
         self.test_stroke(60.0, 20.0, 230.0, 30.0);
         see(self, "dynamics");
         (self.brush.hue_jitter, self.brush.sat_jitter, self.brush.bg_jitter) = (0.0, 0.0, 0.0);
+        self.brush.dual = crate::dual::Dual { on: true, tip: 3, size: 0.8, ..Default::default() };
+        self.sym_radial = true;
+        self.test_stroke(80.0, 100.0, 200.0, 20.0);
+        self.sym_radial = false;
+        see(self, "dual brush");
+        self.brush.dual.tip = 0;
+        self.brush.dual.mode = 1;
+        (self.brush.texture, self.brush.grain, self.brush.grain_mode, self.brush.grain_invert) = (2, 0.8, 5, true);
+        self.canvas.wrap = true;
+        self.test_stroke(4.0, 20.0, 250.0, 10.0);
+        self.canvas.wrap = false;
+        see(self, "texture mode in a tile");
+        self.tool = Tool::Tone;
+        for kind in [crate::tone::Kind::Dodge, crate::tone::Kind::Burn, crate::tone::Kind::Sponge] {
+            self.tone = crate::tone::Tone { kind, range: crate::tone::Range::Highlights, exposure: 0.7, saturate: true };
+            self.test_stroke(70.0, 20.0, 230.0, 30.0);
+        }
+        see(self, "dodge, burn and sponge");
+        (self.brush.texture, self.brush.grain, self.brush.grain_mode, self.brush.grain_invert) = (0, 0.0, 0, false);
+        self.brush.dual.on = false;
         self.tool = Tool::Eraser;
         self.test_stroke(90.0, 20.0, 230.0, 10.0);
         see(self, "eraser");
@@ -135,6 +153,16 @@ impl App {
         self.act(Action::EditMask(false));
         see(self, "mask undone");
         self.mark(9);
+        // A shadow and a stroke around it, taken back and put there again.
+        let mut look = crate::style::Style { on: true, ..Default::default() };
+        look.fx[crate::style::SHADOW].on = true;
+        look.fx[crate::style::STROKE].on = true;
+        self.canvas.apply_style(Some(look), "Layer style");
+        self.test_frame();
+        see(self, "layer style");
+        self.act(Action::Undo);
+        see(self, "layer style undone");
+        self.act(Action::Redo);
         self.act(Action::Invert);
         self.act(Action::NewAdjust(0));
         self.act(Action::GroupLayer);
@@ -156,6 +184,10 @@ impl App {
         self.act(Action::ResizeCanvas { w: 220, h: 200, dx: -10, dy: 4 });
         self.test_stroke(40.0, 30.0, 200.0, 20.0);
         see(self, "canvas size");
+        let to = crate::icc::builtin(2);
+        let _ = self.canvas.convert_profile(&mut self.gpu, to.clone(), crate::icc::Intent::Relative, true);
+        see(self, "colour profile");
+        self.act(Action::Undo);
         self.act(Action::Reorient(1));
         see(self, "turned");
         for _ in 0..4 {
@@ -180,7 +212,27 @@ impl App {
         self.act(Action::Redo);
         see(self, "redo on a frame");
         let n = self.canvas.lapse.as_ref().map_or(0, |l| l.bytes());
-        check(r, bad.is_empty(), &format!("time lapse: played again, the picture is the same after each of {done} kinds of work ({} KB, off: {bad:?})", n / 1024));
+        let mut bad: Vec<String> = Vec::new();
+        if let Some(data) = self.canvas.lapse_data() {
+            let mut p = Replay::new(&self.gpu, data);
+            for (at, what, size, px) in &log {
+                p.stop = *at;
+                let (loaded, on) = (&mut self.tools_loaded, &mut self.tools_on);
+                while !p.run(&mut self.gpu, 1.0, Instant::now() + Duration::from_secs(1), &mut |gpu, t| load_tools(gpu, loaded, on, t)) {}
+                let now = p.canvas.read_composite(&mut self.gpu);
+                if [p.canvas.w, p.canvas.h] != *size || now != *px {
+                    let most = now.iter().zip(px).map(|(a, b)| a.abs_diff(*b)).max();
+                    bad.push(format!("{what} {most:?}"));
+                }
+            }
+        }
+        // Neighbours differ, or the comparison would say nothing.
+        let moved = log.windows(2).filter(|w| w[0].3 != w[1].3).count();
+        check(
+            r,
+            bad.is_empty() && log.len() > 40 && moved * 4 > log.len() * 3,
+            &format!("time lapse: played again, the picture is the same after each of {} kinds of work, {moved} of which show ({} KB, off: {bad:?})", log.len(), n / 1024),
+        );
 
         // Stopped, changed, and on again: goes on with the picture as it is then.
         self.act(Action::LapseRecord);

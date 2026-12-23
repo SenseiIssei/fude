@@ -1,11 +1,13 @@
 //! Photoshop brush files (.abr): reads the sampled tips, the pictures most brushes are
 //! made of, with their names and spacing where the file has them. Versions 1 and 2
-//! (Photoshop up to 6) and 6 and 10 (Photoshop 7 to today). Computed round brushes and
-//! the dynamics in the presets are left out: fude's own settings take their place.
+//! (Photoshop up to 6) and 6 to 10 (Photoshop 7 to today). The settings of the newer
+//! ones, round brushes included, are read in abr_presets.rs.
 //! The layout follows the readers in GIMP and Krita; all numbers are big endian.
 
 /// One sampled tip: one byte per pixel, 255 where it paints.
 pub struct Tip {
+    /// What the presets call it; empty in the old versions.
+    pub id: String,
     pub name: String,
     pub w: u32,
     pub h: u32,
@@ -15,22 +17,22 @@ pub struct Tip {
 }
 
 /// Tips bigger than this on a side are not real brushes; refuse them.
-const MAX_SIDE: u32 = 5000;
+pub(crate) const MAX_SIDE: u32 = 5000;
 /// Enough for any real brush set; a damaged count cannot make it read forever.
 const MAX_TIPS: usize = 1000;
 
-struct R<'a> {
-    b: &'a [u8],
-    pos: usize,
+pub(crate) struct R<'a> {
+    pub b: &'a [u8],
+    pub pos: usize,
 }
 
 impl<'a> R<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let s = self.b.get(self.pos..self.pos.checked_add(n)?)?;
         self.pos += n;
         Some(s)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
     fn u16(&mut self) -> Option<u16> {
@@ -39,13 +41,13 @@ impl<'a> R<'a> {
     fn i16(&mut self) -> Option<i16> {
         Some(self.u16()? as i16)
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub fn u32(&mut self) -> Option<u32> {
         Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
     }
-    fn i32(&mut self) -> Option<i32> {
+    pub fn i32(&mut self) -> Option<i32> {
         Some(self.u32()? as i32)
     }
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub fn skip(&mut self, n: usize) -> Option<()> {
         self.take(n).map(|_| ())
     }
 }
@@ -62,7 +64,7 @@ pub fn parse(b: &[u8], out: &mut dyn FnMut(Tip)) -> Result<usize, String> {
     };
     let ok = match version {
         1 | 2 => v12(&mut r, version, &mut sink),
-        6 | 10 => v6(&mut r, &mut sink),
+        6 | 7 | 9 | 10 => v6(&mut r, &mut sink),
         v => return Err(format!("brush file version {v} is not known")),
     };
     match (ok, n) {
@@ -73,7 +75,7 @@ pub fn parse(b: &[u8], out: &mut dyn FnMut(Tip)) -> Result<usize, String> {
 }
 
 /// Bounds, depth, compression and pixels: the part both layouts share.
-fn sample(r: &mut R, name: String, spacing: Option<f32>) -> Option<Tip> {
+pub(crate) fn sample(r: &mut R, name: String, spacing: Option<f32>) -> Option<Tip> {
     let (top, left, bottom, right) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
     let depth = r.i16()?;
     let compressed = r.u8()? != 0;
@@ -87,7 +89,7 @@ fn sample(r: &mut R, name: String, spacing: Option<f32>) -> Option<Tip> {
     let raw = if compressed { unpack(r, row, h as usize)? } else { r.take(row * h as usize)?.to_vec() };
     // 16 bit tips keep the high byte.
     let px: Vec<u8> = if bpp == 2 { raw.chunks_exact(2).map(|p| p[0]).collect() } else { raw };
-    Some(Tip { name, w, h, px, spacing })
+    Some(Tip { id: String::new(), name, w, h, px, spacing })
 }
 
 /// PackBits rows, each row's packed length listed first.
@@ -149,25 +151,34 @@ fn v12(r: &mut R, version: u16, out: &mut dyn FnMut(Tip)) -> Option<()> {
     Some(())
 }
 
-fn v6(r: &mut R, out: &mut dyn FnMut(Tip)) -> Option<()> {
-    let sub = r.u16()?;
-    // Sections: "8BIM", a four letter key, the length, the data.
-    let (mut samp, mut desc) = (None, None);
-    while r.pos + 12 <= r.b.len() {
+/// The data of a "8BIM" section of a newer file: a four letter key, the length, the data,
+/// then up to three bytes to the next multiple of four that the length may leave out.
+pub(crate) fn section<'a>(file: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut r = R { b: file, pos: 4 };
+    if !matches!(file.get(..2)?, [0, 6 | 7 | 9 | 10]) {
+        return None;
+    }
+    while r.pos + 12 <= file.len() {
+        if !file[r.pos..].starts_with(b"8BIM") {
+            r.pos = r.pos.next_multiple_of(4);
+        }
         if r.take(4)? != b"8BIM" {
-            break;
+            return None;
         }
         let key = r.take(4)?;
         let len = r.u32()? as usize;
-        let data = r.take(len.min(r.b.len() - r.pos))?;
-        match key {
-            b"samp" => samp = Some(data),
-            b"desc" => desc = Some(data),
-            _ => {}
+        let data = r.take(len.min(file.len() - r.pos))?;
+        if key == want {
+            return Some(data);
         }
     }
-    let samp = samp?;
-    let names = desc.map(preset_names).unwrap_or_default();
+    None
+}
+
+fn v6(r: &mut R, out: &mut dyn FnMut(Tip)) -> Option<()> {
+    let sub = r.u16()?;
+    let samp = section(r.b, b"samp")?;
+    let names = section(r.b, b"desc").map(preset_names).unwrap_or_default();
     let mut s = R { b: samp, pos: 0 };
     let mut k = 0;
     while s.pos + 4 <= samp.len() && k < MAX_TIPS {
@@ -182,7 +193,7 @@ fn v6(r: &mut R, out: &mut dyn FnMut(Tip)) -> Option<()> {
         k += 1;
         let name = if name.is_empty() { format!("Brush {k}") } else { name };
         if let Some(tip) = sample(&mut t, name, spacing) {
-            out(tip);
+            out(Tip { id, ..tip });
         }
         s.pos = next;
     }
@@ -231,13 +242,13 @@ fn preset_names(d: &[u8]) -> Vec<(String, String, Option<f32>)> {
 
 /// Small .abr files built in code, for the unit tests and the self test.
 pub mod fixtures {
-    fn be16(o: &mut Vec<u8>, v: u16) {
+    pub(crate) fn be16(o: &mut Vec<u8>, v: u16) {
         o.extend_from_slice(&v.to_be_bytes());
     }
-    fn be32(o: &mut Vec<u8>, v: u32) {
+    pub(crate) fn be32(o: &mut Vec<u8>, v: u32) {
         o.extend_from_slice(&v.to_be_bytes());
     }
-    fn utf16(o: &mut Vec<u8>, s: &str) {
+    pub(crate) fn utf16(o: &mut Vec<u8>, s: &str) {
         let u: Vec<u16> = s.encode_utf16().chain([0]).collect();
         be32(o, u.len() as u32);
         u.iter().for_each(|c| be16(o, *c));
@@ -250,7 +261,7 @@ pub mod fixtures {
     }
 
     /// Bounds, depth 8 and the pixels, packed (one literal or repeat run per row part).
-    fn sample_bytes(o: &mut Vec<u8>, w: u32, h: u32, px: &[u8], packed: bool) {
+    pub(crate) fn sample_bytes(o: &mut Vec<u8>, w: u32, h: u32, px: &[u8], packed: bool) {
         for v in [0i32, 0, h as i32, w as i32] {
             o.extend_from_slice(&v.to_be_bytes());
         }
