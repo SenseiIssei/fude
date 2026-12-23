@@ -125,7 +125,8 @@ impl Val {
     }
     fn num(&self, k: &str) -> Option<f32> {
         match self.get(k)? {
-            Val::Num(v) => Some(*v as f32),
+            // The file has more digits than fit here, and a damaged one far bigger numbers.
+            Val::Num(v) => Some(*v as f32).filter(|v| v.is_finite()),
             _ => None,
         }
     }

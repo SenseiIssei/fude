@@ -19,11 +19,11 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
-- Drawing assistants (View, Assistants): ruler, parallel lines, ellipse, concentric
+- Drawing assistants (View, Guides and assistants): ruler, parallel lines, ellipse, concentric
   ellipses and curve. A stroke follows the assistant nearest to where it starts. Round
   handles shape them, the square moves them, a handle dropped off the picture removes
   one. They are saved in the .fude file with the perspective guide, and every change can
-  be undone. "Strokes follow the assistants" turns snapping off.
+  be undone. "Strokes follow perspective and assistants" turns snapping off.
 - Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
   every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
   the Krita set now, as in Krita.
@@ -65,8 +65,14 @@
   the further away they are. On or off per layer. Export, colour picker and fill see only
   the picture itself.
 - Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
-  100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
-  from before open as they did.
+  100 %. Only one frame is in memory at a time. PNG files carry the document's colour
+  profile, a GIF is turned into sRGB. Fude files keep the whole timeline; files from before
+  open as they did.
+- Time lapse (File menu, off by default): writes down the strokes and steps instead of
+  pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
+  paints everything again, squeezed into the length you choose, as GIF, animated PNG or
+  PNG sequence. Undo and redo are part of the film, and so are fill, file and shape layers.
+  Fude files keep the recording.
 
 ### Layers
 
@@ -83,6 +89,29 @@
   turned into pixels. Photoshop files keep them in both directions; bevel, satin and
   gradient or pattern effects are named when a file is opened. Only layers with a style take
   memory for it, and only as much as their paint and the effect cover.
+- Fill layers (Layer menu and the half circle in the Layers panel): a colour, a gradient
+  (linear, radial, angle, reflected, diamond, up to 16 stops with opacity) or a repeating
+  pattern, with ten built in patterns, a picture file, or a pattern defined from the selection
+  (Edit, Define pattern). Double click changes the settings, painting on one paints its mask,
+  and they can be rasterized. They are worked out while drawing: a colour takes 4 bytes, a
+  gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour and gradient
+  fills stay fill layers in Photoshop files, in both directions, as long as they have no mask.
+- File layers (File, Place image as file layer): a layer that shows a picture file and
+  follows it. When another program saves the file, the layer changes by itself; Windows
+  reports the change, nothing is polled. Scaling, turning, perspective and warp always start
+  from the file, so a layer made small and big again is as sharp as before, and nothing is cut
+  off outside the canvas. Double click opens the file in its own program. The document keeps
+  the last picture, finds a file that moved along with it, and says when one is missing.
+- Shape layers: lines, rectangles, ellipses and free paths with a line and a fill that stay
+  editable. The shape tool makes them with "Shape layer" ticked; the new path tool (P) draws
+  them point by point and changes them later: drag points, handles and whole paths (Shift),
+  click an edge to add a point, Delete removes one, Alt+click switches between corner and
+  curve, a click on the end of an open path goes on drawing. Width, colours, pointed or round
+  corners and holes are in the options bar. Free transform, picture size and flips move the
+  points, so edges stay sharp. A layer holds pixels only as large as its shape.
+- Free transform averages more pixels when it makes something much smaller, so fine detail
+  no longer flickers. Undoing an image size change after idle layers were shrunk in memory
+  puts every layer back where it was.
 
 ### Files
 
@@ -104,30 +133,38 @@
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
   use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
   colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
-  steps. Placed and pasted pictures are converted, and every export says which colours it
-  holds.
+  steps. Converting reaches layer styles, fill layers and shapes too, and file layers are
+  read from their file again. Placed and pasted pictures are converted, and every export
+  says which colours it holds.
 - The canvas, its small pictures and the colour swatches are shown through the monitor's
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
   off.
-- Soft proof: View, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
-  View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+- Soft proof: View, Soft proof, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
+  Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
 - 16 bit and 32 bit float per channel, chosen in the New dialog (which says how much video
   memory a layer takes) or with Image, Bit depth as one undo step. New pictures stay at 8 bit,
   which costs nothing extra. Brushes, gradients, filters, corrections, blend modes and layer
   styles work at the depth of the picture, and 32 bit keeps colours brighter than white
-  (corrections and blend modes other than Normal cut them off at white). TIFF, OpenRaster and
-  Krita files open in 8 bit. PNG
-  opens and exports with 16 bits, PSD with 16 and 32, .fude keeps every bit. JPEG, WebP, TIFF
-  and OpenRaster exports are 8 bit. Animation works in 8 bit only.
-- CMYK: File, Export for print (CMYK) writes the flat picture as TIFF or PSD in the inks of
+  (corrections and blend modes other than Normal cut them off at white). PNG opens and
+  exports with 16 bits, linked files too, PSD with 16 and 32, .fude keeps every bit. TIFF,
+  OpenRaster and Krita files open in 8 bit, and JPEG, WebP, TIFF and OpenRaster exports are
+  8 bit. Text, shapes, patterns, masks and time lapses are 8 bit too, and animation only
+  works in 8 bit documents.
+- CMYK: File, Export, For print (CMYK) writes the flat picture as TIFF or PSD in the inks of
   a printer profile, which is stored in the file. CMYK files in both formats open through
   their own profile and become sRGB; PSD files keep their layers. The document stays RGB.
 
 ### Fixed
 
+- Damaged and cut off files (.fude, PSD, OpenRaster, Krita, TIFF, WebP, PNG, brushes,
+  palettes, colour profiles) are refused with a message. A size that cannot be true no
+  longer makes fude ask for gigabytes of memory.
+- Opening a picture smaller than 16 x 16 pixels, or a document with a side over 16384
+  pixels, closed the program. Small ones open now, too large ones are refused.
+- .fude files with layers over 512 MB (about 11600 x 11600 pixels) open again.
 - A window in the background no longer wakes up for every mouse move on the screen.
 - Fully quiet when idle: the tablet driver's Wintab, which wakes the app every second while
   it is loaded, now loads only when the pen first shows up (hovering is enough). The
@@ -138,6 +175,17 @@
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools
   paint a mask.
+- Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
+  Symmetry, Guides and assistants, and Theme. Mirror and radial symmetry share one
+  Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
+- A long message in the status bar is cut to the room it has instead of running under the
+  zoom and the picture size. The timeline's hint and frame label do the same, and the
+  layer style dialog keeps its settings in a column of their own.
+- In a narrow window the timeline puts hold, range and speed on a second row instead of
+  cutting them off. The onion skin settings show their number fields with frames, in one
+  column.
+- While an animation plays, the status bar no longer keeps saying the frame of the last
+  command; when it stops it names the frame it stopped on.
 
 ## 0.2.0 (17 December 2026)
 

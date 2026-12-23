@@ -2,6 +2,8 @@
 
 use crate::adjust::Adjust;
 use crate::depth::Depth;
+use crate::fill::Fill;
+use crate::source::Source;
 use crate::raster;
 use crate::style::Style;
 use crate::stylegpu::Styled;
@@ -114,8 +116,12 @@ pub struct Layer {
     pub(crate) seen_rev: u64,
     /// An adjustment layer: no pixels, `tex` is its 256 x 1 table.
     pub adjust: Option<Box<Adjust>>,
+    /// A fill layer: no pixels, `tex` is what its settings need (fill.rs).
+    pub fill: Option<Box<Fill>>,
     /// Layer style: effects like a drop shadow or a stroke (style.rs).
     pub style: Option<Box<Styled>>,
+    /// Where the pixels are drawn from, when they are not painted (source.rs).
+    pub source: Option<Box<Source>>,
     /// An animated layer's drawings (anim.rs); `tex` holds the one under the playhead.
     pub track: Option<Box<crate::anim::Track>>,
 }
@@ -129,9 +135,14 @@ impl Layer {
         (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on)
     }
 
-    /// Holds pixels of its own (not a group, not an adjustment layer).
+    /// Holds pixels of its own (not a group, not an adjustment or fill layer).
     pub fn pixels(&self) -> bool {
-        !self.group && self.adjust.is_none()
+        !self.group && !self.computed()
+    }
+
+    /// Worked out from settings (an adjustment or fill layer); painting goes to its mask.
+    pub fn computed(&self) -> bool {
+        self.adjust.is_some() || self.fill.is_some()
     }
 
     /// The mask as the compositor uses it: present and switched on.
@@ -277,6 +288,8 @@ pub struct Xform {
     pub mesh: [[f32; 2]; 16],
     /// The selection that was lifted, so it can follow the pixels (row major, document size).
     sel_mask: Option<Vec<u8>>,
+    /// The layer has a source, which takes the change (source.rs).
+    sourced: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -322,7 +335,7 @@ pub fn invert3(m: [f32; 9]) -> Option<[f32; 9]> {
     Some(r.map(|v| v as f32))
 }
 
-fn apply3(m: &[f32; 9], p: [f32; 2]) -> [f32; 2] {
+pub(crate) fn apply3(m: &[f32; 9], p: [f32; 2]) -> [f32; 2] {
     let w = m[6] * p[0] + m[7] * p[1] + m[8];
     [(m[0] * p[0] + m[1] * p[1] + m[2]) / w, (m[3] * p[0] + m[4] * p[1] + m[5]) / w]
 }
@@ -338,6 +351,75 @@ fn dbern(t: f32) -> [f32; 4] {
 }
 
 impl Xform {
+    /// The whole picture of a file layer, where the layer has it now.
+    pub(crate) fn of_file(layer: u64, src: Tex, f: &crate::source::FileLayer) -> Self {
+        let p = &f.pts;
+        let (w, h) = (src.w as f32, src.h as f32);
+        let mut x = Xform {
+            layer,
+            rect: IRect::new(0, 0, src.w as i32, src.h as i32),
+            src,
+            base: None,
+            center: [0.0; 2],
+            sx: 1.0,
+            sy: 1.0,
+            rot: 0.0,
+            mode: XMode::Free,
+            quad: [[0.0; 2]; 4],
+            mesh: [[0.0; 2]; 16],
+            sel_mask: None,
+            sourced: true,
+        };
+        if p.len() == 16 {
+            x.mode = XMode::Warp;
+            x.mesh.copy_from_slice(p);
+        } else {
+            x.quad.copy_from_slice(p);
+            match crate::source::box_of(p) {
+                Some((rot, bw, bh)) => (x.rot, x.sx, x.sy) = (rot, bw / w, bh / h),
+                None => x.mode = XMode::Perspective,
+            }
+        }
+        let q = x.quad;
+        x.center = [(q[0][0] + q[2][0]) * 0.5, (q[0][1] + q[2][1]) * 0.5];
+        x
+    }
+
+    /// A shape layer's pixels, which sit at `rect`.
+    pub(crate) fn of_shape(layer: u64, src: Tex, rect: IRect) -> Self {
+        let f = |v: i32| v as f32;
+        let quad = [[f(rect.x0), f(rect.y0)], [f(rect.x1), f(rect.y0)], [f(rect.x1), f(rect.y1)], [f(rect.x0), f(rect.y1)]];
+        let center = [(quad[0][0] + quad[2][0]) * 0.5, (quad[0][1] + quad[2][1]) * 0.5];
+        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask: None, sourced: true }
+    }
+
+    /// Where a document point goes.
+    pub(crate) fn forward(&self, p: [f32; 2]) -> [f32; 2] {
+        let [w, h] = self.size();
+        let l = [p[0] - self.rect.x0 as f32, p[1] - self.rect.y0 as f32];
+        match self.mode {
+            XMode::Free => self.to_doc([l[0] - w * 0.5, l[1] - h * 0.5]),
+            XMode::Perspective => apply3(&homography(self.quad), [l[0] / w, l[1] / h]),
+            XMode::Warp => self.patch([l[0] / w, l[1] / h]).0,
+        }
+    }
+
+    /// How many times longer things get, on average.
+    pub(crate) fn growth(&self) -> f32 {
+        let q = self.quad_now();
+        let [w, h] = self.size();
+        let area: f32 = (0..4).map(|i| q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1]).sum();
+        (area.abs() * 0.5 / (w * h)).sqrt()
+    }
+
+    /// The corners or warp points as a file layer keeps them.
+    pub(crate) fn place_now(&self) -> Vec<[f32; 2]> {
+        match self.mode {
+            XMode::Warp => self.mesh.to_vec(),
+            _ => self.quad_now().to_vec(),
+        }
+    }
+
     /// The four outer corners as they are now, whatever the mode.
     pub fn quad_now(&self) -> [[f32; 2]; 4] {
         match self.mode {
@@ -532,6 +614,10 @@ pub enum Op {
     Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
     /// An adjustment layer's settings.
     Adjust { id: u64, adj: Box<Adjust> },
+    /// A fill layer's settings.
+    Fill { id: u64, fill: Box<Fill> },
+    /// What a layer is drawn from, with its pixels and their place when they changed too.
+    Source { id: u64, source: Option<Box<Source>>, tex: Option<(Tex, [i32; 2])> },
     /// The drawing assistants before a change.
     Assist { list: Vec<crate::assist::Assist> },
     /// A layer's style (None: it had none).
@@ -554,6 +640,8 @@ impl Op {
             Op::Anim(s) => s.bytes(),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
             Op::Depth { texs, .. } => texs.iter().map(|(_, t, _)| t.bytes()).sum(),
+            Op::Fill { fill, .. } => fill.bytes(),
+            Op::Source { tex: Some((t, _)), .. } => t.bytes(),
             Op::Assist { list } => 64 + list.len() as u64 * 36,
             _ => 64,
         }
@@ -565,6 +653,8 @@ pub struct HistoryEntry {
     pub(crate) ops: Vec<Op>,
     /// The animation frame the step was made on.
     frame: u32,
+    /// The stroke's number in the time lapse, 0 for none.
+    stroke: u32,
 }
 
 const UNDO_BUDGET: u64 = 320 * 1024 * 1024;
@@ -601,7 +691,7 @@ pub struct Canvas {
     /// Drawing assistants (assist.rs) and tile mode (tile.rs).
     pub assists: Vec<crate::assist::Assist>,
     pub wrap: bool,
-    pending: Vec<StampInstance>,
+    pub(crate) pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
     stamp_cap: usize,
     pub(crate) dirty: Option<IRect>,
@@ -627,6 +717,8 @@ pub struct Canvas {
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
     pub skins: crate::onion::Skins,
+    /// The time lapse being recorded (lapse.rs).
+    pub lapse: Option<Box<crate::lapse::Rec>>,
 }
 
 /// A copy of `src` for a document of another size: moved by `offset`, or scaled without one.
@@ -725,6 +817,7 @@ impl Canvas {
             steps_total: 0,
             anim: None,
             skins: Default::default(),
+            lapse: None,
         };
         match background {
             Some(col) => {
@@ -798,14 +891,14 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, style: None, track: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None }
     }
 
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
         let tex = Tex::layer(&gpu.device, "group", 1, 1, self.depth);
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, style: None, track: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None }
     }
 
     /// An adjustment layer: no pixels, only its 256 entry table.
@@ -835,8 +928,13 @@ impl Canvas {
     /// its mask (like Photoshop), otherwise it has none until painted on.
     pub fn add_adjust(&mut self, gpu: &Gpu, adj: Adjust) {
         let name = self.unique_name(adj.name());
+        let layer = self.create_adjust(gpu, &name, adj);
+        self.add_masked(gpu, layer, "New adjustment layer");
+    }
+
+    /// Adds a layer worked out from settings, with the selection as its mask.
+    pub(crate) fn add_masked(&mut self, gpu: &Gpu, mut layer: Layer, label: &'static str) {
         let (at, parent) = self.new_slot();
-        let mut layer = self.create_adjust(gpu, &name, adj);
         layer.parent = parent;
         if let Some(s) = &self.sel {
             let tex = Tex::mask(&gpu.device, "layer mask", self.w, self.h);
@@ -848,7 +946,7 @@ impl Canvas {
         self.layers.insert(at, layer);
         self.active = at;
         self.full_dirty = true;
-        self.push_history("New adjustment layer", vec![Op::Remove { id }]);
+        self.push_history(label, vec![Op::Remove { id }]);
     }
 
     /// Changes an adjustment layer's settings while its dialog is open, with no history
@@ -922,9 +1020,15 @@ impl Canvas {
         true
     }
 
-    /// The active layer when it holds pixels (not a group or adjustment layer).
+    /// The active layer when its pixels can be painted on (not a group or adjustment layer,
+    /// and not drawn from a source).
     pub fn paint_index(&self) -> Option<usize> {
-        self.layers.get(self.active).filter(|l| l.pixels()).map(|_| self.active)
+        self.layers.get(self.active).filter(|l| l.pixels() && l.source.is_none()).map(|_| self.active)
+    }
+
+    /// The active layer when a stroke can go to it: to its mask, or to its pixels.
+    fn stroke_index(&self) -> Option<usize> {
+        if self.painting_mask() { self.mask_index() } else { self.paint_index() }
     }
 
     /// The active layer when it can have a mask (anything but a group).
@@ -998,6 +1102,7 @@ impl Canvas {
 
     pub fn push_history(&mut self, label: &'static str, mut ops: Vec<Op>) {
         self.steps_total += 1;
+        let stroke = self.lapse_step(&ops);
         // A layer waiting in the history needs no effect pictures.
         for op in &mut ops {
             if let Op::Insert { layer, .. } = op {
@@ -1009,7 +1114,7 @@ impl Canvas {
         }
         self.redo.clear();
         let frame = self.anim.as_ref().map_or(0, |a| a.frame);
-        self.undo.push(HistoryEntry { label, ops, frame });
+        self.undo.push(HistoryEntry { label, ops, frame, stroke });
         self.modified = true;
         self.revision += 1;
         let mut total: u64 = self.undo.iter().flat_map(|e| e.ops.iter()).map(|o| o.bytes()).sum();
@@ -1019,7 +1124,7 @@ impl Canvas {
         }
     }
 
-    fn apply_op(&mut self, gpu: &Gpu, op: Op) -> Option<Op> {
+    pub(crate) fn apply_op(&mut self, gpu: &Gpu, op: Op) -> Option<Op> {
         match op {
             Op::Pixels { layer, x, y, tex, mask } => {
                 let i = self.index_of(layer)?;
@@ -1074,12 +1179,17 @@ impl Canvas {
                 self.write_adjust(gpu, i);
                 Some(Op::Adjust { id, adj: old })
             }
+            Op::Fill { id, fill } => {
+                let old = self.set_fill(gpu, id, *fill)?;
+                Some(Op::Fill { id, fill: Box::new(old) })
+            }
+            Op::Source { id, source, tex } => self.swap_source(gpu, id, source, tex),
             Op::Style { id, style } => {
                 let i = self.index_of(id)?;
                 let old = self.set_style(i, style.map(|s| *s));
                 Some(Op::Style { id, style: old.map(Box::new) })
             }
-            Op::Profile(p) => Some(Op::Profile(std::mem::replace(&mut self.profile, p))),
+            Op::Profile(p) => Some(Op::Profile(self.swap_profile(p))),
             Op::Depth { depth, texs } => Some(self.swap_depth(gpu, depth, texs)),
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
@@ -1108,6 +1218,8 @@ impl Canvas {
                 Some(Op::Order { ids: old })
             }
             Op::Resize { w, h, texs, masks } => {
+                // Layers shrunk since are whole again before their pixels are swapped.
+                self.ensure_all_full(gpu);
                 let (ow, oh) = (self.w, self.h);
                 let mut old = Vec::with_capacity(texs.len());
                 for (id, tex) in texs {
@@ -1226,8 +1338,15 @@ impl Canvas {
         let mut ops = vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }];
         ops.extend(frames);
         if offset.is_none() {
-            ops.extend(self.scale_styles(((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt()));
+            let k = ((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt();
+            ops.extend(self.scale_styles(k));
+            ops.extend(self.scale_fills(gpu, k));
         }
+        let (kx, ky) = (w as f32 / ow as f32, h as f32 / oh as f32);
+        ops.extend(match offset {
+            Some([dx, dy]) => self.map_sources(gpu, |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
+            None => self.map_sources(gpu, |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
+        });
         self.push_history(label, ops);
     }
 
@@ -1300,7 +1419,19 @@ impl Canvas {
             }
         }
         self.set_size(gpu, nw as u32, nh as u32);
-        self.push_history(label, std::iter::once(Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks }).chain(frames).collect());
+        let mut ops = vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks }];
+        ops.extend(frames);
+        ops.extend(self.turn_fills(gpu, how));
+        let (fw, fh) = (ow as f32, oh as f32);
+        let turn = |p: [f32; 2]| match how {
+            1 => [fh - p[1], p[0]],
+            2 => [fw - p[0], fh - p[1]],
+            3 => [p[1], fw - p[0]],
+            4 => [fw - p[0], p[1]],
+            _ => [p[0], fh - p[1]],
+        };
+        ops.extend(self.map_sources(gpu, |_| true, &turn, None));
+        self.push_history(label, ops);
     }
 
     /// Selection mask from the active layer's alpha (Ctrl+click on a thumbnail).
@@ -1378,6 +1509,7 @@ impl Canvas {
         self.cancel_stroke_gpu(gpu);
         let e = self.undo.pop()?;
         self.anim_goto(gpu, e.frame);
+        self.lapse_undo(gpu, e.stroke, &e.ops);
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
             if let Some(i) = self.apply_op(gpu, op) {
@@ -1386,7 +1518,7 @@ impl Canvas {
         }
         inv.reverse();
         let frame = self.anim_sync(gpu);
-        self.redo.push(HistoryEntry { label: e.label, ops: inv, frame });
+        self.redo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
         self.revision += 1;
         Some(e.label)
@@ -1396,6 +1528,7 @@ impl Canvas {
         self.cancel_stroke_gpu(gpu);
         let e = self.redo.pop()?;
         self.anim_goto(gpu, e.frame);
+        self.lapse_undo(gpu, e.stroke, &e.ops);
         let mut inv = Vec::new();
         for op in e.ops.into_iter().rev() {
             if let Some(i) = self.apply_op(gpu, op) {
@@ -1404,7 +1537,7 @@ impl Canvas {
         }
         inv.reverse();
         let frame = self.anim_sync(gpu);
-        self.undo.push(HistoryEntry { label: e.label, ops: inv, frame });
+        self.undo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
         self.revision += 1;
         Some(e.label)
@@ -1553,13 +1686,13 @@ impl Canvas {
     /// Painting goes to the mask: the active layer has one and it is the edit target.
     pub fn painting_mask(&self) -> bool {
         // An adjustment layer has nothing else to paint on.
-        self.mask_index().is_some_and(|i| self.layers[i].mask.is_some() && (self.edit_mask || self.layers[i].adjust.is_some()))
+        self.mask_index().is_some_and(|i| self.layers[i].mask.is_some() && (self.edit_mask || self.layers[i].computed()))
     }
 
     // ---------- layer commands ----------
 
     /// Adds an empty layer where `new_slot` says, without history. Returns its index.
-    fn add_in_slot(&mut self, gpu: &Gpu, name: &str) -> usize {
+    pub(crate) fn add_in_slot(&mut self, gpu: &Gpu, name: &str) -> usize {
         let (at, parent) = self.new_slot();
         let i = self.add_layer_raw(gpu, name, None, at);
         self.layers[i].parent = parent;
@@ -1656,13 +1789,15 @@ impl Canvas {
             let (old_id, group, opacity, blend, visible, lock, clip, parent, open) =
                 (s.id, s.group, s.opacity, s.blend, s.visible, s.lock_alpha, s.clip, s.parent, s.open);
             let adjust = self.layers[j].adjust.as_deref().cloned();
-            let mut layer = match adjust {
+            let fill = self.layers[j].fill.as_deref().cloned();
+            let mut layer = match (adjust, fill) {
                 _ if group => self.create_group(gpu, &name),
-                Some(a) => self.create_adjust(gpu, &name, a),
-                None => self.create_layer(gpu, &name, None),
+                (Some(a), _) => self.create_adjust(gpu, &name, a),
+                (_, Some(f)) => self.create_fill(gpu, &name, f),
+                _ => self.create_layer(gpu, &name, None),
             };
             if !group {
-                if self.layers[j].adjust.is_none() {
+                if self.layers[j].pixels() {
                     gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
                 }
                 if let Some(m) = &self.layers[j].mask {
@@ -1680,6 +1815,7 @@ impl Canvas {
             layer.open = open;
             layer.parent = parent;
             layer.style = self.layers[j].style.as_ref().map(|s| Styled::new(s.set.clone()));
+            layer.source = self.layers[j].source.clone();
             layer.track = self.layers[j].track.as_ref().map(|t| Box::new(t.copied()));
             map.push((old_id, layer.id));
             copies.push(layer);
@@ -1929,10 +2065,14 @@ impl Canvas {
         if self.layers[i - 1].adjust.is_some() {
             return Err("The layer below is an adjustment layer; it has no pixels to merge into");
         }
+        if self.layers[i - 1].fill.is_some() {
+            return Err("The layer below is a fill layer; rasterize it first");
+        }
         self.ensure_full(gpu, i);
         self.ensure_full(gpu, i - 1);
         if self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
             self.merge_styled(gpu, i);
+            self.drop_source(i - 1);
             return Ok(());
         }
         let full = self.full();
@@ -1948,7 +2088,7 @@ impl Canvas {
             Some(a) => (cflag::ADJUST, a.shade(), a.hsl()),
             None => (0, 0, [0.0; 3]),
         };
-        let off = gpu.arena.push(&CompUniform {
+        let mut u = CompUniform {
             color: [0.0, hsl[0], hsl[1], hsl[2]],
             layer_opacity: if up.visible { up.opacity } else { 0.0 },
             stroke_opacity: 0.0,
@@ -1958,7 +2098,11 @@ impl Canvas {
             origin: [0, 0],
             clip_off: [0, 0],
             pad: [shade, up.adjust.as_ref().is_some_and(|a| a.steps()) as i32],
-        });
+        };
+        if let Some(f) = &up.fill {
+            f.setup(&mut u, self.w, self.h);
+        }
+        let off = gpu.arena.push(&u);
         let bind = self.comp_bind(gpu, &lo.tex.view, &up.tex.view, Some(&lo.tex.view), up.live_mask().map(|m| &m.view));
         let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h, self.depth);
         {
@@ -1976,6 +2120,7 @@ impl Canvas {
         self.layers[i - 1].rev += 1;
         self.full_dirty = true;
         self.push_history("Merge down", vec![snap, Op::Insert { index: i, layer: Box::new(upper) }]);
+        self.drop_source(i - 1);
         Ok(())
     }
 
@@ -2031,8 +2176,7 @@ impl Canvas {
             return self.qm_begin(gpu, style);
         }
         self.ensure_active_full(gpu);
-        let i = if self.painting_mask() { self.mask_index() } else { self.paint_index() };
-        let Some(i) = i else { return false };
+        let Some(i) = self.stroke_index() else { return false };
         let layer = &self.layers[i];
         if !self.shows(i) {
             return false;
@@ -2045,6 +2189,7 @@ impl Canvas {
         let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants, self.depth);
         let dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra, dual });
+        self.lapse_begin(gpu, None);
         true
     }
 
@@ -2090,6 +2235,7 @@ impl Canvas {
         let style = StrokeStyle::plain([0.0; 3], 0.0, false);
         let smudge = Smudge { orig, tmp, tmp_size, last: None, strength, paint, travel: 0.0, clone, tone: None };
         self.stroke = Some(ActiveStroke { style, layer: id, on_mask: false, bounds: IRect::EMPTY, mask_full: false, smudge: Some(smudge), extra: None, dual: None });
+        self.lapse_begin(gpu, Some((strength, paint, clone)));
         true
     }
 
@@ -2111,6 +2257,7 @@ impl Canvas {
 
     pub fn add_stamps(&mut self, gpu: &mut Gpu, stamps: &[StampInstance]) {
         if self.smudging() && self.toning().is_none() {
+            self.lapse_smudge(stamps);
             self.smudge_stamps(gpu, stamps);
             return;
         }
@@ -2126,13 +2273,19 @@ impl Canvas {
         for s in &self.pending[start..] {
             st.bounds.add_circle(s.pos[0], s.pos[1], s.radius);
         }
+        self.lapse_dabs(start);
     }
 
     /// The second tip's dabs of a dual brush, drained from `stamps`.
     pub fn add_second(&mut self, stamps: &mut Vec<StampInstance>) {
         let radial = self.radial;
         match self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
-            Some(d) => d.add(stamps, radial),
+            Some(d) => {
+                let start = d.add(stamps, radial);
+                if let Some(l) = self.lapse.as_mut() {
+                    l.second_dabs(&d.pending[start..]);
+                }
+            }
             None => stamps.clear(),
         }
     }
@@ -2276,6 +2429,7 @@ impl Canvas {
         if let Some(st) = self.stroke.take() {
             self.pending.clear();
             self.mark_dirty(st.bounds);
+            self.lapse_ending(false);
         }
     }
 
@@ -2303,6 +2457,12 @@ impl Canvas {
 
     /// Bakes the stroke mask into its layer and records the undo step.
     pub fn end_stroke(&mut self, gpu: &mut Gpu, label: &'static str) {
+        self.lapse_ending(true);
+        self.commit_stroke(gpu, label);
+        self.lapse_ending(false);
+    }
+
+    fn commit_stroke(&mut self, gpu: &mut Gpu, label: &'static str) {
         let mut enc = gpu.encoder("commit stroke");
         self.flush_stamps(gpu, &mut enc);
         let Some(st) = self.stroke.take() else {
@@ -2360,7 +2520,7 @@ impl Canvas {
     /// Fills (or erases) the whole selection, or the whole layer without one.
     pub fn apply_full(&mut self, gpu: &mut Gpu, style: StrokeStyle, label: &'static str) {
         self.ensure_active_full(gpu);
-        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
+        let Some(layer) = self.stroke_index().map(|i| &self.layers[i]) else { return };
         let bounds = self.sel_clip(self.full());
         let on_mask = self.painting_mask();
         self.stroke = Some(ActiveStroke { style, layer: layer.id, on_mask, bounds, mask_full: true, smudge: None, extra: None, dual: None });
@@ -2370,7 +2530,7 @@ impl Canvas {
     /// Commits a coverage mask (0..1 per pixel, row major over `r`) in the given style.
     pub fn apply_mask(&mut self, gpu: &mut Gpu, r: IRect, coverage: &[f32], style: StrokeStyle, label: &'static str) {
         self.ensure_active_full(gpu);
-        let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
+        let Some(layer) = self.stroke_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let mut enc = gpu.encoder("mask upload");
         gpu::clear_pass(&mut enc, &self.mask.view, wgpu::Color::TRANSPARENT);
@@ -2420,11 +2580,12 @@ impl Canvas {
         }
     }
 
-    /// A layer's pixels as shown: the filter or transform preview stands in for its layer.
-    pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> &'a wgpu::TextureView {
+    /// A layer's pixels as shown and where they start: the filter or transform preview,
+    /// always as large as the document, stands in for its layer.
+    pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> (&'a wgpu::TextureView, [i32; 2]) {
         match (&self.scratch, self.preview == Some(l.id)) {
-            (Some(s), true) => &s.view,
-            _ => &l.tex.view,
+            (Some(s), true) => (&s.view, [0, 0]),
+            _ => (&l.tex.view, l.origin),
         }
     }
 
@@ -2569,6 +2730,10 @@ impl Canvas {
                 pad: [0, 0],
             },
         };
+        let mut u = u;
+        if let Some(f) = &layer.fill {
+            f.setup(&mut u, self.w, self.h);
+        }
         (u, lmask)
     }
 
@@ -2582,7 +2747,7 @@ impl Canvas {
                 Node::Layer(li) | Node::Fx(li, _) => {
                     let layer = &self.layers[*li];
                     let (mut u, mut lmask) = self.layer_uniform(layer);
-                    let (mut view, mut at) = (self.shown(layer), layer.origin);
+                    let (mut view, mut at) = self.shown(layer);
                     // With a style the stroke and the mask are already in its pictures.
                     let fx = if let Node::Fx(_, s) = node { self.style_behind(*li, *s) } else { None };
                     if let Some(p) = fx.map(|(p, _)| p).or_else(|| layer.style.as_ref().and_then(|s| s.front())) {
@@ -2601,12 +2766,12 @@ impl Canvas {
                             u.offset = [at[0] + off[0], at[1] + off[1]];
                         }
                     }
-                    let base_i = self.clip_base(*li);
-                    let base = base_i.map(|b| self.shown(&self.layers[b]));
-                    if let Some(b) = base_i {
+                    let base = self.clip_base(*li).map(|b| {
+                        let (view, org) = self.shown(&self.layers[b]);
                         u.flags |= cflag::CLIP;
-                        u.clip_off = self.layers[b].origin;
-                    }
+                        u.clip_off = org;
+                        view
+                    });
                     if lmask.is_some() {
                         u.flags |= cflag::LMASK;
                     }
@@ -2630,10 +2795,10 @@ impl Canvas {
                         flags: if base.is_some() { cflag::CLIP } else { 0 },
                         offset: origin,
                         origin: [0, 0],
-                        clip_off: base.map_or([0, 0], |b| b.origin),
+                        clip_off: base.map_or([0, 0], |b| self.shown(b).1),
                         pad: [0, 0],
                     };
-                    (view, base.map(|b| self.shown(b)), u, None)
+                    (view, base.map(|b| self.shown(b).0), u, None)
                 }
                 Node::Group(gi, kids) => {
                     let fi = self.compose(gpu, enc, kids, level + 1, region);
@@ -2731,6 +2896,8 @@ impl Canvas {
             self.layers[i].rev += 1;
         }
         drop(tmp);
+        let ids: Vec<u64> = (self.block_start(top)..=top).map(|j| self.layers[j].id).collect();
+        snaps.extend(self.map_sources(gpu, |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
         self.push_history(label, snaps);
     }
 
@@ -3076,9 +3243,6 @@ impl Canvas {
         }
         gpu.write_raw(&src.texture, 0, 0, rw, rh, &px);
         drop(px);
-        if self.scratch.is_none() {
-            self.scratch = Some(Tex::layer(&gpu.device, "transform preview", self.w, self.h, d));
-        }
         let center = [(rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5];
         // Only the part of the selection inside the lifted box, so it can follow along.
         let sel_mask = self.sel.as_ref().map(|s| {
@@ -3102,12 +3266,21 @@ impl Canvas {
             quad: [[0.0; 2]; 4],
             mesh: [[0.0; 2]; 16],
             sel_mask,
+            sourced: false,
         };
         x.quad = x.corners();
         self.xform = Some(x);
+        self.start_preview(gpu, id);
+        true
+    }
+
+    /// Shows the transform in place of layer `id` from now on.
+    pub(crate) fn start_preview(&mut self, gpu: &Gpu, id: u64) {
+        if self.scratch.is_none() {
+            self.scratch = Some(Tex::layer(&gpu.device, "transform preview", self.w, self.h, self.depth));
+        }
         self.preview = Some(id);
         self.update_transform();
-        true
     }
 
     /// Marks the transform preview for redrawing (once per frame, however many pen
@@ -3156,6 +3329,9 @@ impl Canvas {
         self.preview = None;
         self.full_dirty = true;
         let Some(scratch) = self.scratch.take() else { return };
+        if x.sourced {
+            return self.apply_source_transform(gpu, x, scratch);
+        }
         if x.identity() {
             return;
         }
@@ -3299,8 +3475,17 @@ impl Canvas {
 
     /// The layer being painted on is always whole.
     pub fn ensure_active_full(&mut self, gpu: &Gpu) {
-        if let Some(i) = self.paint_index() {
-            self.ensure_full(gpu, i);
+        if self.layers.get(self.active).is_some_and(|l| l.pixels()) {
+            self.ensure_full(gpu, self.active);
+        }
+    }
+
+    /// Layer `i` was merged into: it is plain pixels now, as part of the last step.
+    fn drop_source(&mut self, i: usize) {
+        let Some(source) = self.layers[i].source.take() else { return };
+        let op = Op::Source { id: self.layers[i].id, source: Some(source), tex: None };
+        if let Some(e) = self.undo.last_mut() {
+            e.ops.push(op);
         }
     }
 
@@ -3375,7 +3560,7 @@ impl Canvas {
             self.settle(gpu);
             gpu.read_raw(&self.comp[self.final_idx].texture, x as u32, y as u32, 1, 1)
         } else {
-            let l = &self.layers[self.paint_index()?];
+            let l = self.layers.get(self.active).filter(|l| l.pixels())?;
             gpu.read_raw(&l.tex.texture, x as u32, y as u32, 1, 1)
         };
         let [r, g, b, a] = self.depth.get(&px);

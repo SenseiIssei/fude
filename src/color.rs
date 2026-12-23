@@ -54,17 +54,29 @@ pub fn short_name(p: &DocProfile) -> String {
 impl Canvas {
     /// The numbers stay, they mean other colours from now on.
     pub fn assign_profile(&mut self, p: DocProfile) {
-        let old = std::mem::replace(&mut self.profile, p);
+        let old = self.swap_profile(p);
         self.push_history("Assign profile", vec![Op::Profile(old)]);
     }
 
-    /// The colours stay, every layer's numbers are converted. One layer at a time is in
+    /// The colours stay, every layer's numbers are converted, all drawings of animated
+    /// layers and the colours of styles, fills and shapes too. One layer at a time is in
     /// memory, and only the painted part of it goes to the history.
-    pub fn convert_profile(&mut self, gpu: &Gpu, p: DocProfile, intent: Intent, bpc: bool) -> Result<(), String> {
+    pub fn convert_profile(&mut self, gpu: &mut Gpu, p: DocProfile, intent: Intent, bpc: bool) -> Result<(), String> {
         let t = Transform::new(&icc::or_srgb(&self.profile), &icc::or_srgb(&p), intent, bpc)?;
         let mut ops = Vec::new();
+        // The drawings of an animation that are not shown right now.
+        let w = self.w;
+        let frames = if t.is_identity() {
+            None
+        } else {
+            self.anim_map(gpu, None, w, &mut |_, mut px| {
+                t.premul8(&mut px);
+                px
+            })
+        };
         for i in 0..self.layers.len() {
-            if t.is_identity() || !self.layers[i].pixels() {
+            // Shapes are drawn again in their new colours.
+            if t.is_identity() || !self.layers[i].pixels() || matches!(self.layers[i].source.as_deref(), Some(crate::source::Source::Vector(_))) {
                 continue;
             }
             let mut px = self.read_raw(gpu, i);
@@ -79,7 +91,11 @@ impl Canvas {
             gpu.queue.submit(std::iter::once(enc.finish()));
             self.upload_layer(gpu, i, &px);
         }
-        ops.push(Op::Profile(std::mem::replace(&mut self.profile, p)));
+        ops.extend(frames);
+        if !t.is_identity() {
+            ops.extend(self.convert_settings(gpu, &t));
+        }
+        ops.push(Op::Profile(self.swap_profile(p)));
         self.push_history("Convert to profile", ops);
         Ok(())
     }
@@ -568,7 +584,7 @@ impl App {
             self.say(format!("Assigned {name}"));
             return;
         };
-        match self.canvas.convert_profile(&self.gpu, p, intent, bpc) {
+        match self.canvas.convert_profile(&mut self.gpu, p, intent, bpc) {
             Ok(()) => {
                 let adj = self.canvas.layers.iter().any(|l| l.adjust.is_some());
                 self.say(format!("Converted to {name}{}", if adj { ". Adjustment layers keep their settings and can look slightly different" } else { "" }));

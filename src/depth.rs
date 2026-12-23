@@ -231,6 +231,14 @@ fn hash(px: &[u8]) -> u64 {
 pub const ANIMATED: &str = "Animation works in 8 bit. Stop animating the layers first (timeline)";
 
 impl Canvas {
+    /// `copy_pixels` as straight 8 bit RGBA, for pictures that leave the document.
+    pub fn copy_straight(&mut self, gpu: &mut Gpu, merged: bool) -> Option<(IRect, Vec<u8>)> {
+        let (r, px) = self.copy_pixels(gpu, merged)?;
+        let mut px = self.depth.converted(px, Depth::U8);
+        crate::io::unpremultiply(&mut px);
+        Some((r, px))
+    }
+
     /// The bit depth of every layer as one undo step. The numbers keep their meaning, the
     /// profile stays. Works on the graphics card, layer by layer.
     pub fn convert_depth(&mut self, gpu: &mut Gpu, to: Depth) -> Result<(), &'static str> {
@@ -286,6 +294,10 @@ impl Canvas {
             let l = &mut self.layers[i];
             old.push((id, std::mem::replace(&mut l.tex, tex), std::mem::replace(&mut l.origin, origin)));
             l.rev += 1;
+            // The file may have changed since these pixels were made.
+            if let Some(crate::source::Source::File(f)) = l.source.as_deref_mut() {
+                f.stale = true;
+            }
         }
         let was = self.depth;
         self.set_depth(gpu, depth);
@@ -299,6 +311,7 @@ impl Canvas {
         self.style_tmp = None;
         for i in 0..self.layers.len() {
             self.write_adjust(gpu, i);
+            self.write_fill(gpu, i);
             if let Some(s) = &mut self.layers[i].style {
                 s.free();
             }

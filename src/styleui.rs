@@ -9,7 +9,7 @@ use crate::style::{self, Fx, Style};
 use crate::theme::{self, Btn, Tip};
 use crate::ui::{c32, tool_dialog};
 
-fn percent(ui: &mut Ui, v: &mut f32, text: &str) {
+pub(crate) fn percent(ui: &mut Ui, v: &mut f32, text: &str) {
     ui.add(egui::Slider::new(v, 0.0..=1.0).text(text).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
 }
 
@@ -35,7 +35,7 @@ fn fx_settings(ui: &mut Ui, k: usize, f: &mut Fx, fg: [f32; 3]) {
             f.color = fg;
         }
     });
-    ui.spacing_mut().slider_width = 150.0;
+    ui.spacing_mut().slider_width = 140.0;
     percent(ui, &mut f.opacity, "Opacity");
     if k == style::OVERLAY {
         return;
@@ -76,9 +76,12 @@ fn style_body(ui: &mut Ui, set: &mut Style, sel: &mut usize, fg: [f32; 3]) -> Bt
                 });
             }
         });
+        ui.add_space(10.0);
         ui.vertical(|ui| {
             // One height for every effect, so the window does not jump.
-            ui.set_min_size(vec2(250.0, 170.0));
+            ui.set_min_size(vec2(270.0, 190.0));
+            // Which effect these settings belong to.
+            ui.label(egui::RichText::new(style::NAMES[*sel]).strong());
             ui.add_enabled_ui(set.fx[*sel].on, |ui| fx_settings(ui, *sel, &mut set.fx[*sel], fg));
         });
     });
@@ -89,7 +92,7 @@ impl App {
     /// Opens the style window for the active layer.
     fn open_style(&mut self) {
         let Some(i) = self.canvas.style_index() else {
-            self.say("Layer styles need a layer with pixels");
+            self.say("Layer styles need a pixel or fill layer");
             return;
         };
         let l = &self.canvas.layers[i];
@@ -104,7 +107,7 @@ impl App {
     pub(crate) fn style_dialog(&mut self, ctx: &egui::Context, set: &mut Style, sel: &mut usize) -> bool {
         let before = set.clone();
         let fg = self.color;
-        let (closed, b) = tool_dialog(ctx, "layerstyle", "Layer style", 420.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| style_body(ui, set, sel, fg));
+        let (closed, b) = tool_dialog(ctx, "layerstyle", "Layer style", 470.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| style_body(ui, set, sel, fg));
         match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
             Btn::Primary => {
                 self.style_done(true);
@@ -153,7 +156,7 @@ impl App {
             Action::PasteStyle => match self.style_clip.as_deref().cloned() {
                 Some(s) => {
                     if !self.canvas.apply_style(Some(s), "Paste layer style") {
-                        self.say("Layer styles need a layer with pixels");
+                        self.say("Layer styles need a pixel or fill layer");
                     }
                 }
                 None => self.say("Copy a layer style first"),
@@ -171,7 +174,9 @@ impl App {
                 None => self.say(NO_STYLE),
             },
             Action::RasterizeStyle => {
-                if !self.canvas.rasterize_style(&mut self.gpu) {
+                if self.canvas.active_layer().is_some_and(|l| l.track.is_some()) {
+                    self.say("Only the frame shown would keep its effects. Stop animating the layer first (timeline)");
+                } else if !self.canvas.rasterize_style(&mut self.gpu) {
                     self.say(NO_STYLE);
                 }
             }
@@ -196,15 +201,5 @@ impl App {
                 self.item(ui, "Rasterize", "", Action::RasterizeStyle);
             }
         });
-    }
-
-    /// Bakes styles and masks into the pixels for OpenRaster, which knows neither.
-    pub(crate) fn bake_for_ora(&mut self, doc: &mut crate::io::DocData) {
-        for i in 0..doc.layers.len().min(self.canvas.layers.len()) {
-            if self.canvas.layers[i].style.as_ref().is_some_and(|s| s.set.live()) {
-                doc.layers[i].rgba = self.canvas.read_styled(&mut self.gpu, i);
-                doc.layers[i].mask = None;
-            }
-        }
     }
 }

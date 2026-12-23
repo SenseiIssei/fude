@@ -67,7 +67,9 @@ Painting and files:
 ## Later
 
 - [ ] Linux and macOS
-- [ ] Fill layers, vector layers, file layers
+- [x] Fill layers: colour, gradient, pattern
+- [x] File layers: linked pictures that follow their file
+- [x] Shape layers: lines, shapes and curves edited with the path tool
 - [x] 16 and 32 bit per channel
 - [x] CMYK export and import
 - [x] Ellipse, curve and ruler assistants, wrap around mode
@@ -75,7 +77,7 @@ Painting and files:
 - [x] Dual brush and texture modes, also from .abr files
 - [x] Colour range selection
 - [x] Content aware fill with classic patch matching
-- [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
+- [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing

@@ -337,6 +337,16 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.line_segment([at(0.1, 0.43), at(0.85, 0.48)], s);
             p.add(Shape::line(vec![at(0.88, 0.62), at(0.8, 0.78), at(0.88, 0.9), at(0.96, 0.78), at(0.88, 0.62)], s));
         }
+        Tool::Path => {
+            // A curve between two points, with a handle.
+            let c = [at(0.12, 0.86), at(0.12, 0.3), at(0.5, 0.16), at(0.88, 0.2)];
+            p.add(egui::epaint::CubicBezierShape::from_points_stroke(c, false, Color32::TRANSPARENT, s));
+            p.line_segment([at(0.42, 0.62), at(0.88, 0.2)], s);
+            p.circle_stroke(at(0.36, 0.68), r.width() * 0.08, s);
+            for q in [c[0], c[3]] {
+                p.rect_filled(Rect::from_center_size(q, r.size() * 0.2), CornerRadius::ZERO, col);
+            }
+        }
         Tool::Shape => {
             p.line_segment([at(0.06, 0.94), at(0.5, 0.5)], s);
             p.rect_stroke(Rect::from_min_max(at(0.44, 0.08), at(0.94, 0.58)), CornerRadius::same(1), s, StrokeKind::Middle);

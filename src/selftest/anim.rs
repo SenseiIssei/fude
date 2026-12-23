@@ -10,12 +10,32 @@ use crate::timeline::Act;
 /// What the whole animation looks like: frame, range and a checksum of every frame.
 type Look = (u32, u32, u32, Vec<u32>);
 
+/// Processor time this thread has used, in ms. Other programs do not add to it.
+#[cfg(windows)]
+pub(super) fn thread_ms() -> f32 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [a, b, kernel, user] = &mut t;
+    // SAFETY: a handle to this thread and four places to write to.
+    unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) };
+    t[2..].iter().map(|t| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f32 / 1e4).sum()
+}
+
+#[cfg(not(windows))]
+pub(super) fn thread_ms() -> f32 {
+    0.0
+}
+
 impl App {
     pub(super) fn animation(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.anim_steps(r, check);
         self.anim_document(r, check);
         self.onion_skin(dir, r, check);
         self.anim_files(dir, r, check);
+        self.anim_colors(dir, r, check);
+        self.anim_styles(dir, r, check);
+        self.anim_kinds(dir, r, check);
         self.anim_play(dir, r, check);
         self.anim_ui(dir, r, check);
         self.stop_playing();
@@ -26,12 +46,12 @@ impl App {
         self.fit_view();
     }
 
-    fn time(&mut self, a: Act) {
+    pub(super) fn time(&mut self, a: Act) {
         self.actions.push(Action::Time(a));
         self.test_frame();
     }
 
-    fn cmd(&mut self, c: Cmd) {
+    pub(super) fn cmd(&mut self, c: Cmd) {
         self.time(Act::Cmd(c));
     }
 
@@ -57,7 +77,7 @@ impl App {
     }
 
     /// Paints a square in its own place and colour.
-    fn mark(&mut self, n: u32) {
+    pub(super) fn mark(&mut self, n: u32) {
         let x = (n % 7) as f32 * 32.0 + 8.0;
         let y = (n / 7) as f32 * 32.0 + 8.0;
         self.fill_rect([x, y], [x + 24.0, y + 24.0], [0.9 - n as f32 * 0.05, 0.1 + n as f32 * 0.05, 0.4]);
@@ -281,7 +301,7 @@ impl App {
         );
     }
 
-    fn wait_export(&mut self) -> String {
+    pub(super) fn wait_export(&mut self) -> String {
         let t0 = Instant::now();
         self.status.clear();
         while !self.status.starts_with("Export") && t0.elapsed().as_secs() < 30 {
@@ -343,7 +363,7 @@ impl App {
         }
         self.canvas.anim_goto(&self.gpu, 2);
         let _ = std::fs::remove_dir_all(dir.join("walk"));
-        self.start_export(dir.join("walk.png"), Kind::Png, 100);
+        self.start_export(dir.join("walk.png"), Kind::Png, 100, None);
         let said = self.wait_export();
         let files = std::fs::read_dir(dir.join("walk")).map_or(0, |d| d.count());
         let good = wanted.iter().enumerate().filter(|(k, w)| image::open(dir.join(format!("walk/walk_{:04}.png", k + 1))).is_ok_and(|i| i.into_rgba8().as_raw() == *w)).count();
@@ -353,9 +373,9 @@ impl App {
             said.starts_with("Exported") && files == wanted.len() && good == files && back && !self.exporting() && matches!(self.dialog, crate::app::Dialog::None),
             &format!("animation: PNG sequence has every timeline frame, held ones too ({good} of {} right), the frame shown stays ({back})", wanted.len()),
         );
-        self.start_export(dir.join("walk.gif"), Kind::Gif, 100);
+        self.start_export(dir.join("walk.gif"), Kind::Gif, 100, None);
         let gif = self.wait_export();
-        self.start_export(dir.join("walk-apng.png"), Kind::Apng, 50);
+        self.start_export(dir.join("walk-apng.png"), Kind::Apng, 50, None);
         let apng = self.wait_export();
         let g = std::fs::read(dir.join("walk.gif")).unwrap_or_default();
         let a = std::fs::read(dir.join("walk-apng.png")).unwrap_or_default();
@@ -366,7 +386,7 @@ impl App {
             &format!("animation: GIF ({} bytes) and animated PNG at half size ({} bytes, {first:?}) are written", g.len(), a.len()),
         );
         // Esc in the middle.
-        self.start_export(dir.join("cancelled.gif"), Kind::Gif, 100);
+        self.start_export(dir.join("cancelled.gif"), Kind::Gif, 100, None);
         self.test_frame();
         let running = self.exporting();
         let _ = self.shot(&dir.join("export-running.png"));
@@ -381,6 +401,258 @@ impl App {
         let _ = self.shot(&dir.join("export-dialog.png"));
         self.dialog = crate::app::Dialog::None;
         self.test_frame();
+    }
+
+    /// The picture of every frame, straight colours.
+    fn frames_seen(&mut self) -> Vec<Vec<u8>> {
+        let Some(a) = self.canvas.anim.as_deref().cloned() else { return Vec::new() };
+        let all = (0..=a.end)
+            .map(|f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                let mut px = self.canvas.read_composite(&mut self.gpu);
+                crate::io::unpremultiply(&mut px);
+                px
+            })
+            .collect();
+        self.canvas.anim_goto(&self.gpu, a.frame);
+        all
+    }
+
+    /// Converting to a colour profile reaches every drawing, and exports say what their
+    /// colours mean.
+    fn anim_colors(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::frames::Kind;
+        use crate::icc::{self, Intent};
+        self.new_document(256, 192, None);
+        self.test_frame();
+        for n in 0..5 {
+            if n > 0 {
+                self.cmd(Cmd::New);
+            }
+            // The fourth drawing stays empty.
+            if n != 3 {
+                self.mark(n);
+            }
+        }
+        self.cmd(Cmd::Duplicate);
+        self.time(Act::Goto(2));
+        let before = self.frames_seen();
+        let adobe = icc::builtin(2);
+        let mut want = before.clone();
+        for px in &mut want {
+            let _ = icc::convert_straight(px, &None, &adobe);
+        }
+        let ok = self.canvas.convert_profile(&mut self.gpu, adobe.clone(), Intent::Relative, true).is_ok();
+        self.test_frame();
+        let off = |a: &[Vec<u8>], b: &[Vec<u8>]| a.iter().flatten().zip(b.iter().flatten()).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(255);
+        let after = self.frames_seen();
+        let (diff, moved) = (off(&after, &want), off(&after, &before));
+        self.act(Action::Undo);
+        let undone = self.frames_seen() == before && self.canvas.profile.is_none();
+        self.act(Action::Redo);
+        let redone = self.frames_seen() == after && self.canvas.profile == adobe;
+        check(
+            r,
+            ok && diff <= 1 && moved > 5 && undone && redone,
+            &format!("animation: converting to a colour profile converts every drawing, in one step (off by {diff}, changed by {moved}, undo {undone}, redo {redone})"),
+        );
+        let _ = std::fs::remove_dir_all(dir.join("adobe"));
+        self.start_export(dir.join("adobe.png"), Kind::Png, 100, None);
+        self.wait_export();
+        self.start_export(dir.join("adobe-apng.png"), Kind::Apng, 100, None);
+        self.wait_export();
+        self.start_export(dir.join("adobe.gif"), Kind::Gif, 100, None);
+        self.wait_export();
+        let mut good = 0;
+        for (n, w) in after.iter().enumerate() {
+            let p = dir.join(format!("adobe/adobe_{:04}.png", n + 1));
+            let says = crate::io::import_image(&p).is_ok_and(|i| i.color.profile == adobe);
+            good += (says && image::open(&p).is_ok_and(|i| i.into_rgba8().as_raw() == w)) as usize;
+        }
+        let film = crate::io::import_image(&dir.join("adobe-apng.png")).is_ok_and(|i| i.color.profile == adobe);
+        // The first square's colour, as sRGB again, stands in the GIF's colour table.
+        let at = (20 * 256 + 20) * 4;
+        let gif = std::fs::read(dir.join("adobe.gif")).unwrap_or_default();
+        let has = |c: &[u8]| gif.windows(3).any(|w| w.iter().zip(c).all(|(a, b)| a.abs_diff(*b) <= 2));
+        let table = has(&before[0][at..at + 3]);
+        check(
+            r,
+            good == after.len() && film && table,
+            &format!("animation: exports carry the colour profile ({good} of {} PNG files, animated PNG {film}), a GIF is turned into sRGB ({table})", after.len()),
+        );
+    }
+
+    /// Layer styles, masks and adjustment layers follow the frames.
+    /// Fill, file and shape layers have no frames of their own, but stand still between
+    /// animated layers and can be turned into pixels that do.
+    fn anim_kinds(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::fill::Fill;
+        use crate::vector::{Path as Shape, Vector};
+        let file = dir.join("still.png");
+        let _ = image::save_buffer(&file, &[90u8, 160, 30, 255].repeat(64 * 64), 64, 64, image::ExtendedColorType::Rgba8);
+        let mut bad = Vec::new();
+        for kind in ["fill", "file", "shape"] {
+            self.new_document(256, 192, Some([1.0; 3]));
+            self.test_frame();
+            match kind {
+                "fill" => self.canvas.add_fill(&self.gpu, Fill::Color([0.2, 0.4, 0.6])),
+                "file" => self.place_file(&file),
+                _ => {
+                    let v = Vector { paths: vec![Shape::rect([60.0, 60.0], [200.0, 150.0])], fill_on: true, fill: [0.6, 0.2, 0.3], ..Default::default() };
+                    self.canvas.add_vector(&self.gpu, v);
+                }
+            }
+            self.test_frame();
+            let still = self.canvas.active;
+            let steps = self.canvas.undo.len();
+            for c in [Cmd::Animate, Cmd::New, Cmd::Duplicate] {
+                self.status.clear();
+                self.cmd(c);
+                if !self.status.contains("Rasterize") || self.canvas.anim.is_some() || self.canvas.undo.len() != steps {
+                    bad.push(format!("{kind}: {c:?} says {:?}", self.status));
+                }
+            }
+            // An animated layer above that shows only where the still one is.
+            let base = self.comp_px(128, 96);
+            self.act(Action::NewLayer);
+            self.fill_rect([100.0, 0.0], [160.0, 192.0], [0.0; 3]);
+            self.cmd(Cmd::New);
+            self.act(Action::ToggleClip);
+            let seen = [0, 1].map(|f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                (self.comp_px(128, 96), self.comp_px(128, 4))
+            });
+            let outside = if kind == "fill" { [0, 0, 0, 255] } else { [255; 4] };
+            if seen[0] != ([0, 0, 0, 255], outside) || seen[1].0 != base {
+                bad.push(format!("{kind}: frames show {seen:?}, {base:?} below"));
+            }
+            // As pixels it can have frames.
+            self.canvas.active = still;
+            self.act(Action::RasterizeLayer);
+            self.cmd(Cmd::New);
+            let framed = self.canvas.active_layer().is_some_and(|l| l.track.is_some());
+            let at = self.canvas.anim.as_ref().map_or(0, |a| a.frame);
+            let empty = self.layer_px(128, 96)[3] == 0;
+            self.canvas.anim_goto(&self.gpu, 0);
+            if !framed || at == 0 || !empty || self.layer_px(128, 96)[3] != 255 {
+                bad.push(format!("{kind}: rasterized frames {framed} {at} {empty}"));
+            }
+        }
+        check(r, bad.is_empty(), &format!("animation: fill, file and shape layers stand still, say so, carry clipped frames and get frames once rasterized ({bad:?})"));
+        // Turning a style into pixels would reach only the drawing shown.
+        self.canvas.apply_style(Some(crate::style::Style { on: true, ..Default::default() }), "Layer style");
+        let mut s = crate::style::Style::default();
+        s.fx[crate::style::STROKE].on = true;
+        self.canvas.apply_style(Some(s), "Layer style");
+        self.status.clear();
+        self.act(Action::RasterizeStyle);
+        let kept = self.canvas.active_style().is_some() && self.status.contains("Stop animating");
+        check(r, kept, &format!("animation: a style on an animated layer is not turned into pixels of one frame ({})", self.status));
+    }
+
+    fn anim_styles(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::anim::Ready;
+        use crate::style;
+        self.new_document(256, 192, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.fit_view();
+        self.act(Action::NewLayer);
+        for n in 0..6 {
+            if n > 0 {
+                self.cmd(Cmd::New);
+            }
+            if n != 4 {
+                self.mark(n * 3);
+                self.mark(n * 3 + 8);
+            }
+        }
+        let mut s = style::Style::default();
+        for k in 0..style::COUNT {
+            s.fx[k].on = true;
+            s.fx[k].size = s.fx[k].size.clamp(3.0, 9.0);
+        }
+        s.fx[style::OVERLAY].opacity = 0.4;
+        self.canvas.apply_style(Some(s), "Layer style");
+        let animated = self.canvas.active;
+        self.canvas.add_adjust(&self.gpu, crate::adjust::Adjust::HueSat([70.0, 20.0, 0.0]));
+        self.canvas.add_adjust(&self.gpu, crate::adjust::Adjust::Posterize(9.0));
+        self.act(Action::ToggleClip);
+        self.canvas.active = animated;
+        let window = |app: &mut App| {
+            let t = app.test_frame();
+            let q = app.canvas_rect.get();
+            let k = app.ctx.pixels_per_point();
+            let v = [q.min.x, q.min.y, q.width(), q.height()].map(|v| (v * k) as u32);
+            app.gpu.read_rgba(&t.texture, v[0] + 30, v[1] + 30, v[2] - 60, v[3] - 60)
+        };
+        // Everything made again from nothing.
+        let anew = |app: &mut App| {
+            for l in &mut app.canvas.layers {
+                l.style.iter_mut().for_each(|s| s.free());
+            }
+            app.canvas.mark_all_dirty();
+        };
+        for masked in [false, true] {
+            if masked {
+                self.apply_selection(crate::raster::ellipse_poly([10.0, 5.0], [200.0, 150.0]), crate::raster::SelMode::Replace);
+                self.act(Action::AddMask);
+                self.act(Action::Deselect);
+            }
+            let end = self.canvas.anim.as_ref().map_or(0, |a| a.end);
+            let mut want = Vec::new();
+            for f in 0..=end {
+                self.canvas.anim_goto(&self.gpu, f);
+                anew(self);
+                want.push(self.canvas.read_composite(&mut self.gpu));
+            }
+            // Out of order, back and forth, without starting over.
+            let wrong = [0, 4, 1, 5, 3, 2, 4, 0].into_iter().filter(|&f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                self.canvas.read_composite(&mut self.gpu) != want[f as usize]
+            });
+            let wrong: Vec<u32> = wrong.collect();
+            // As playback shows them, in the window.
+            self.canvas.anim_goto(&self.gpu, 0);
+            for _ in 0..20 {
+                self.test_frame();
+            }
+            let mut ready = Ready::default();
+            let mut played = Vec::new();
+            for f in (1..=end).chain(0..=end) {
+                while self.canvas.play_prepare(&self.gpu, &mut ready) {}
+                self.canvas.play_show(&self.gpu, f, &mut ready);
+                let a = window(self);
+                anew(self);
+                if a != window(self) {
+                    played.push(f);
+                }
+            }
+            let differ = want.windows(2).all(|w| w[0] != w[1]);
+            check(
+                r,
+                wrong.is_empty() && played.is_empty() && differ,
+                &format!("animation: layer style{} and adjustment layers follow every frame, stepping and playing (wrong {wrong:?}, {played:?}, all different {differ})", if masked { ", mask" } else { "" }),
+            );
+            let name = if masked { "styled-mask" } else { "styled" };
+            let _ = std::fs::remove_dir_all(dir.join(name));
+            self.start_export(dir.join(format!("{name}.png")), crate::frames::Kind::Png, 100, None);
+            self.wait_export();
+            let good = want.iter_mut().enumerate().filter_map(|(n, w)| {
+                crate::io::unpremultiply(w);
+                image::open(dir.join(format!("{name}/{name}_{:04}.png", n + 1))).ok().filter(|i| i.to_rgba8().as_raw() == w)
+            });
+            let good = good.count();
+            check(r, good == want.len(), &format!("animation: exported with style{} and adjustment layers ({good} of {} frames right)", if masked { ", mask" } else { "" }, want.len()));
+        }
+        let _ = self.shot(&dir.join("anim-styled.png"));
+        self.canvas.anim_goto(&self.gpu, 0);
+        let hist = |app: &mut App| (app.histogram_of(), app.histogram_now());
+        let first = hist(self);
+        self.time(Act::Goto(2));
+        let other = hist(self);
+        self.time(Act::Goto(0));
+        let back = hist(self);
+        check(r, first.0 != other.0 && first.1 != other.1 && first.0 == back.0 && first.1 == back.1, "animation: the histogram belongs to the frame shown");
     }
 
     /// Playback on a large canvas: the right frames at the right time, within its memory.
@@ -416,20 +688,25 @@ impl App {
         let rev = self.canvas.revision;
         self.time(Act::First);
         self.cmd(Cmd::Fps(24));
+        let said = self.status_text().starts_with("Frame ");
         self.time(Act::Play);
+        let quiet = self.status_text().is_empty();
         let (t0, mut seen, mut most, mut wrong, mut due) = (Instant::now(), Vec::new(), 0, 0, 0);
         let mut slow = std::time::Duration::ZERO;
+        let (mut rounds, mut idle, cpu) = (0, 0.0, thread_ms());
         while t0.elapsed() - slow < std::time::Duration::from_millis(1500) {
             self.test_frame();
+            rounds += 1;
             let f = self.canvas.anim.as_ref().map_or(0, |a| a.frame);
             if seen.last() != Some(&f) {
                 seen.push(f);
                 // Now and then the picture is read back; that takes longer than a frame and
                 // is not playback, so its time is left out.
                 if seen.len() % 7 == 0 {
-                    let t = Instant::now();
+                    let t = (Instant::now(), thread_ms());
                     wrong += (self.picture() != reference[f as usize]) as u32;
-                    slow += t.elapsed();
+                    slow += t.0.elapsed();
+                    idle += thread_ms() - t.1;
                 }
             }
             if let Some(t) = self.play_due() {
@@ -439,11 +716,14 @@ impl App {
             }
         }
         let looped = seen.windows(2).any(|w| w[1] < w[0]);
-        // 36 frames are due in this time.
+        // 36 frames are due in this time. When other programs take the machine, frames have to
+        // be left out: then every round still has to show a new one, for little work.
+        let each = (thread_ms() - cpu - idle) / rounds as f32;
+        let steady = seen.len() >= 30 || (seen.len() * 10 >= rounds * 8 && each < 12.0);
         check(
             r,
-            self.playing() && looped && wrong == 0 && seen.len() >= 30 && due > 0 && most <= 64 << 20 && self.canvas.revision >= rev,
-            &format!("animation: playback at 24 a second shows {} frames in 1.5 s, loops, right pictures ({wrong} wrong), at most {} MB of textures", seen.len(), most >> 20),
+            self.playing() && looped && wrong == 0 && steady && each < 25.0 && due > 0 && most <= 64 << 20 && self.canvas.revision >= rev,
+            &format!("animation: playback at 24 a second shows {} frames in 1.5 s, {each:.1} ms of work each, loops, right pictures ({wrong} wrong), at most {} MB of textures", seen.len(), most >> 20),
         );
         let _ = self.shot(&dir.join("timeline-playing.png"));
         // A pen press stops it.
@@ -463,6 +743,8 @@ impl App {
         }
         let at = self.canvas.anim.as_ref().map(|a| a.frame);
         let same = self.look().3 == reference;
+        let end_said = self.status_text() == format!("Frame {N} of {N}");
+        check(r, said && quiet && end_said, &format!("animation: the status bar drops the last frame message while playing and names the frame it ends on ({:?})", self.status_text()));
         check(r, stopped && !self.playing() && at == Some(N - 1) && same, &format!("animation: a pen press stops playback; without loop it plays once and ends on the last frame ({at:?}), drawings unchanged ({same})"));
         self.time(Act::Loop);
     }

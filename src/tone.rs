@@ -50,6 +50,15 @@ impl Tone {
         KINDS[self.kind as usize].1
     }
 
+    pub fn to_bytes(self) -> [u8; 3] {
+        [self.kind as u8, self.range as u8, self.saturate as u8]
+    }
+
+    /// Reads `to_bytes`; numbers of a damaged file fall back to the first of each.
+    pub fn from_bytes(b: [u8; 3], exposure: f32) -> Self {
+        Self { kind: KINDS.get(b[0] as usize).unwrap_or(&KINDS[0]).0, range: RANGES.get(b[1] as usize).unwrap_or(&RANGES[0]).0, exposure, saturate: b[2] != 0 }
+    }
+
     /// The next of the three, for the tool's key pressed again.
     pub fn next(&mut self) {
         self.kind = KINDS[(self.kind as usize + 1) % 3].0;
@@ -177,6 +186,7 @@ impl Canvas {
         }
         st.extra = extra;
         st.dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
+        self.lapse_tone(&style, t);
         true
     }
 

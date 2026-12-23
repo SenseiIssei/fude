@@ -12,12 +12,16 @@ use crate::gpu::Tex;
 mod anim;
 #[cfg(feature = "demo")]
 mod demo;
-mod files;
 mod brushes;
 mod color;
 mod depth;
+mod files;
+mod fills;
+mod lapse;
+mod linked;
 mod parity;
 mod styles;
+mod vectors;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -35,9 +39,9 @@ fn set_frame_size(w: u32, h: u32) {
 }
 
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
-// documents of their own, 3 the brush and selection tools, 4 layer styles, 5 colour profiles,
-// 6 animation. The parts need nothing from
-// each other, so several processes can share the work.
+// documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
+// shape layers, 5 colour profiles, 6 animation, 7 the time lapse. The parts need nothing
+// from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_part(n: u8) {
@@ -266,6 +270,9 @@ impl App {
         }
         if part(4) {
             self.layer_styles(dir, &mut r, &mut check);
+            self.fill_layers(dir, &mut r, &mut check);
+            self.file_layers_test(dir, &mut r, &mut check);
+            self.vector_layers(dir, &mut r, &mut check);
         }
         if part(5) {
             self.color_checks(dir, &mut r, &mut check);
@@ -273,6 +280,9 @@ impl App {
         }
         if part(6) {
             self.animation(dir, &mut r, &mut check);
+        }
+        if part(7) {
+            self.time_lapse(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);

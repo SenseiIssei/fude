@@ -8,13 +8,19 @@ use std::path::Path;
 pub struct Entry {
     pub name: String,
     method: u16,
+    crc: u32,
     csize: u64,
     size: u64,
     offset: u64,
 }
 
+/// A file, or bytes in memory for the tests.
+pub trait Source: Read + Seek {}
+impl<T: Read + Seek> Source for T {}
+
 pub struct ZipReader {
-    file: File,
+    file: Box<dyn Source>,
+    pub len: u64,
     pub entries: Vec<Entry>,
 }
 
@@ -30,7 +36,10 @@ const BAD: &str = "the file is not a ZIP archive or it is damaged";
 
 impl ZipReader {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let mut file = File::open(path).map_err(|e| e.to_string())?;
+        Self::new(File::open(path).map_err(|e| e.to_string())?)
+    }
+
+    pub fn new(mut file: impl Source + 'static) -> Result<Self, String> {
         let len = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         // The end record sits in the last 22 bytes plus a comment of up to 64 KB.
         let tail = len.min(22 + 65535);
@@ -57,13 +66,14 @@ impl ZipReader {
             entries.push(Entry {
                 name,
                 method: u16le(&cd, p + 10),
+                crc: u32le(&cd, p + 16),
                 csize: u32le(&cd, p + 20) as u64,
                 size: u32le(&cd, p + 24) as u64,
                 offset: u32le(&cd, p + 42) as u64,
             });
             p += 46 + nl + xl + cl;
         }
-        Ok(ZipReader { file, entries })
+        Ok(ZipReader { file: Box::new(file), len, entries })
     }
 
     /// The whole entry, unpacked. `limit` guards against a size that would not fit.
@@ -72,7 +82,11 @@ impl ZipReader {
         if e.size > limit || e.csize > limit {
             return Err(format!("{name} is too large"));
         }
-        let (method, csize, size) = (e.method, e.csize, e.size);
+        let (method, csize, size, crc) = (e.method, e.csize, e.size, e.crc);
+        if csize > self.len {
+            return Err(format!("{name} is damaged"));
+        }
+        crate::guard::room(csize + size)?;
         let mut h = [0u8; 30];
         self.file.seek(SeekFrom::Start(e.offset)).map_err(|e| e.to_string())?;
         self.file.read_exact(&mut h).map_err(|e| e.to_string())?;
@@ -83,11 +97,15 @@ impl ZipReader {
         self.file.seek(SeekFrom::Current(skip)).map_err(|e| e.to_string())?;
         let mut data = vec![0; csize as usize];
         self.file.read_exact(&mut data).map_err(|e| e.to_string())?;
-        match method {
-            0 => Ok(data),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&data, size.max(1) as usize).map_err(|_| format!("{name} is damaged")),
-            m => Err(format!("{name} uses ZIP compression method {m}, which is not supported")),
+        let data = match method {
+            0 => data,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&data, size.max(1) as usize).map_err(|_| format!("{name} is damaged"))?,
+            m => return Err(format!("{name} uses ZIP compression method {m}, which is not supported")),
+        };
+        if crc32fast::hash(&data) != crc {
+            return Err(format!("{name} is damaged"));
         }
+        Ok(data)
     }
 }
 

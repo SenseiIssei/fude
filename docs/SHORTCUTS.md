@@ -85,6 +85,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
 | Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
+| Define pattern | - | - | - | - |
 | Assign colour profile | - | - | - | - |
 | Convert to colour profile | - | - | - | - |
 
@@ -104,6 +105,15 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Colour balance | - | - | - | - |
 | New adjustment layer: Photo filter | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
+| New fill layer: Colour | - | - | - | - |
+| New fill layer: Gradient | - | - | - | - |
+| New fill layer: Pattern | - | - | - | - |
+| Fill layer settings | double-click the layer | double-click the layer | - | - |
+| Place image as file layer | - | - | - | - |
+| File layer: open the file | double-click the layer | double-click the layer | - | - |
+| File layer: load again | - | - | - | - |
+| File layer: choose another file | - | - | - | - |
+| Rasterize layer | - | - | - | - |
 | Layer style | double-click the layer | - | - | - |
 | Copy layer style | - | - | - | - |
 | Paste layer style | - | - | - | - |
@@ -282,6 +292,7 @@ The blend mode of the active layer.
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |
+| Path | P | - | P | - |
 | Text | T | - | T | - |
 | Hand | H | - | H | H |
 | Zoom | Z | - | Z | Z |
@@ -333,7 +344,8 @@ The blend mode of the active layer.
 ### Animation
 
 Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
-its timeline panel is active.
+its timeline panel is active. Recording and exporting the time lapse have no key in either
+set and can be given one in the shortcut editor.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|

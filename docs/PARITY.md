@@ -68,10 +68,10 @@ line are the P2 items.
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
-| Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
+| Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels | Done |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
-| Smart objects / file layers | yes | yes (file layers) | no | P3 |
-| Vector layers | yes (shape layers) | yes | no | P3 |
+| Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels | Done |
+| Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize. Not yet: dashes, joining shapes other than holes, SVG, text as shapes; other formats get their pixels | Done |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
 
 ## Canvas and view
@@ -97,7 +97,7 @@ line are the P2 items.
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
-| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert, matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
+| Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
 | 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animation only works in 8 bit documents | Done |
 | CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
@@ -105,10 +105,10 @@ line are the P2 items.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated | Done |
+| Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated; fill, file and shape layers stand still until rasterized | Done |
 | Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
 | Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
-| Time lapse recording | no | yes (recorder) | no | P3 |
+| Time lapse recording | no | yes (recorder, keeps pictures) | yes, keeps the strokes and paints them again: GIF, animated PNG, PNG sequence | Done |
 
 ## Files and workflow
 

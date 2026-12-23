@@ -21,12 +21,17 @@ const KOFI_URL: &str = "https://ko-fi.com/senseiissei";
 /// Opens a link in the default browser. The shell call can take a moment, so it runs on a
 /// short-lived thread and never stalls a frame.
 fn open_url(url: &'static str) {
+    shell_open(url.to_string());
+}
+
+/// Opens a link or a file with the program Windows has for it.
+pub(crate) fn shell_open(url: String) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (verb, target) = (wide("open"), wide(url));
+        let (verb, target) = (wide("open"), wide(&url));
         unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     });
     #[cfg(not(windows))]
@@ -926,16 +931,21 @@ impl App {
             self.item(ui, "Save as...", "Ctrl+Shift+S", Action::SaveAs);
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
+            self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
-            self.item(ui, "Export PNG...", "", Action::ExportPng);
-            self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
-            self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
-            self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
-            self.item(ui, "Export TIFF...", "", Action::ExportTiff);
-            self.item(ui, "Export WebP...", "", Action::ExportWebp);
-            self.item(ui, "Export for print (CMYK)...", "", Action::Color(crate::color::Cmd::Press));
-            self.item(ui, "Export animation...", "", Action::ExportFrames);
+            ui.menu_button("Export", |ui| {
+                self.item(ui, "PNG...", "", Action::ExportPng);
+                self.item(ui, "JPEG...", "", Action::ExportJpeg);
+                self.item(ui, "Photoshop PSD...", "", Action::ExportPsd);
+                self.item(ui, "OpenRaster ORA...", "", Action::ExportOra);
+                self.item(ui, "TIFF...", "", Action::ExportTiff);
+                self.item(ui, "WebP...", "", Action::ExportWebp);
+                self.item(ui, "For print (CMYK)...", "", Action::Color(crate::color::Cmd::Press));
+                ui.separator();
+                self.item(ui, "Animation...", "", Action::ExportFrames);
+            });
+            ui.menu_button("Time lapse", |ui| self.lapse_menu(ui));
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
@@ -989,23 +999,27 @@ impl App {
                 }
             });
             ui.separator();
-            self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
-            self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
-            self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
-            self.item(ui, "Photo filter...", "", Action::Tint(9));
-            self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
-            self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
-            self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
-            self.item(ui, "Invert", "Ctrl+I", Action::Invert);
-            self.item(ui, "Desaturate", "", Action::Desaturate);
-            ui.separator();
-            self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
-            self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
-            self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
-            self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
-            self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
-            self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
-            self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+            ui.menu_button("Adjustments", |ui| {
+                self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
+                self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
+                self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
+                self.item(ui, "Photo filter...", "", Action::Tint(9));
+                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
+                self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
+                self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
+                self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+                ui.separator();
+                self.item(ui, "Invert", "Ctrl+I", Action::Invert);
+                self.item(ui, "Desaturate", "", Action::Desaturate);
+            });
+            ui.menu_button("Filters", |ui| {
+                self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
+                self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
+                self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
+                self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
+                self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
+                self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
+            });
             self.item(ui, "Liquify...", "Ctrl+Shift+X", Action::Liquify);
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
@@ -1022,6 +1036,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.fill_menu(ui);
             self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
@@ -1078,51 +1093,50 @@ impl App {
             self.item(ui, "Mirror view", "F", Action::FlipView);
             let split = if self.split.is_some() { format!("{TICK}Second view") } else { "    Second view".to_string() };
             self.item(ui, &split, "", Action::SplitView);
-            ui.separator();
-            ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
-            ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.sym_radial, "Radial symmetry");
-                ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
-            });
-            self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
-            ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
-            use crate::color::Cmd;
-            self.item(ui, "    Proof setup...", "", Action::Color(Cmd::ProofSetup));
-            self.item(ui, &tick(self.display.proof.on, "Proof colours"), "", Action::Color(Cmd::Proof));
-            self.item(ui, &tick(self.display.proof.warn, "Gamut warning"), "", Action::Color(Cmd::Gamut));
-            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(Cmd::Monitor));
+            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
+            ui.menu_button("Symmetry", |ui| {
+                ui.checkbox(&mut self.sym_x, "Left / right");
+                ui.checkbox(&mut self.sym_y, "Top / bottom");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.sym_radial, "Radial");
+                    ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
+                });
+                self.item(ui, "Move the centre", "", Action::SymCenter);
+            });
             ui.separator();
+            use crate::color::Cmd;
+            ui.menu_button("Soft proof", |ui| {
+                self.item(ui, "    Proof setup...", "", Action::Color(Cmd::ProofSetup));
+                self.item(ui, &tick(self.display.proof.on, "Proof colours"), "", Action::Color(Cmd::Proof));
+                self.item(ui, &tick(self.display.proof.warn, "Gamut warning"), "", Action::Color(Cmd::Gamut));
+            });
+            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(Cmd::Monitor));
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
             self.item(ui, &tick(self.show_navigator, "Navigator"), "", Action::ToggleNavigator);
             self.item(ui, "Reference image...", "", Action::OpenReference);
-            ui.checkbox(&mut self.snap, "Snap to guides and grid");
-            if !self.guides.is_empty() {
-                self.item(ui, "Clear guides", "", Action::ClearGuides);
-            }
-            ui.menu_button("Perspective guide", |ui| {
-                for (n, l) in [(0u8, "Off"), (1, "One point"), (2, "Two point"), (3, "Three point")] {
+            ui.menu_button("Guides and assistants", |ui| {
+                ui.checkbox(&mut self.snap, "Snap to guides and grid");
+                if !self.guides.is_empty() {
+                    self.item(ui, "Clear guides", "", Action::ClearGuides);
+                }
+                ui.separator();
+                for (n, l) in [(0u8, "No perspective"), (1, "Perspective, one point"), (2, "Perspective, two point"), (3, "Perspective, three point")] {
                     self.item(ui, &tick(self.persp == n, l), "", Action::Perspective(n));
                 }
                 ui.separator();
-                ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
-            });
-            ui.menu_button("Assistants", |ui| {
                 for k in crate::assist::Kind::ALL {
-                    self.item(ui, k.label(), "", Action::AddAssist(k));
+                    self.item(ui, &format!("    {}", k.label()), "", Action::AddAssist(k));
+                }
+                if !self.canvas.assists.is_empty() {
+                    self.item(ui, "    Remove assistants", "", Action::ClearAssists);
                 }
                 ui.separator();
-                if !self.canvas.assists.is_empty() {
-                    self.item(ui, "Remove assistants", "", Action::ClearAssists);
-                }
-                ui.checkbox(&mut self.persp_snap, "Strokes follow the assistants");
+                ui.checkbox(&mut self.persp_snap, "Strokes follow perspective and assistants");
             });
-            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.separator();
-            self.item(ui, "Command palette...", "", Action::CommandPalette);
             ui.menu_button("Workspace", |ui| {
                 let cur = self.settings.text("workspace").to_string();
                 let saved = crate::ui::Dock::saved_names(&self.settings);
@@ -1153,12 +1167,13 @@ impl App {
             self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
             self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
             self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
-            ui.separator();
-            let light = theme::is_light();
-            let auto = !self.settings.has("theme");
-            self.item(ui, &tick(auto, "Theme like Windows"), "", Action::Theme(None));
-            self.item(ui, &tick(!auto && !light, "Dark theme"), "", Action::Theme(Some(false)));
-            self.item(ui, &tick(!auto && light, "Light theme"), "", Action::Theme(Some(true)));
+            ui.menu_button("Theme", |ui| {
+                let light = theme::is_light();
+                let auto = !self.settings.has("theme");
+                self.item(ui, &tick(auto, "Like Windows"), "", Action::Theme(None));
+                self.item(ui, &tick(!auto && !light, "Dark"), "", Action::Theme(Some(false)));
+                self.item(ui, &tick(!auto && light, "Light"), "", Action::Theme(Some(true)));
+            });
         }));
         self.menu_key(ui, "View", &r.response);
         let r = ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -1376,6 +1391,11 @@ impl App {
                 ui.selectable_value(&mut self.shape, ShapeKind::Rect, "Rectangle");
                 ui.selectable_value(&mut self.shape, ShapeKind::Ellipse, "Ellipse");
                 ui.separator();
+                ui.checkbox(&mut self.vector.shapes, "Shape layer").tip("Every shape gets a layer of its own and stays editable with the path tool");
+                if self.vector.shapes {
+                    self.vec_bar(ui);
+                    return;
+                }
                 ui.selectable_value(&mut self.shape_fill, false, "Outline with brush");
                 ui.add_enabled_ui(self.shape != ShapeKind::Line, |ui| {
                     ui.selectable_value(&mut self.shape_fill, true, "Filled");
@@ -1388,6 +1408,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(th().text_dim));
                 ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(th().text_dim));
             }
+            Tool::Path => self.vec_bar(ui),
             Tool::Gradient => {
                 ui.selectable_value(&mut self.grad_radial, false, "Linear");
                 ui.selectable_value(&mut self.grad_radial, true, "Radial");
@@ -2292,8 +2313,14 @@ ui.add_space(4.0);
             if theme::icon_button(ui, Icon::Folder, 26.0, false, &self.ka("Put the layer in a new group", Action::GroupLayer)).clicked() {
                 self.actions.push(Action::GroupLayer);
             }
-            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
+            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New fill or adjustment layer: a colour, gradient or pattern, or a change to the colours of everything below without touching their pixels");
             egui::Popup::menu(&r).show(|ui| {
+                for (k, name) in crate::fill::KINDS.iter().enumerate() {
+                    if ui.button(format!("{name} fill")).clicked() {
+                        self.actions.push(Action::NewFill(k as u8));
+                    }
+                }
+                ui.separator();
                 for (k, name) in crate::adjust::KINDS.iter().enumerate() {
                     if ui.button(*name).clicked() {
                         self.actions.push(Action::NewAdjust(k as u8));
@@ -2410,6 +2437,7 @@ ui.add_space(4.0);
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
                     if self.canvas.layers[i].adjust.is_some() {
                         theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
+                    } else if self.canvas.layers[i].fill.as_deref().is_some_and(|f| crate::fillui::swatch(&p, thumb, f)) {
                     } else if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
@@ -2490,6 +2518,11 @@ ui.add_space(4.0);
                     if let Some(s) = &self.canvas.layers[i].style {
                         info.push(if s.set.on { "fx" } else { "fx off" }.into());
                     }
+                    match self.canvas.layers[i].source.as_deref() {
+                        Some(crate::source::Source::File(f)) => info.push(f.name()),
+                        Some(crate::source::Source::Vector(_)) => info.push("shape".into()),
+                        None => {}
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2507,6 +2540,15 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].fill.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::EditFill);
+                    } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::OpenFile);
+                    } else if self.canvas.layers[i].source.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.tool = Tool::Path;
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);
@@ -2555,10 +2597,23 @@ ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(12.0));
             };
             let s = self.status_text().to_string();
-            if s.is_empty() {
-                ui.label(dim("Ready".into()));
-            } else {
-                ui.label(egui::RichText::new(s).size(theme::SMALL).color(t.text));
+            // What the rest of the bar took last frame: a long message is cut to the room
+            // left over instead of running under the zoom and size on the right.
+            let rest_id = ui.scope_id().with("status-rest");
+            let rest: f32 = ui.ctx().data(|d| d.get_temp(rest_id)).unwrap_or(420.0);
+            let room = (ui.available_width() - rest - 12.0).max(40.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                if s.is_empty() {
+                    ui.label(dim("Ready".into()));
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(s.as_str()).size(theme::SMALL).color(t.text)).truncate()).on_hover_text(s.as_str());
+                }
+            });
+            let msg_end = ui.min_rect().max.x;
+            if self.canvas.lapse_on() {
+                sep(ui);
+                ui.label(dim("Recording".into())).tip("The time lapse is being recorded. File, Time lapse stops or exports it");
             }
             if let Some(h) = self.cursor_px() {
                 let d = self.view.screen_to_doc(h, self.doc_size());
@@ -2573,7 +2628,9 @@ ui.add_space(4.0);
                 ui.painter().rect_filled(fill, CornerRadius::same(2), t.accent);
                 ui.label(dim(format!("{:.0}%  tilt {:.0}/{:.0}", p.pressure * 100.0, p.tilt[0], p.tilt[1])));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mid = ui.min_rect().max.x - msg_end;
+            let right_end = ui.max_rect().max.x;
+            let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hidden = self.ui.dock.hidden;
                 let dock_tip = self.ka(if hidden { "Show the dock" } else { "Hide the dock" }, Action::ToggleDock);
                 if theme::icon_button(ui, Icon::Panels, 20.0, !hidden, &dock_tip).clicked() {
@@ -2625,7 +2682,13 @@ ui.add_space(4.0);
                 ui.label(dim(format!("{}  {}{}", crate::color::short_name(&self.canvas.profile), self.canvas.depth.name(), if self.display.proof.on { "  proof" } else { "" }))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
+                ui.min_rect().min.x
             });
+            let used = mid + (right_end - r.inner);
+            if (used - rest).abs() > 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(rest_id, used));
+                ui.ctx().request_repaint();
+            }
         });
     }
 
@@ -2836,6 +2899,8 @@ ui.add_space(4.0);
         if !active.is_empty() {
             ants(&active, closed);
         }
+
+        self.vec_overlay(&painter, &to);
 
         // Gradient being dragged
         if let Some(g) = &self.canvas.grad {
@@ -3429,6 +3494,7 @@ ui.add_space(4.0);
                 }
             }
             Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
+            Dialog::Fill(set) => keep = self.fill_dialog(ctx, set),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));
@@ -3608,9 +3674,9 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
-            Dialog::ExportFrames { kind, pct } => match modal(ctx, "exportframes", "Export animation", 340.0, |ui| self.export_body(ui, kind, pct)) {
+            Dialog::ExportFrames { kind, pct, secs } => match modal(ctx, "exportframes", if secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, kind, pct, secs)) {
                 Some(true) => {
-                    self.export_frames(*kind, *pct);
+                    self.export_frames(*kind, *pct, *secs);
                     keep = !self.exporting();
                 }
                 Some(false) => keep = false,

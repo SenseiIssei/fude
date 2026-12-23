@@ -9,7 +9,9 @@ use crate::app::{Action, App, Dialog, Tool};
 use crate::brush::Brush;
 use crate::color::Cmd;
 use crate::depth::Depth;
+use crate::fill::Fill;
 use crate::icc::{self, Intent};
+use crate::vector::{Path as Shape, Vector};
 
 type Check<'a> = &'a mut dyn FnMut(&mut String, bool, &str);
 
@@ -59,6 +61,7 @@ impl App {
             self.deep_files(d, dir, r, &mut check);
             self.deep_colour(d, r, &mut check);
             self.same_as_8_bit(d, r, &mut check);
+            self.computed_layers(d, dir, r, &mut check);
         }
         if have.len() == 2 {
             self.depth_ui_checks(dir, r, &mut check);
@@ -394,6 +397,111 @@ impl App {
     }
 
     /// Float colours brighter than white.
+    /// Fill, file and shape layers and the time lapse in a deep document.
+    fn computed_layers(&mut self, d: Depth, dir: &Path, r: &mut String, check: Check) {
+        const C: [f32; 3] = [0.5012, 0.2503, 0.7504];
+        let one = if d == Depth::U16 { 1.01 / 65535.0 } else { 2e-6 };
+        let near = |a: [f32; 4], b: [f32; 3], t: f32| (0..3).all(|k| (a[k] - b[k]).abs() <= t);
+        self.deep_doc(256, 64, d);
+        self.canvas.add_fill(&self.gpu, Fill::Color(C));
+        self.test_frame();
+        let colour = d.get(&self.canvas.read_composite_raw(&mut self.gpu)[(20 * 256 + 9) * d.bytes()..]);
+        let mut soft = Fill::new(1, [0.4; 3], [0.42; 3]);
+        if let Fill::Gradient(g) = &mut soft {
+            g.angle = 0.0;
+        }
+        self.canvas.add_fill(&self.gpu, soft);
+        self.test_frame();
+        let was = self.canvas.read_composite_raw(&mut self.gpu);
+        let n = steps(d, &was[..256 * d.bytes()]);
+        let _ = self.canvas.convert_depth(&mut self.gpu, Depth::U8);
+        self.test_frame();
+        let low = off(Depth::U8, &self.canvas.read_composite(&mut self.gpu), &d.converted(was.clone(), Depth::U8));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = self.canvas.read_composite_raw(&mut self.gpu) == was;
+        check(
+            r,
+            near(colour, C, one) && n > 200 && low < 2.01 / 255.0 && back,
+            &format!("{}: a colour fill is exact ({colour:?}), a gradient fill over 2% has {n} steps; in 8 bit {:.1} steps off, undo is exact ({back})", d.name(), low * 255.0),
+        );
+
+        // Brush tips and patterns made from the picture: straight 8 bit, also where it is
+        // half clear.
+        let mut same = true;
+        for d in [Depth::U8, d] {
+            self.deep_doc(64, 64, d);
+            self.canvas.upload_layer(&self.gpu, 0, &pixels(d, 64 * 64, |_| [0.4, 0.2, 0.1, 0.5]));
+            self.canvas.mark_all_dirty();
+            self.pattern = None;
+            self.actions.push(Action::DefinePattern);
+            self.test_frame();
+            let px = self.pattern.take().and_then(|p| image::load_from_memory(&p).ok()).map(|p| p.into_rgba8().into_raw()).unwrap_or_default();
+            same &= px.len() == 64 * 64 * 4 && px.chunks_exact(4).all(|p| p.iter().zip([204u8, 102, 51, 128]).all(|(a, b)| a.abs_diff(b) <= 1));
+        }
+        check(r, same, &format!("{}: a pattern taken from a half clear picture has its true colours, as in 8 bit", d.name()));
+
+        // A linked file with 16 bits, shown as it is, mirrored and back.
+        let (w, h) = (100u32, 40u32);
+        let ramp = pixels(Depth::U16, w * h, |i| [0.4 + i as f32 * 5e-6, 0.3, 0.2, 1.0]);
+        let file = dir.join("linked-16.png");
+        let _ = crate::io::export_png16(&file, ramp.clone(), Depth::U16, w, h, &None);
+        self.deep_doc(200, 100, d);
+        self.place_file(&file);
+        self.test_frame();
+        let i = self.canvas.active;
+        let want = Depth::U16.converted(ramp, d);
+        let shown = |a: &mut App| {
+            let all = a.canvas.read_raw(&a.gpu, i);
+            let row = |y: usize| all[((30 + y) * 200 + 50) * d.bytes()..][..w as usize * d.bytes()].to_vec();
+            (0..h as usize).flat_map(row).collect::<Vec<u8>>()
+        };
+        let placed = off(d, &shown(self), &want);
+        self.canvas.flip_source(&mut self.gpu, true);
+        let turned: Vec<u8> = want.chunks_exact(w as usize * d.bytes()).flat_map(|r| r.chunks_exact(d.bytes()).rev().flatten().copied()).collect();
+        let flipped = off(d, &shown(self), &turned);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        // The document changes its depth, then the file is read again in the new one.
+        let _ = self.canvas.convert_depth(&mut self.gpu, Depth::U8);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let again = self.wait_until(|a| a.canvas.file_layers().all(|(_, f)| !f.stale)).is_some();
+        let again = again && off(d, &shown(self), &want) <= one;
+        // A shape, in 8 bit colours.
+        self.vector.look.fill = [1.0, 0.0, 0.0];
+        let v = Vector { paths: vec![Shape::ellipse([20.0, 20.0], [180.0, 80.0])], fill_on: true, line_on: false, ..self.vector.look.clone() };
+        self.canvas.add_vector(&self.gpu, v);
+        self.test_frame();
+        let shape = self.canvas.pick(&mut self.gpu, 100, 50, true).unwrap_or_default();
+        check(
+            r,
+            placed <= one && flipped <= one && again && near(shape, [1.0, 0.0, 0.0], 1e-3),
+            &format!("{}: a linked 16 bit file is {placed:.7} off, mirrored {flipped:.7}, read again after converting ({again}); a shape is drawn ({shape:?})", d.name()),
+        );
+
+        // The time lapse plays the same picture in 8 bit.
+        self.deep_doc(256, 192, d);
+        self.canvas.lapse_toggle(&self.gpu);
+        (self.tool, self.color) = (Tool::Brush, [0.8, 0.2, 0.1]);
+        self.pressure_line([40.0, 40.0], [200.0, 60.0], 1.0);
+        self.pressure_line([40.0, 90.0], [200.0, 110.0], 1.0);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Blur { radius: 2 });
+        self.canvas.apply_preview(&mut self.gpu, "Gaussian blur");
+        self.canvas.add_fill(&self.gpu, Fill::new(1, [0.4; 3], [0.42; 3]));
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let _ = self.canvas.convert_depth(&mut self.gpu, Depth::U8);
+        self.pressure_line([40.0, 140.0], [200.0, 150.0], 1.0);
+        self.test_frame();
+        let painted = self.canvas.read_composite(&mut self.gpu).chunks_exact(4).filter(|p| p[3] > 0).count();
+        let (_, most) = self.lapse_off();
+        self.canvas.lapse = None;
+        check(r, painted > 1000 && most <= 2, &format!("{}: a time lapse ends as the picture did ({painted} pixels painted, {most} of 255 off at most)", d.name()));
+    }
+
     fn beyond_white(&mut self, dir: &Path, r: &mut String, check: Check) {
         let d = Depth::F32;
         self.deep_doc(64, 64, d);

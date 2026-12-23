@@ -374,8 +374,10 @@ pub mod cflag {
     /// Layer styles: colours what is below and keeps its coverage; `below_tex` is as
     /// small as the target.
     pub const ATOP: u32 = 32768;
+    /// A fill layer: worked out from `color.yzw`, `pad` and the table or tile in `layer_tex`.
+    pub const FILL: u32 = 65536;
     /// With `OUT_LAYER`: cuts colours above full off (a float layer on its way down).
-    pub const CUT: u32 = 65536;
+    pub const CUT: u32 = 131072;
 }
 
 #[repr(C)]

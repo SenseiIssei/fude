@@ -41,8 +41,10 @@ const BAKE: u32 = 8192u;
 const COVER: u32 = 16384u;
 // Colours what is below and keeps its coverage; below_tex starts at u.origin.
 const ATOP: u32 = 32768u;
+// A fill layer: worked out per pixel (fill.rs, Fill::setup).
+const FILL: u32 = 65536u;
 // With OUT_LAYER: cuts colours above full off (a float layer on its way down).
-const CUT: u32 = 65536u;
+const CUT: u32 = 131072u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -238,6 +240,62 @@ fn adjusted(c: vec3<f32>) -> vec3<f32> {
     }
 }
 
+fn hash(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+
+// The pattern tile at q (texels), repeated and smoothed between texels.
+fn tile_at(q: vec2<f32>) -> vec4<f32> {
+    let d = vec2<i32>(textureDimensions(layer_tex));
+    let i = floor(q - 0.5);
+    let w = q - 0.5 - i;
+    let a = ((vec2<i32>(i) % d) + d) % d;
+    let b = (a + 1) % d;
+    return mix(
+        mix(textureLoad(layer_tex, a, 0), textureLoad(layer_tex, vec2(b.x, a.y), 0), w.x),
+        mix(textureLoad(layer_tex, vec2(a.x, b.y), 0), textureLoad(layer_tex, b, 0), w.x),
+        w.y);
+}
+
+// A fill layer's colour (premultiplied) at document pixel p. u.pad.x: 0 colour, 1 linear,
+// 2 radial, 3 angle, 4 reflected, 5 diamond, 6 pattern.
+fn filled(p: vec2<i32>) -> vec4<f32> {
+    if (u.pad.x == 0) { return textureLoad(layer_tex, vec2(0), 0); }
+    let c = vec2<f32>(p) + 0.5;
+    let s = u.color.yz;
+    let q = vec2(c.x * s.x + c.y * s.y + u.color.w, c.y * s.x - c.x * s.y + bitcast<f32>(u.pad.y));
+    if (u.pad.x == 6) {
+        // Shrunk patterns take several samples per pixel so they do not flicker.
+        let n = i32(clamp(ceil(length(s) * 0.5 - 0.01), 1.0, 4.0));
+        var sum = vec4(0.0);
+        for (var y = 0; y < n; y++) {
+            for (var x = 0; x < n; x++) {
+                let o = (vec2(f32(x), f32(y)) + 0.5) / f32(n) - 0.5;
+                sum += tile_at(q + vec2(o.x * s.x + o.y * s.y, o.y * s.x - o.x * s.y));
+            }
+        }
+        return sum / f32(n * n);
+    }
+    var t = q.x;
+    switch u.pad.x {
+        case 2: { t = length(q); }
+        case 3: { t = fract(atan2(-q.y, q.x) / 6.2831853); }
+        case 4: { t = abs(q.x); }
+        case 5: { t = abs(q.x) + abs(q.y); }
+        default: {}
+    }
+    let x = clamp(t, 0.0, 1.0) * 255.0;
+    let i = i32(floor(x));
+    var g = mix(textureLoad(layer_tex, vec2(i, 0), 0), textureLoad(layer_tex, vec2(min(i + 1, 255), 0), 0), fract(x));
+    // The same light dither as the gradient tool: no bands in long gradients.
+    if (DEPTH > 0u) { return g; }
+    let dither = vec3((hash(c) - 0.5) / 255.0);
+    g = vec4(clamp(g.rgb + dither * g.a, vec3(0.0), vec3(g.a)), g.a);
+    return g;
+}
+
 // Float layers keep what is brighter than white; the formulas below only take 0..1.
 fn unpremul(c: vec4<f32>) -> vec3<f32> {
     if (c.a <= 0.0) { return vec3(0.0); }
@@ -266,6 +324,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var l = vec4(0.0);
     if (!adjust && all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(layer_tex)))) {
         l = textureLoad(layer_tex, lp, 0);
+    }
+    if ((u.flags & FILL) != 0u) {
+        l = filled(p);
     }
     if ((u.flags & COVER) != 0u) {
         let c = select(l.r, 1.0, (u.flags & MASK_FULL) != 0u);
