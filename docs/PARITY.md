@@ -55,8 +55,8 @@ line are the P2 items.
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
 | Quick mask (paint the selection) | yes | yes (global selection mask) | yes, Q: brush and eraser paint the selection as a red film | Done |
-| Colour range selection | yes | yes (select from colour range) | no | P3 |
-| Content aware fill | yes (AI assisted) | no | no; if it comes, then only classic patch matching | P3 |
+| Colour range selection | yes | yes (select from colour range) | yes: sampled colours (add, remove), tolerance, shadows, midtones, highlights, invert, within or with the selection there is, preview in the window. No single hues, skin tones or preview on the canvas | Done |
+| Content aware fill, patch | yes (AI assisted) | no (smart patch as an extra tool) | yes, classic patch matching without AI: from around the selection or from a dragged place, matched to the edge, from all layers if wanted, in the background with cancel. No brush version and no turned or scaled pieces | Done |
 
 ## Layers
 

@@ -19,6 +19,8 @@ impl App {
         self.dual_brush(dir, r, check);
         self.texture_modes(r, check);
         self.abr_presets(dir, r, check);
+        self.colour_range(dir, r, check);
+        self.content_fill(dir, r, check);
     }
 
     /// A fresh document with one transparent layer on white.
@@ -324,5 +326,230 @@ impl App {
         }
         self.brushes.truncate(before);
         (self.brush, self.brush_idx, self.tool, self.color) = old;
+    }
+
+    /// Colour range: samples from the picture, tolerance, tones, joining a selection, and
+    /// one history step for each result.
+    fn colour_range(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::app::Dialog;
+        use crate::colour_range::{Pick, Range, What};
+        use crate::raster::SelMode;
+        let old = (self.brush.clone(), self.tool, self.color, self.wand_merged);
+        self.tool = Tool::Brush;
+        self.wand_merged = true;
+        self.bands();
+        self.fill_rect([200.0, 0.0], [300.0, 300.0], [0.9, 0.1, 0.1]);
+        self.fill_rect([260.0, 0.0], [300.0, 300.0], [0.8, 0.1, 0.1]);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        let share = |app: &App, x0: usize, x1: usize, y0: usize, y1: usize| {
+            app.canvas.sel.as_ref().map_or(-1, |s| {
+                let sum: u64 = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| s.mask[y * 300 + x] as u64).sum();
+                (sum / ((x1 - x0) * (y1 - y0)) as u64) as i32
+            })
+        };
+        self.run_command(crate::keys::Target::Act(Action::ColourRange));
+        self.test_frame();
+        let opened = matches!(self.dialog, Dialog::ColourRange(_));
+        // A click on the red, another with "Add" on the grey in the middle.
+        self.pointer_down(self.pen([230.0, 150.0], 1.0));
+        self.pointer_up(self.pen([230.0, 150.0], 1.0));
+        if let Dialog::ColourRange(s) = &mut self.dialog {
+            s.pick = Pick::Add;
+        }
+        self.pointer_down(self.pen([50.0, 150.0], 1.0));
+        self.pointer_up(self.pen([50.0, 150.0], 1.0));
+        self.test_frame();
+        let _ = self.shot(&dir.join("colour_range.png"));
+        let mut range = Range::default();
+        let mut mode = SelMode::Add;
+        if let Dialog::ColourRange(s) = &mut self.dialog {
+            s.range.tolerance = 10;
+            (range, mode) = (s.range.clone(), s.mode);
+        }
+        let undo = self.canvas.undo.len();
+        let made = self.colour_range_select(&range, mode);
+        self.dialog = Dialog::None;
+        self.test_frame();
+        let got = [share(self, 200, 260, 0, 300), share(self, 260, 300, 0, 300), share(self, 0, 200, 100, 200), share(self, 0, 200, 0, 100)];
+        let label = self.canvas.undo.last().map(|e| e.label);
+        let one = self.canvas.undo.len() == undo + 1 && label == Some("Colour range");
+        // Tolerance past the darker red takes it in.
+        range.tolerance = 60;
+        range.add.truncate(1);
+        self.colour_range_select(&range, SelMode::Replace);
+        let wide = share(self, 260, 300, 0, 300);
+        // Only the shadows of what is selected already: none, so the selection stays.
+        self.actions.push(Action::SelectAll);
+        self.test_frame();
+        self.apply_selection(crate::raster::rect_poly([0.0, 0.0], [100.0, 300.0]), SelMode::Replace);
+        let tones: Vec<[i32; 4]> = [What::Shadows, What::Midtones, What::Highlights]
+            .into_iter()
+            .map(|what| {
+                self.colour_range_select(&Range { what, ..Range::default() }, SelMode::Intersect);
+                let v = [share(self, 0, 100, 0, 100), share(self, 0, 100, 100, 200), share(self, 0, 100, 200, 300), share(self, 100, 200, 0, 300)];
+                self.actions.push(Action::Undo);
+                self.test_frame();
+                v
+            })
+            .collect();
+        let back = share(self, 0, 100, 0, 300);
+        let n = self.canvas.undo.len();
+        let mut none = Range::default();
+        none.sample([0, 255, 0], Pick::New);
+        let refused = !self.colour_range_select(&none, SelMode::Replace) && self.canvas.undo.len() == n && share(self, 0, 100, 0, 300) == 255;
+        check(
+            r,
+            opened && made && got == [255, 0, 255, 0] && one && wide == 255 && back == 255 && refused && tones == [[255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 255, 0]],
+            &format!("colour range: two sampled colours ({got:?}), wider tolerance ({wide}), shadows, midtones and highlights inside a selection ({tones:?}), one undo step each, no match keeps the selection ({refused})"),
+        );
+        self.new_document(3000, 2000, Some([0.5, 0.5, 0.5]));
+        self.test_frame();
+        let t0 = Instant::now();
+        self.open_colour_range();
+        let open = t0.elapsed().as_secs_f32() * 1000.0;
+        let t0 = Instant::now();
+        self.colour_range_select(&Range { what: What::Midtones, ..Range::default() }, SelMode::Replace);
+        let select = t0.elapsed().as_secs_f32() * 1000.0;
+        self.dialog = Dialog::None;
+        self.test_frame();
+        check(r, self.canvas.sel.is_some(), &format!("colour range at 3000 x 2000: opens in {open:.0} ms, selects in {select:.0} ms"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        (self.brush, self.tool, self.color, self.wand_merged) = old;
+    }
+
+    /// Starts the open fill window's work and draws frames until it closes. Returns the
+    /// time and the most memory seen on the way.
+    fn run_fill(&mut self) -> (f32, u64) {
+        use crate::app::Dialog;
+        let t0 = Instant::now();
+        let mut most = 0;
+        if let Dialog::ContentFill(mut s) = std::mem::replace(&mut self.dialog, Dialog::None) {
+            self.content_fill_start(&mut s);
+            self.dialog = Dialog::ContentFill(s);
+        }
+        while matches!(self.dialog, Dialog::ContentFill(_)) && t0.elapsed().as_secs() < 60 {
+            most = most.max(crate::ui::private_bytes());
+            self.test_frame();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        (t0.elapsed().as_secs_f32() * 1000.0, most)
+    }
+
+    /// Content-aware fill and patch: the pattern goes on through the hole, nothing else
+    /// changes, one undo step; another command stops the work at once.
+    fn content_fill(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::app::Dialog;
+        use crate::raster::{rect_poly, SelMode};
+        let old = (self.brush.clone(), self.tool, self.color);
+        self.tool = Tool::Brush;
+        let stripes = |w: usize, h: usize| -> Vec<u8> { (0..w * h).flat_map(|i| if (i % w + i / w) / 7 % 2 == 0 { [230, 220, 200, 255] } else { [40, 60, 90, 255] }).collect() };
+        self.actions.push(Action::Deselect);
+        self.fresh(400, 300);
+        let nothing = {
+            self.actions.push(Action::ContentFill);
+            self.test_frame();
+            matches!(self.dialog, Dialog::None) && self.status_text().contains("Select")
+        };
+        let clean = stripes(400, 300);
+        let i = self.canvas.active;
+        self.canvas.upload_layer(&self.gpu, i, &clean);
+        self.fill_rect([150.0, 100.0], [220.0, 170.0], [1.0, 0.0, 0.0]);
+        self.apply_selection(rect_poly([148.0, 98.0], [222.0, 172.0]), SelMode::Replace);
+        self.test_frame();
+        let spoiled = self.canvas.read_layer(&self.gpu, i);
+        let key = self.keymap.find("Shift+F5").is_some_and(|c| c.id == "content_fill");
+        let n = self.canvas.undo.len();
+        self.run_command(crate::keys::Target::Act(Action::ContentFill));
+        self.test_frame();
+        let _ = self.shot(&dir.join("content_fill.png"));
+        let (ms, _) = self.run_fill();
+        self.test_frame();
+        let filled = self.canvas.read_layer(&self.gpu, i);
+        let (mut inside, mut outside) = (0u64, 0u64);
+        for (k, (a, b)) in filled.iter().zip(&clean).enumerate() {
+            let (x, y) = (k / 4 % 400, k / 1600);
+            let d = a.abs_diff(*b) as u64;
+            if (148..222).contains(&x) && (98..172).contains(&y) { inside += d } else { outside += d }
+        }
+        let mean = inside as f32 / (74.0 * 74.0 * 4.0);
+        let one = self.canvas.undo.len() == n + 1 && self.canvas.undo.last().map(|e| e.label) == Some("Content-aware fill");
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = self.canvas.read_layer(&self.gpu, i) == spoiled;
+        self.actions.push(Action::Redo);
+        self.test_frame();
+        let again = self.canvas.read_layer(&self.gpu, i) == filled;
+        check(
+            r,
+            nothing && key && mean < 14.0 && outside == 0 && one && back && again,
+            &format!("content-aware fill (Shift+F5): stripes go on through the hole (mean error {mean:.1} of 255), nothing outside changes, one undo step, redo; {ms:.0} ms"),
+        );
+
+        // From a dragged place: a green square is copied over the red one.
+        self.fresh(400, 300);
+        self.fill_rect([0.0, 0.0], [400.0, 300.0], [0.5, 0.5, 0.5]);
+        self.fill_rect([60.0, 60.0], [100.0, 100.0], [0.1, 0.7, 0.2]);
+        self.fill_rect([260.0, 60.0], [300.0, 100.0], [1.0, 0.0, 0.0]);
+        self.apply_selection(rect_poly([250.0, 50.0], [310.0, 110.0]), SelMode::Replace);
+        self.actions.push(Action::ContentFill);
+        self.test_frame();
+        let mut drag = [0.0; 2];
+        if let Dialog::ContentFill(s) = &mut self.dialog {
+            (s.patch, drag) = (true, s.shift);
+        }
+        self.pointer_down(self.pen([280.0 + drag[0], 80.0 + drag[1]], 1.0));
+        self.pointer_move(self.pen([80.0, 80.0], 1.0));
+        self.pointer_up(self.pen([80.0, 80.0], 1.0));
+        self.test_frame();
+        let _ = self.shot(&dir.join("patch.png"));
+        self.run_fill();
+        let (green, ground, label) = (self.layer_px(280, 80), self.layer_px(254, 54), self.canvas.undo.last().map(|e| e.label));
+        let near = |p: [u8; 4], q: [u8; 3]| (0..3).all(|k| p[k].abs_diff(q[k]) <= 6);
+        check(r, near(green, [25, 178, 51]) && near(ground, [128; 3]) && label == Some("Patch"), &format!("patch: the dragged outline copies that place ({green:?} on {ground:?})"));
+
+        // A big hole: time, memory, and how fast another command ends it.
+        self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
+        let i = self.canvas.active;
+        self.canvas.upload_layer(&self.gpu, i, &stripes(3000, 2000));
+        self.apply_selection(rect_poly([1000.0, 700.0], [1500.0, 1200.0]), SelMode::Replace);
+        self.test_frame();
+        let rest = crate::ui::private_bytes();
+        self.actions.push(Action::ContentFill);
+        self.test_frame();
+        let mut thread = None;
+        if let Dialog::ContentFill(mut s) = std::mem::replace(&mut self.dialog, Dialog::None) {
+            self.content_fill_start(&mut s);
+            thread = s.thread();
+            self.dialog = Dialog::ContentFill(s);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        self.test_frame();
+        let running = matches!(self.dialog, Dialog::ContentFill(_)) && thread.as_ref().is_some_and(|t| t.strong_count() > 0);
+        let n = self.canvas.undo.len();
+        let t0 = Instant::now();
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        while thread.as_ref().is_some_and(|t| t.strong_count() > 0) && t0.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let stop = t0.elapsed().as_secs_f32() * 1000.0;
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let stopped = matches!(self.dialog, Dialog::None) && self.canvas.undo.len() == n;
+        self.actions.push(Action::ContentFill);
+        self.test_frame();
+        let (ms, most) = self.run_fill();
+        let done = self.canvas.undo.len() == n + 1;
+        let mb = |v: u64| v as f32 / 1048576.0;
+        check(
+            r,
+            running && stopped && stop < 2000.0 && done,
+            &format!("content-aware fill of 500 x 500 px at 3000 x 2000: {ms:.0} ms in the background, {:.0} MB more while it works; another command ends it within {stop:.0} ms and changes nothing", mb(most.saturating_sub(rest))),
+        );
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        (self.brush, self.tool, self.color) = old;
     }
 }

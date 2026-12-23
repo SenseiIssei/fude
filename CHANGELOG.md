@@ -42,6 +42,11 @@
   "Dry Paint".
 - Brush textures cut in with one of nine modes, from Multiply to Height, and can be
   inverted. Height lets only the peaks take paint until you press harder.
+- Select by colour range (Select menu): click one or more colours in the picture and set the
+  tolerance, or take the shadows, midtones or highlights, with a preview.
+- Content-aware fill (Shift+F5, Edit menu): fills the selection with matching pieces of what
+  is around it, or patches it from a place you drag the outline to. Classic patch matching
+  in the background, with progress and Cancel.
 
 ### Animation
 

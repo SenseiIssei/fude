@@ -280,6 +280,8 @@ pub enum Dialog {
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
     SelModify { kind: u8, r: f32 },
+    ColourRange(Box<crate::colour_range::State>),
+    ContentFill(Box<crate::content_fill::State>),
     /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
@@ -365,6 +367,8 @@ pub enum Action {
     CropToSelection,
     /// Opens the grow (0), shrink (1) or feather (2) dialog.
     SelModifyDialog(u8),
+    ColourRange,
+    ContentFill,
     ModifySel { r: f32, soft: bool },
     Transform,
     TransformApply,
@@ -1539,6 +1543,19 @@ impl App {
         let ppp = self.ppp();
         self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
+        // The colour range window samples where the picture is pressed.
+        if matches!(self.dialog, Dialog::ColourRange(_)) {
+            if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+                self.colour_range_click(self.view.screen_to_doc(p.pos, self.doc_size()));
+            }
+            return;
+        }
+        // The fill window moves the place to copy from.
+        if matches!(self.dialog, Dialog::ContentFill(_)) {
+            let plain = matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space;
+            self.content_fill_press(plain.then(|| self.view.screen_to_doc(p.pos, self.doc_size())));
+            return;
+        }
         // The liquify window takes plain presses on the canvas.
         if self.liquify.is_some() {
             if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
@@ -1856,6 +1873,9 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if self.content_fill_drag(self.view.screen_to_doc(p.pos, doc)) {
+            return;
+        }
         // Snapped position for the drags that use it (selections, shapes, guides).
         let snapped = if matches!(self.drag, Drag::Shape { .. } | Drag::Draw { .. }) { self.snap_point(self.view.screen_to_doc(p.pos, doc)) } else { [0.0; 2] };
         match &mut self.drag {
@@ -2069,6 +2089,9 @@ impl App {
             l.last = None;
             self.drag_src = None;
             self.window.request_redraw();
+            return;
+        }
+        if self.content_fill_press(None) {
             return;
         }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
@@ -2792,6 +2815,12 @@ impl App {
         {
             self.liquify_done(true);
         }
+        // The picture changes under a fill that is being worked out: drop it.
+        if matches!(self.dialog, Dialog::ContentFill(_))
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView | Action::ToggleUi)
+        {
+            self.dialog = Dialog::None;
+        }
         // Another dialog or layer action takes over: keep the adjustment edited so far.
         if self.adj_old.is_some()
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView)
@@ -2902,6 +2931,8 @@ impl App {
                     self.say("Nothing is selected");
                 }
             }
+            Action::ColourRange => self.open_colour_range(),
+            Action::ContentFill => self.open_content_fill(),
             Action::ModifySel { r, soft } => self.modify_selection(r, soft),
             Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
                 Some(r) if !r.is_empty() => {

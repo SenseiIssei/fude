@@ -81,6 +81,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
+| Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
 | Assign colour profile | - | - | - | - |
 | Convert to colour profile | - | - | - | - |
@@ -202,6 +203,7 @@ The blend mode of the active layer.
 | Invert selection | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I |
 | Quick mask | Q | - | Q | Q |
 | Layer pixels | Ctrl+click on the thumbnail | - | - | - |
+| Colour range | - | - | - | - |
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
 | Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
