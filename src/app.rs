@@ -3831,10 +3831,15 @@ impl App {
         self.fit_view();
     }
 
+    fn fits(&self, w: u32, h: u32) -> Result<(), String> {
+        crate::guard::fits(w, h, self.gpu.max_tex)
+    }
+
     pub fn open_path(&mut self, p: PathBuf) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if ext == "ora" || ext == "kra" {
-            match if ext == "ora" { crate::ora::load_ora(&p) } else { crate::ora::load_kra(&p) } {
+            let read = if ext == "ora" { crate::ora::load_ora(&p) } else { crate::ora::load_kra(&p) };
+            match read.and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
                 Ok((doc, notes)) => {
                     let n = doc.layers.len();
                     self.load_doc(doc);
@@ -3848,7 +3853,7 @@ impl App {
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         } else if ext == "psd" {
-            match io::load_psd(&p) {
+            match io::load_psd(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
                 Ok((doc, notes)) => {
                     let n = doc.layers.len();
                     let left = [notes.text(), crate::extras::lost(&doc.layers)].into_iter().flatten().collect::<Vec<_>>().join(", ");
@@ -3864,7 +3869,7 @@ impl App {
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         } else if ext == "fude" {
-            match io::load_fude_ext(&p) {
+            match io::load_fude_ext(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
                 Ok((doc, ext)) => {
                     let note = crate::color::note(doc.note);
                     self.load_doc(doc);
@@ -3877,9 +3882,14 @@ impl App {
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         } else {
-            match io::import_image(&p) {
+            match io::import_image(&p).and_then(|d| self.fits(d.w, d.h).map(|_| d)) {
                 Ok(pic) => {
-                    self.new_document(pic.w, pic.h, None);
+                    // Not new_document: that has a smallest size, a picture can be tinier.
+                    self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
+                    self.replace_canvas(Canvas::new(&self.gpu, pic.w, pic.h, None));
+                    self.path = None;
+                    self.home = false;
+                    self.fit_view();
                     self.canvas.upload_layer(&self.gpu, 0, &pic.rgba);
                     self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);

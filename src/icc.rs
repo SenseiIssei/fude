@@ -1152,7 +1152,7 @@ pub(crate) mod tests {
         tagged(b"prtr", b"CMYK", 2, mft(true, 4, 3, 7, |p| enc(ink_lab([p[0], p[1], p[2], p[3]]))), mft(true, 3, 4, 17, |p| lab_ink(dec(p)).to_vec()))
     }
 
-    fn press_v4() -> Vec<u8> {
+    pub(crate) fn press_v4() -> Vec<u8> {
         let enc = |l: [f32; 3]| vec![l[0] / 100.0, (l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0];
         let dec = |p: &[f32]| [p[0] * 100.0, p[1] * 255.0 - 128.0, p[2] * 255.0 - 128.0];
         tagged(b"prtr", b"CMYK", 4, mab(true, 4, 6, |p| enc(ink_lab([p[0], p[1], p[2], p[3]]))), mab(false, 4, 11, |p| lab_ink(dec(p)).to_vec()))

@@ -1,10 +1,11 @@
 //! Files: the native .fude format, layered PSD export, flat PNG/JPEG export and image import.
 //! Pixel data arrives from the GPU premultiplied; encoding runs on a worker thread.
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::cmyk::Ink;
+use crate::guard;
 use crate::icc::{self, DocProfile, Embedded};
 use crate::ora::Notes;
 use crate::psd_adjust::Found;
@@ -246,8 +247,11 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
 
 /// The document and the chunks after its layers.
 pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut c = Cursor::new(bytes.as_slice());
+    parse_fude(&std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
+    let mut c = Cursor::new(bytes);
     let mut magic = [0u8; 4];
     c.read_exact(&mut magic).map_err(|e| e.to_string())?;
     if &magic != MAGIC {
@@ -261,14 +265,17 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
     let h = rd_u32(&mut c)?;
     let n = rd_u32(&mut c)? as usize;
     let active = rd_u32(&mut c)? as usize;
-    if w == 0 || h == 0 || w > 30000 || h > 30000 || n > 1000 {
+    // Layers are held against their own length; a group or adjustment takes no pixels.
+    guard::document(w, h, u64::MAX)?;
+    if n > 1000 {
         return Err("file header is damaged".into());
     }
     let mut layers = Vec::with_capacity(n);
     for _ in 0..n {
         let len = rd_u32(&mut c)? as usize;
-        let mut name = vec![0u8; len.min(4096)];
-        c.read_exact(&mut name).map_err(|e| e.to_string())?;
+        let at = c.position() as usize;
+        let name = String::from_utf8_lossy(bytes.get(at..at.saturating_add(len)).ok_or("file is truncated")?).into_owned();
+        c.set_position((at + len) as u64);
         let opacity = f32::from_bits(rd_u32(&mut c)?);
         let blend = rd_u32(&mut c)?;
         let mut flags = [0u8; 4];
@@ -294,14 +301,8 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
         } else {
             let start = c.position() as usize;
             let end = start.checked_add(png_len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
-            let img = image::load_from_memory_with_format(&bytes[start..end], image::ImageFormat::Png)
-                .map_err(|e| e.to_string())?
-                .into_rgba8();
             c.set_position(end as u64);
-            if img.width() != w || img.height() != h {
-                return Err("layer size does not match the document".into());
-            }
-            img.into_raw()
+            guard::png(&bytes[start..end], w, h)?.into_rgba8().into_raw()
         };
         let (mut mask, mut mask_on) = (None, true);
         if version >= 3 && !group {
@@ -312,14 +313,8 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
             if len > 0 {
                 let start = c.position() as usize;
                 let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
-                let img = image::load_from_memory_with_format(&bytes[start..end], image::ImageFormat::Png)
-                    .map_err(|e| e.to_string())?
-                    .into_luma8();
                 c.set_position(end as u64);
-                if img.width() != w || img.height() != h {
-                    return Err("mask size does not match the document".into());
-                }
-                mask = Some(img.into_raw());
+                mask = Some(guard::png(&bytes[start..end], w, h)?.into_luma8().into_raw());
             }
         }
         let mut extra = crate::extras::Extras::default();
@@ -335,8 +330,8 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
             mask,
             mask_on,
             adjust,
-            name: String::from_utf8_lossy(&name).into_owned(),
-            opacity: opacity.clamp(0.0, 1.0),
+            name,
+            opacity: guard::unit(opacity),
             blend: blend.min(LAST_BLEND),
             visible: flags[0] != 0,
             lock_alpha: flags[1] != 0,
@@ -1160,6 +1155,9 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             }
             None => None,
         };
+        if adjust.is_none() {
+            guard::room(w as u64 * h as u64 * 4)?;
+        }
         let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * 4 }];
         let mut has_alpha = adjust.is_some();
         let mut mask = None;
@@ -1225,6 +1223,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
 
 /// A layer mask, laid onto a picture sized grey buffer.
 fn read_psd_mask(data: &[u8], m: &PsdMask, bpc: usize, w: usize, h: usize, scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
+    guard::room(w as u64 * h as u64)?;
     let mut out = vec![m.around; w * h];
     let [top, left, bottom, right] = m.rect.map(i64::from);
     let (lw, lh) = (right - left, bottom - top);
@@ -1255,6 +1254,7 @@ fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, al
         return Err("PSD merged image has too few channels".into());
     }
     let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h, step: 4 };
+    guard::room(w as u64 * h as u64 * 4)?;
     let mut rgba = vec![0u8; w * h * 4];
     let counts = if comp == 1 { r.take(nch * h * 2)? } else { &[][..] };
     let mut scratch = Vec::new();
@@ -1310,7 +1310,7 @@ pub fn load_psd(path: &Path) -> Result<(DocData, Notes), String> {
     parse_psd(&bytes)
 }
 
-fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
+pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let mut r = Rd::new(b);
     if r.take(4).ok() != Some(&b"8BPS"[..]) {
         return Err("not a PSD file".into());
@@ -1326,9 +1326,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let w = r.u32()?;
     let depth = r.u16()?;
     let mode = r.u16()?;
-    if w == 0 || h == 0 || w > 30000 || h > 30000 {
-        return Err(format!("PSD canvas size {w} x {h} is not supported"));
-    }
+    guard::document(w, h, b.len() as u64)?;
     let bpc = match depth {
         8 => 1,
         16 => 2,
@@ -1418,9 +1416,16 @@ pub fn import_image(path: &Path) -> Result<Picture, String> {
 
 pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>) -> Result<Picture, String> {
     use image::ImageDecoder;
-    let mut dec = r.into_decoder().map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.reserve(dec.total_bytes()).map_err(|e| e.to_string())?;
+    let format = r.format().ok_or("this kind of picture is not known")?;
+    let mut file = r.into_inner();
+    let len = file.seek(SeekFrom::End(0)).and_then(|n| file.rewind().map(|_| n)).map_err(|e| e.to_string())?;
+    let mut dec = image::ImageReader::with_format(file, format).into_decoder().map_err(|e| e.to_string())?;
+    let (w, h) = dec.dimensions();
+    // JPEG and WebP can hold a plain picture in next to nothing, up to a point that is fine.
+    if dec.total_bytes() > 512 << 20 {
+        guard::packed(dec.total_bytes(), len)?;
+    }
+    guard::room(dec.total_bytes() + w as u64 * h as u64 * 4)?;
     let mut color = Embedded::read(dec.icc_profile().ok().flatten(), !dec.color_type().has_color());
     let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?.into_rgba8();
     let (w, h) = img.dimensions();
@@ -1448,7 +1453,7 @@ pub fn ensure_ext(mut p: PathBuf, ext: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// A cut off or broken animation is named, never a reason not to open the picture.
     #[test]
     fn damaged_animation_is_left_out() {
@@ -1769,6 +1774,14 @@ mod tests {
         want[12..24].copy_from_slice(&[200, 100, 4, 128, 50, 100, 5, 0, 9, 100, 6, 255]);
         premultiply(&mut want);
         assert_eq!(l.rgba, want);
+    }
+
+    /// 16 bit, with a ZIP layer: raw and with prediction.
+    pub(crate) fn deep_psd() -> Vec<u8> {
+        let raw: Vec<u8> = (0..20u32 * 10).flat_map(|i| (i as u16 * 300).to_be_bytes()).collect();
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        let chan = |comp: u8| [&[0, comp][..], &z].concat();
+        one_layer_psd(20, 10, 16, &[(-1, chan(2)), (0, chan(3)), (1, chan(2)), (2, chan(3))])
     }
 
     /// A PSD with one layer covering the canvas, channels as given (alpha, red, green, blue).

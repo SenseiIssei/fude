@@ -1,4 +1,4 @@
-//! Self test: TIFF and WebP files, blend modes from the keyboard, adjustment layers in PSD files.
+//! Self test: TIFF and WebP files, odd and damaged ones, blend modes from the keyboard, adjustment layers in PSD files.
 
 use std::path::Path;
 use std::time::Instant;
@@ -16,6 +16,7 @@ fn apart(a: &[u8], b: &[u8]) -> u8 {
 impl App {
     pub(super) fn file_checks(&mut self, dir: &Path, r: &mut String, check: Check) {
         self.flat_files(dir, r, check);
+        self.odd_sizes(dir, r, check);
         self.blend_keys(r, check);
     }
 
@@ -43,6 +44,27 @@ impl App {
             let ok = res.is_ok() && off <= 1 && self.path.is_none();
             check(r, ok, &format!("{ext} with transparency: written in {out:.0} ms ({kb} KB), opens in {back:.0} ms, off by {off}/255 at most"));
         }
+    }
+
+    /// Pictures smaller than a new document may be open as they are; what cannot be a
+    /// document, or is damaged, leaves the open one alone.
+    fn odd_sizes(&mut self, dir: &Path, r: &mut String, check: Check) {
+        let open = |a: &mut App, name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            let _ = std::fs::write(&p, bytes);
+            a.open_path(p);
+            a.test_frame();
+            (a.canvas.w, a.canvas.h, a.status.contains("Could not open"))
+        };
+        let png = |w: u32, h: u32| crate::io::encode_png_in(&[200, 40, 90, 255].repeat((w * h) as usize), w, h, &None).unwrap_or_default();
+        let tiny = open(self, "tiny.png", &png(5, 3));
+        let px = self.canvas.read_composite(&mut self.gpu);
+        check(r, tiny == (5, 3, false) && px == [200, 40, 90, 255].repeat(15), "a picture of 5 x 3 pixels opens in its own size");
+        let long = open(self, "long.png", &png(self.gpu.max_tex.min(16384) + 1, 1));
+        let whole = std::fs::read(dir.join("export.tif")).unwrap_or_default();
+        let cut = open(self, "cut.tif", &whole[..whole.len().min(60)]);
+        let cut_ora = open(self, "cut.ora", &whole[..whole.len().min(60)]);
+        check(r, [long, cut, cut_ora].iter().all(|s| *s == (5, 3, true)), "a picture too long for the graphics card and damaged files are refused, the open picture stays");
     }
 
     /// Shift+Alt+letter sets the layer's blend mode, Shift+Plus and Minus step through.

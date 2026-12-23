@@ -125,6 +125,12 @@
 
 ### Fixed
 
+- Damaged and cut off files (.fude, PSD, OpenRaster, Krita, TIFF, WebP, PNG, brushes,
+  palettes, colour profiles) are refused with a message. A size that cannot be true no
+  longer makes fude ask for gigabytes of memory.
+- Opening a picture smaller than 16 x 16 pixels, or a document with a side over 16384
+  pixels, closed the program. Small ones open now, too large ones are refused.
+- .fude files with layers over 512 MB (about 11600 x 11600 pixels) open again.
 - A window in the background no longer wakes up for every mouse move on the screen.
 - Fully quiet when idle: the tablet driver's Wintab, which wakes the app every second while
   it is loaded, now loads only when the pen first shows up (hovering is enough). The

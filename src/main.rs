@@ -27,8 +27,11 @@ mod cmyk;
 mod color;
 mod display;
 mod frames;
+#[cfg(test)]
+mod fuzz;
 mod gif;
 mod gpu;
+mod guard;
 mod histogram;
 mod icc;
 mod io;
