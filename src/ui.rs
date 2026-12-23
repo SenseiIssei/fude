@@ -2120,6 +2120,7 @@ Right click removes it" } else { "" };
         }
         let info = match crate::pen::wintab_info() {
             Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+            None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
             None => "Wintab: no driver found (Windows Ink only)".to_string(),
         };
         ui.label(egui::RichText::new(info).color(th().text_dim).size(11.0));
@@ -4020,6 +4021,7 @@ ui.add_space(4.0);
                     ui.label("Free and open source under the MIT licence. Made by SenseiIssei.");
                     let tablet = match crate::pen::wintab_info() {
                         Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+                        None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
                         None => "Wintab: none, Windows Ink only".to_string(),
                     };
                     theme::hint(ui, &format!("Graphics: {}", self.gpu.adapter_name));

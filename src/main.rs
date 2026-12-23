@@ -26,6 +26,7 @@ mod selhist;
 mod splitview;
 mod assist;
 mod tile;
+mod penload;
 mod seltools;
 mod raster;
 mod reference;
