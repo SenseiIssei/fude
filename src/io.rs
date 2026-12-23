@@ -4,6 +4,7 @@
 use std::io::{Cursor, Read, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use crate::cmyk::Ink;
 use crate::guard;
 use crate::icc::{self, DocProfile, Embedded};
 use crate::ora::Notes;
@@ -53,12 +54,17 @@ pub struct DocData {
 pub struct Extra {
     /// "ANIM"
     pub anim: Option<crate::anim::AnimData>,
+    /// "LAPS"
+    pub lapse: Option<crate::lapse::Saved>,
 }
 
 impl Extra {
     fn write(&self, out: &mut Vec<u8>) {
         if let Some(a) = &self.anim {
             block(out, b"ANIM", |out| a.write(out));
+        }
+        if let Some(l) = &self.lapse {
+            block(out, b"LAPS", |out| l.write(out));
         }
     }
 
@@ -72,6 +78,11 @@ impl Extra {
                 e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
                 if e.anim.is_none() {
                     note = Some("its animation is damaged and was left out");
+                }
+            } else if tag == b"LAPS" {
+                e.lapse = data.and_then(|mut d| crate::lapse::Saved::read(&mut d));
+                if e.lapse.is_none() {
+                    note = Some("its time lapse is damaged and was left out");
                 }
             }
             if data.is_none() {
@@ -397,8 +408,8 @@ const PSD_KEYS: [&[u8; 4]; 27] = [
     b"dkCl", b"lgCl", b"diss",
 ];
 /// Image resource with the ICC profile.
-const PSD_ICC: u16 = 1039;
-const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
+pub(crate) const PSD_ICC: u16 = 1039;
+pub(crate) const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
 
 enum Rec<'a> {
     Pixels(&'a LayerData),
@@ -472,7 +483,7 @@ fn pack_row(row: &[u8], out: &mut Vec<u8>) {
 
 /// RLE rows of one channel of an RGBA plane: big-endian byte counts to `counts`, packed rows
 /// to `data`. `row` is scratch space.
-fn rle_rows(rgba: &[u8], w: usize, ch: usize, row: &mut Vec<u8>, counts: &mut Vec<u8>, data: &mut Vec<u8>) {
+pub(crate) fn rle_rows(rgba: &[u8], w: usize, ch: usize, row: &mut Vec<u8>, counts: &mut Vec<u8>, data: &mut Vec<u8>) {
     for line in rgba.chunks_exact(w * 4) {
         row.clear();
         row.extend(line.chunks_exact(4).map(|p| p[ch]));
@@ -1016,13 +1027,15 @@ fn undo_prediction(row: &mut [u8], bpc: usize) {
 }
 
 /// Byte offsets inside an RGBA pixel that a channel id fills.
-fn channel_offsets(id: i16, gray: bool) -> &'static [usize] {
-    match (id, gray) {
+/// (`colours` of them: 1 grey, 3 RGB, 4 ink).
+fn channel_offsets(id: i16, colours: usize) -> &'static [usize] {
+    match (id, colours) {
         (-1, _) => &[3],
-        (0, true) => &[0, 1, 2],
-        (0, false) => &[0],
-        (1, false) => &[1],
-        (2, false) => &[2],
+        (0, 1) => &[0, 1, 2],
+        (0, _) => &[0],
+        (1, 3 | 4) => &[1],
+        (2, 3 | 4) => &[2],
+        (3, 4) => &[3],
         _ => &[],
     }
 }
@@ -1057,14 +1070,14 @@ fn find_layer_info(lm: &[u8]) -> Option<&[u8]> {
 
 /// Reads all layers into `layers` (bottom to top, groups rebuilt from the section
 /// dividers). Returns true when the merged image's first extra channel is transparency.
-fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers: &mut Vec<LayerData>, notes: &mut Notes) -> Result<bool, String> {
+fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: usize, h: usize, layers: &mut Vec<LayerData>, notes: &mut Notes) -> Result<bool, String> {
     let mut r = Rd::new(li);
     let count = r.u16()? as i16;
     let n = count.unsigned_abs() as usize;
     if n > 4000 {
         return Err("PSD has too many layers".into());
     }
-    let recs = (0..n).map(|_| parse_psd_record(&mut r, gray)).collect::<Result<Vec<_>, _>>()?;
+    let recs = (0..n).map(|_| parse_psd_record(&mut r, colours != 3)).collect::<Result<Vec<_>, _>>()?;
     let pixel_layers = recs.iter().filter(|rc| !matches!(rc.section, 1..=3)).count();
     if pixel_layers as u64 * (w * h * 4) as u64 > 16 << 30 {
         return Err("PSD is too large to open".into());
@@ -1128,6 +1141,9 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
         let adjust = match &rec.adjust {
             Some(Found::Yes(a, note)) => {
                 note.iter().for_each(|n| notes.add(*n));
+                if ink.is_some() {
+                    notes.add("the ink channels of adjustment layers");
+                }
                 Some(a.clone())
             }
             Some(Found::Unknown(name)) => {
@@ -1145,13 +1161,20 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
         let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * 4 }];
         let mut has_alpha = adjust.is_some();
         let mut mask = None;
-        for &(id, len) in &rec.chans {
-            let data = r.take(len)?;
+        let mut chans = rec.chans.iter().map(|&(id, len)| Ok((id, r.take(len)?))).collect::<Result<Vec<_>, String>>()?;
+        // Ink fills all four bytes until it is RGB, so the transparency has to wait.
+        chans.sort_by_key(|c| c.0 == -1);
+        let colour_end = chans.iter().position(|c| c.0 == -1).unwrap_or(chans.len());
+        for i in 0..=chans.len() {
+            if let Some(ink) = ink.filter(|_| i == colour_end) {
+                ink.to_rgb(&mut rgba, 0);
+            }
+            let Some(&(id, data)) = chans.get(i) else { break };
             if let (-2, Some(m)) = (id, &rec.mask) {
                 mask = Some(read_psd_mask(data, m, bpc, w, h, &mut scratch)?);
                 continue;
             }
-            let offs = channel_offsets(id, gray);
+            let offs = channel_offsets(id, colours);
             if offs.is_empty() || data.len() < 2 || adjust.is_some() {
                 continue;
             }
@@ -1219,14 +1242,13 @@ fn read_psd_mask(data: &[u8], m: &PsdMask, bpc: usize, w: usize, h: usize, scrat
 }
 
 /// The flattened image at the end of the file as one layer.
-fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize, w: usize, h: usize) -> Result<LayerData, String> {
+fn read_psd_merged(data: &[u8], nch: usize, colour: usize, ink: Option<&Ink>, alpha: bool, bpc: usize, w: usize, h: usize) -> Result<LayerData, String> {
     let mut r = Rd::new(data);
     let comp = r.u16()?;
     if matches!(comp, 2 | 3) {
         // Photoshop writes the merged image raw or RLE; ZIP here is only in rare files.
         return Err("PSD with a ZIP compressed merged image and no layers is not supported".into());
     }
-    let colour = if gray { 1 } else { 3 };
     let used = nch.min(colour + alpha as usize);
     if used < colour {
         return Err("PSD merged image has too few channels".into());
@@ -1243,14 +1265,20 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
         } else {
             (&[][..], r.take(w * h * bpc)?)
         };
-        let offs = if ch == colour { &[3usize][..] } else { channel_offsets(ch as i16, gray) };
+        let offs = if ch == colour { &[3usize][..] } else { channel_offsets(ch as i16, colour) };
+        if let Some(ink) = ink.filter(|_| ch == colour) {
+            ink.to_rgb(&mut rgba, 0);
+        }
         decode_plane(comp, c, body, &pl, &mut rgba, offs, &mut scratch)?;
         if comp == 1 {
             let n: usize = c.chunks_exact(2).map(|s| u16::from_be_bytes([s[0], s[1]]) as usize).sum();
             r.take(n)?;
         }
     }
-    if !alpha {
+    if let Some(ink) = ink.filter(|_| used == colour) {
+        ink.to_rgb(&mut rgba, 0);
+    }
+    if used == colour {
         for px in rgba.chunks_exact_mut(4) {
             px[3] = 255;
         }
@@ -1274,7 +1302,7 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
     })
 }
 
-/// Opens a Photoshop file: 8 or 16 bit RGB or Grayscale, raw or RLE channels, layers with
+/// Opens a Photoshop file: 8 or 16 bit RGB, CMYK (turned into sRGB) or Grayscale, raw or RLE channels, layers with
 /// groups. Without layers the flattened image becomes a single "Background" layer.
 /// The notes say which of the file's layers and settings fude does not have.
 pub fn load_psd(path: &Path) -> Result<(DocData, Notes), String> {
@@ -1304,30 +1332,36 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
         16 => 2,
         d => return Err(format!("{d} bit PSD files are not supported, only 8 and 16 bit")),
     };
-    let gray = match mode {
-        3 => false,
-        1 => true,
-        4 => return Err("CMYK PSD files are not supported, convert to RGB first".into()),
-        m => return Err(format!("PSD colour mode {m} is not supported, only RGB and Grayscale")),
+    let colours = match mode {
+        3 => 3,
+        1 => 1,
+        4 => 4,
+        m => return Err(format!("PSD colour mode {m} is not supported, only RGB, CMYK and Grayscale")),
     };
     let (w, h) = (w as usize, h as usize);
     let cm = r.u32()? as usize;
     r.take(cm)?;
     let res = r.u32()? as usize;
     let res = r.take(res)?;
-    let color = Embedded::read(psd_profile(res).map(|p| p.to_vec()), gray);
+    let icc = psd_profile(res).map(|p| p.to_vec());
+    let (color, ink) = if colours == 4 {
+        let ink = Ink::new(icc, true);
+        (Embedded { note: Some(ink.note()), ..Default::default() }, Some(ink))
+    } else {
+        (Embedded::read(icc, colours == 1), None)
+    };
     let lm_len = r.u32()? as usize;
     let lm = r.take(lm_len)?;
 
     let mut layers = Vec::new();
     let mut notes = Notes::default();
     let merged_alpha = match find_layer_info(lm) {
-        Some(li) => read_psd_layers(li, gray, bpc, w, h, &mut layers, &mut notes)?,
+        Some(li) => read_psd_layers(li, colours, ink.as_ref(), bpc, w, h, &mut layers, &mut notes)?,
         None => false,
     };
     crate::stylepsd::settle_light(&mut layers, res);
     if !layers.iter().any(|l| !l.group) {
-        layers.push(read_psd_merged(&b[r.p..], nch, gray, merged_alpha, bpc, w, h)?);
+        layers.push(read_psd_merged(&b[r.p..], nch, colours, ink.as_ref(), merged_alpha, bpc, w, h)?);
     }
     let active = layers.iter().rposition(|l| !l.group).unwrap_or(0);
     for l in &mut layers {
@@ -1884,6 +1918,53 @@ pub(crate) mod tests {
         assert_eq!(doc.layers[0].rgba, [255, 255, 255, 255, 128, 128, 128, 255]);
     }
 
+    /// Two CMYK layers put together by hand, without a profile: the plain formula, with and
+    /// without a transparency channel, which comes first in the file.
+    #[test]
+    fn psd_cmyk_layers() {
+        let (w, h) = (3u32, 1u32);
+        let chans = |a: Option<[u8; 3]>, ink: [[u8; 3]; 4]| -> Vec<(i16, Vec<u8>)> {
+            let raw = |v: [u8; 3]| [&[0u8, 0][..], &v].concat();
+            a.map(|a| (-1i16, raw(a))).into_iter().chain(ink.iter().enumerate().map(|(k, v)| (k as i16, raw(*v)))).collect()
+        };
+        // Stored inverted: 255 is no ink.
+        let layers = [
+            chans(None, [[0, 255, 255], [255, 0, 255], [255, 255, 255], [255, 255, 0]]),
+            chans(Some([255, 0, 128]), [[255, 9, 255], [255, 9, 0], [0, 9, 0], [255, 9, 255]]),
+        ];
+        let mut li = Vec::new();
+        be16(&mut li, 2);
+        for c in &layers {
+            for v in [0, 0, h, w] {
+                be32(&mut li, v);
+            }
+            be16(&mut li, c.len() as u16);
+            for (id, d) in c {
+                li.extend_from_slice(&id.to_be_bytes());
+                be32(&mut li, d.len() as u32);
+            }
+            li.extend_from_slice(b"8BIMnorm");
+            li.extend_from_slice(&[255, 0, 0, 0]);
+            be32(&mut li, 12);
+            be32(&mut li, 0);
+            be32(&mut li, 0);
+            li.extend_from_slice(&[1, b'a', 0, 0]);
+        }
+        layers.iter().flatten().for_each(|(_, d)| li.extend_from_slice(d));
+        li.resize(li.len().next_multiple_of(2), 0);
+        let mut f = Vec::new();
+        header(&mut f, 4, w, h, 8, 4);
+        be32(&mut f, li.len() as u32 + 8);
+        be32(&mut f, li.len() as u32);
+        f.extend(li);
+        be32(&mut f, 0);
+        let doc = parse_psd(&f).unwrap().0;
+        assert_eq!(doc.layers.len(), 2);
+        assert_eq!(doc.layers[0].rgba, [0, 255, 255, 255, 255, 0, 255, 255, 0, 0, 0, 255]);
+        assert_eq!(doc.layers[1].rgba, [255, 255, 0, 255, 0, 0, 0, 0, 128, 0, 0, 128]);
+        assert!(doc.note.unwrap().contains("CMYK"));
+    }
+
     #[test]
     fn psd_rejects_unsupported() {
         let mut f = Vec::new();
@@ -1891,8 +1972,8 @@ pub(crate) mod tests {
         f[5] = 2;
         assert_eq!(parse_psd(&f).err().as_deref(), Some("PSB is not supported"));
         let mut f = Vec::new();
-        header(&mut f, 4, 1, 1, 8, 4);
-        assert!(parse_psd(&f).err().unwrap().contains("CMYK"));
+        header(&mut f, 3, 1, 1, 8, 9);
+        assert!(parse_psd(&f).err().unwrap().contains("mode 9"));
         let mut f = Vec::new();
         header(&mut f, 3, 1, 1, 8, 3);
         be32(&mut f, 0);

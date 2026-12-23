@@ -68,13 +68,14 @@ Painting and files:
 
 - [ ] Linux and macOS
 - [ ] Fill layers, vector layers, file layers
-- [ ] 16 and 32 bit per channel, CMYK
+- [ ] 16 and 32 bit per channel
+- [x] CMYK export and import
 - [x] Ellipse, curve and ruler assistants, wrap around mode
 - [x] Dodge, burn and sponge
 - [x] Dual brush and texture modes, also from .abr files
 - [x] Colour range selection
 - [x] Content aware fill with classic patch matching
-- [ ] Time lapse recording (replays the strokes, so it needs almost no memory)
+- [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing

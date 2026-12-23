@@ -19,11 +19,11 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
-- Drawing assistants (View, Assistants): ruler, parallel lines, ellipse, concentric
+- Drawing assistants (View, Guides and assistants): ruler, parallel lines, ellipse, concentric
   ellipses and curve. A stroke follows the assistant nearest to where it starts. Round
   handles shape them, the square moves them, a handle dropped off the picture removes
   one. They are saved in the .fude file with the perspective guide, and every change can
-  be undone. "Strokes follow the assistants" turns snapping off.
+  be undone. "Strokes follow perspective and assistants" turns snapping off.
 - Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
   every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
   the Krita set now, as in Krita.
@@ -47,6 +47,9 @@
 - Content-aware fill (Shift+F5, Edit menu): fills the selection with matching pieces of what
   is around it, or patches it from a place you drag the outline to. Classic patch matching
   in the background, with progress and Cancel.
+- Colour balance (Ctrl+B) and photo filter, on the layer or as adjustment layers, with the
+  brightness kept if you like.
+- Histogram panel: brightness, colours or one channel of the picture or the selection.
 
 ### Animation
 
@@ -62,8 +65,13 @@
   the further away they are. On or off per layer. Export, colour picker and fill see only
   the picture itself.
 - Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
-  100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
-  from before open as they did.
+  100 %. Only one frame is in memory at a time. PNG files carry the document's colour
+  profile, a GIF is turned into sRGB. Fude files keep the whole timeline; files from before
+  open as they did.
+- Time lapse (File menu, off by default): writes down the strokes and steps instead of
+  pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
+  paints everything again, squeezed into the length you choose, as GIF, animated PNG or
+  PNG sequence. Undo and redo are part of the film. Fude files keep the recording.
 
 ### Layers
 
@@ -90,13 +98,12 @@
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
 - TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
-  bit pictures in RGB, grey, palette and CMYK (without a colour profile), and TIFF pictures
-  can be reference images.
+  bit pictures in RGB, grey, palette and CMYK, and TIFF pictures can be reference images.
 - WebP opens (lossy and lossless) and exports without loss, with transparency. Of an animated
   file the first frame opens, and the status line says so.
 - PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
-  saturation, brightness / contrast, invert, posterize, gradient map and black and white.
-  Threshold and colorize open as gradient maps. What fude does not have is named in the
+  saturation, brightness / contrast, invert, posterize, gradient map, black and white, colour
+  balance and photo filter. Threshold and colorize open as gradient maps. What fude does not have is named in the
   status line.
 - Colour profiles: PNG, JPEG, WebP, PSD, OpenRaster, Krita and .fude files keep their ICC
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
@@ -108,10 +115,13 @@
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
   off.
-- Soft proof: View, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
-  View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+- Soft proof: View, Soft proof, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
+  Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
+- CMYK: File, Export, For print (CMYK) writes the flat picture as TIFF or PSD in the inks of
+  a printer profile, which is stored in the file. CMYK files in both formats open through
+  their own profile and become sRGB; PSD files keep their layers. The document stays RGB.
 
 ### Fixed
 
@@ -131,6 +141,12 @@
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools
   paint a mask.
+- Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
+  Symmetry, Guides and assistants, and Theme. Mirror and radial symmetry share one
+  Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
+- A long message in the status bar is cut to the room it has instead of running under the
+  zoom and the picture size. The timeline's hint and frame label do the same, and the
+  layer style dialog keeps its settings in a column of their own.
 
 ## 0.2.0 (17 December 2026)
 

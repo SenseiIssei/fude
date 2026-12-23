@@ -137,14 +137,33 @@ impl App {
 
     /// Mirror and radial symmetry in the brush options.
     pub(crate) fn symmetry_ui(&mut self, ui: &mut Ui) {
-        ui.toggle_value(&mut self.sym_x, "Mirror X").tip("Symmetry around the vertical line through the centre");
-        ui.toggle_value(&mut self.sym_y, "Mirror Y").tip("Symmetry around the horizontal line through the centre");
-        let tip = self.ka("Radial symmetry: every dab turned around the centre", crate::app::Action::RadialSym);
-        ui.toggle_value(&mut self.sym_radial, "Radial").tip(tip);
-        if self.sym_radial {
-            ui.add(egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
+        // One menu instead of three buttons, so the brush options fit a narrow window.
+        let on = self.sym_x || self.sym_y || self.sym_radial;
+        let mut parts = Vec::new();
+        if self.sym_x {
+            parts.push("X".to_string());
         }
-        if self.sym_x || self.sym_y || self.sym_radial {
+        if self.sym_y {
+            parts.push("Y".to_string());
+        }
+        if self.sym_radial {
+            parts.push(format!("{} axes", self.sym_axes));
+        }
+        let label = if on { format!("Symmetry: {}", parts.join(", ")) } else { "Symmetry".to_string() };
+        let text = egui::RichText::new(label);
+        let text = if on { text.color(crate::theme::th().accent) } else { text };
+        let radial_tip = self.ka("Every dab turned around the centre", crate::app::Action::RadialSym);
+        ui.menu_button(text, |ui| {
+            ui.checkbox(&mut self.sym_x, "Left / right").tip("Mirrors around the vertical line through the centre");
+            ui.checkbox(&mut self.sym_y, "Top / bottom").tip("Mirrors around the horizontal line through the centre");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.sym_radial, "Radial").tip(radial_tip);
+                ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
+            });
+        })
+        .response
+        .tip("Mirror and radial symmetry");
+        if on {
             let tip = self.ka("Click the canvas to move the symmetry centre", crate::app::Action::SymCenter);
             ui.toggle_value(&mut self.sym_pick, "Centre").tip(tip);
             if self.sym_center.is_some() && ui.small_button("Reset").tip("Back to the middle of the picture").clicked() {

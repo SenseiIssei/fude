@@ -142,6 +142,8 @@ pub struct Gpu {
     pub tone_gpu: std::cell::OnceCell<crate::tone::ToneGpu>,
     /// Second tip of dual brushes, made the first time one paints.
     pub dual_gpu: std::cell::OnceCell<crate::dual::DualGpu>,
+    /// Histogram panel, made the first time it shows.
+    pub hist_gpu: std::cell::OnceCell<crate::histogram::HistGpu>,
     /// Layer style pipelines, made with the first layer style.
     pub style_gpu: std::cell::OnceCell<crate::stylegpu::StyleGpu>,
     pub stamp_globals: wgpu::Buffer,
@@ -732,6 +734,7 @@ impl Gpu {
             clone_gpu: std::cell::OnceCell::new(),
             tone_gpu: std::cell::OnceCell::new(),
             dual_gpu: std::cell::OnceCell::new(),
+            hist_gpu: std::cell::OnceCell::new(),
             style_gpu: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,

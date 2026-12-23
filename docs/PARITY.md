@@ -67,7 +67,7 @@ line are the P2 items.
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
-| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
@@ -99,7 +99,7 @@ line are the P2 items.
 | Text | yes | yes | yes, including Japanese | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every format, assign and convert, matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
 | 16 bit and 32 bit float per channel | yes | yes | 8 bit per channel | P3 |
-| CMYK | yes | yes | no | P3 |
+| CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
 ## Animation
 
@@ -108,7 +108,7 @@ line are the P2 items.
 | Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated | Done |
 | Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
 | Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
-| Time lapse recording | no | yes (recorder) | no | P3 |
+| Time lapse recording | no | yes (recorder, keeps pictures) | yes, keeps the strokes and paints them again: GIF, animated PNG, PNG sequence | Done |
 
 ## Files and workflow
 
@@ -122,9 +122,10 @@ line are the P2 items.
 | PNG, JPEG export | yes | yes | yes | Done |
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
-| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
+| TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK through its profile) and write (8 bit, lossless, transparency, CMYK for print) | Done |
 | WebP | yes | yes | yes, read lossy and lossless, write lossless with transparency; no lossy export, animated files open with their first frame | Done |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
+| Histogram panel | yes | yes | yes: brightness, colours, each channel, mean, middle and clipped share, of the picture or the selection, from up to 512 x 512 evenly spaced pixels | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |
 | Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |

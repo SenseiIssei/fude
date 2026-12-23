@@ -12,6 +12,7 @@ use crate::gpu::Tex;
 mod anim;
 #[cfg(feature = "demo")]
 mod demo;
+mod lapse;
 mod files;
 mod brushes;
 mod color;
@@ -259,6 +260,9 @@ impl App {
         }
         if part(6) {
             self.animation(dir, &mut r, &mut check);
+        }
+        if part(7) {
+            self.time_lapse(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -1543,6 +1547,7 @@ impl App {
                 ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
                 ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),
                 ("proof-setup", Some(A::Color(crate::color::Cmd::ProofSetup))),
+                ("export-cmyk", Some(A::Color(crate::color::Cmd::Press))),
                 ("shortcuts", Some(A::Shortcuts)),
                 ("about", Some(A::About)),
                 ("save-workspace", Some(A::SaveWorkspaceDialog)),

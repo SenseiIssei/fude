@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::app::{Action, App, Dialog};
 use crate::canvas::{alpha_bounds, Canvas, Op};
+use crate::cmyk::Press;
 use crate::display::Proof;
 use crate::gpu::Gpu;
 use crate::icc::{self, DocProfile, Intent, Profile, Space, Transform};
@@ -24,6 +25,9 @@ pub enum Cmd {
     ProofSetup,
     Proof,
     Gamut,
+    /// The export for a press: the dialog, and its button.
+    Press,
+    PressSave,
 }
 
 /// What a reader noted about the colours, as the end of a status message.
@@ -46,11 +50,22 @@ impl Canvas {
         self.push_history("Assign profile", vec![Op::Profile(old)]);
     }
 
-    /// The colours stay, every layer's numbers are converted. One layer at a time is in
+    /// The colours stay, every layer's numbers are converted, all drawings of animated
+    /// layers too. One layer at a time is in
     /// memory, and only the painted part of it goes to the history.
-    pub fn convert_profile(&mut self, gpu: &Gpu, p: DocProfile, intent: Intent, bpc: bool) -> Result<(), String> {
+    pub fn convert_profile(&mut self, gpu: &mut Gpu, p: DocProfile, intent: Intent, bpc: bool) -> Result<(), String> {
         let t = Transform::new(&icc::or_srgb(&self.profile), &icc::or_srgb(&p), intent, bpc)?;
         let mut ops = Vec::new();
+        // The drawings of an animation that are not shown right now.
+        let w = self.w;
+        let frames = if t.is_identity() {
+            None
+        } else {
+            self.anim_map(gpu, None, w, &mut |_, mut px| {
+                t.premul8(&mut px);
+                px
+            })
+        };
         for i in 0..self.layers.len() {
             if t.is_identity() || !self.layers[i].pixels() {
                 continue;
@@ -67,6 +82,7 @@ impl Canvas {
             gpu.queue.submit(std::iter::once(enc.finish()));
             self.upload_layer(gpu, i, &px);
         }
+        ops.extend(frames);
         ops.push(Op::Profile(std::mem::replace(&mut self.profile, p)));
         self.push_history("Convert to profile", ops);
         Ok(())
@@ -87,9 +103,18 @@ pub struct Picker {
     sel: usize,
     /// Where loaded profiles came from.
     files: Vec<(Arc<Profile>, PathBuf)>,
-    /// For the proof: printer and CMYK profiles too.
-    printers: bool,
+    want: Want,
     err: Option<String>,
+}
+
+/// What the list is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Document,
+    /// The proof: printers of every kind.
+    Printer,
+    /// Files in CMYK.
+    Press,
 }
 
 /// Where Windows keeps installed profiles.
@@ -100,8 +125,12 @@ fn system_folder() -> Option<PathBuf> {
 
 impl Picker {
     pub fn new(current: &DocProfile, printers: bool) -> Self {
+        Self::list(current, if printers { Want::Printer } else { Want::Document })
+    }
+
+    fn list(current: &DocProfile, want: Want) -> Self {
         let mut list: Vec<(String, Source)> = Vec::new();
-        if !printers {
+        if want == Want::Document {
             list.extend(icc::BUILTIN.iter().enumerate().map(|(k, n)| (n.to_string(), Source::Loaded(icc::builtin(k)))));
         }
         let mut found: Vec<(String, Source)> = system_folder()
@@ -112,13 +141,17 @@ impl Picker {
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("icc") || e.eq_ignore_ascii_case("icm")))
             .filter_map(|p| Profile::peek(&p).map(|k| (p, k)))
-            .filter(|(_, (_, space, printer))| if printers { *printer || *space == Space::Cmyk } else { *space == Space::Rgb && !printer })
+            .filter(|(_, (_, space, printer))| match want {
+                Want::Document => *space == Space::Rgb && !printer,
+                Want::Printer => *printer || *space == Space::Cmyk,
+                Want::Press => *space == Space::Cmyk,
+            })
             .map(|(p, (name, ..))| (name, Source::File(p)))
             .collect();
         found.sort_by_key(|f| f.0.to_lowercase());
         found.dedup_by(|a, b| a.0 == b.0);
         list.extend(found);
-        let mut p = Picker { list, sel: 0, files: Vec::new(), printers, err: None };
+        let mut p = Picker { list, sel: 0, files: Vec::new(), want, err: None };
         if let Some(c) = current {
             p.add(c.clone());
         }
@@ -149,8 +182,11 @@ impl Picker {
         if !p.is_output() {
             return Err("this profile only describes a source, nothing can be converted to it".into());
         }
-        if !self.printers && p.space != Space::Rgb {
+        if self.want == Want::Document && p.space != Space::Rgb {
             return Err("a document needs an RGB profile".into());
+        }
+        if self.want == Want::Press && p.space != Space::Cmyk {
+            return Err("this is not a CMYK profile".into());
         }
         Ok(p)
     }
@@ -234,6 +270,16 @@ fn intent_rows(ui: &mut egui::Ui, intent: &mut Intent, bpc: &mut bool) {
     ui.end_row();
 }
 
+/// Shown when there is nothing to choose from.
+const NO_PRESS: &str = "Windows has no printer or CMYK profiles installed. File... loads one, for example from your print shop.";
+
+pub struct PressDialog {
+    pub pick: Picker,
+    intent: Intent,
+    bpc: bool,
+    pub psd: bool,
+}
+
 pub struct ProofDialog {
     pick: Picker,
     /// How it was, for Cancel: changes show at once.
@@ -296,7 +342,7 @@ impl App {
             });
             d.pick.error_ui(ui);
             if d.pick.list.is_empty() {
-                theme::hint(ui, "Windows has no printer or CMYK profiles installed. File... loads one, for example from your print shop.");
+                theme::hint(ui, NO_PRESS);
             }
             theme::footer(ui, "OK", Some("Cancel"), &[])
         });
@@ -325,6 +371,60 @@ impl App {
         }
     }
 
+    /// The export starts with the proof's printer, so the file is what the proof showed.
+    fn open_press(&mut self) {
+        self.proof_ready();
+        let p = &self.display.proof;
+        let press = p.profile.clone().filter(|p| p.space == Space::Cmyk);
+        self.dialog = Dialog::Press(Box::new(PressDialog { pick: Picker::list(&press, Want::Press), intent: p.intent, bpc: p.bpc, psd: false }));
+    }
+
+    /// Asks for the file; the dialog stays open when that is cancelled.
+    fn save_press(&mut self) {
+        let Dialog::Press(d) = &mut self.dialog else { return };
+        let Some(Some(profile)) = d.pick.chosen() else { return };
+        let (press, psd) = (Press { profile, intent: d.intent, bpc: d.bpc }, d.psd);
+        let (ext, label) = if psd { ("psd", "Photoshop") } else { ("tif", "TIFF") };
+        let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
+        if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name} CMYK.{ext}")).save_file() {
+            self.dialog = Dialog::None;
+            self.export_press(crate::io::ensure_ext(p, ext), press, psd);
+        }
+    }
+
+    pub(crate) fn export_press(&mut self, path: PathBuf, press: Press, psd: bool) {
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let px = self.canvas.read_composite(&mut self.gpu);
+        let doc = self.canvas.profile.clone();
+        self.export_job(path, move |p| crate::cmyk::export(p, px, w, h, &doc, &press, psd).map(|_| None));
+    }
+
+    /// Draws the dialog of the export for a press; false closes it.
+    pub(crate) fn press_dialog(&mut self, ctx: &egui::Context, d: &mut PressDialog) -> bool {
+        let b = crate::ui::modal(ctx, "press", "Export for print (CMYK)", 420.0, |ui| {
+            egui::Grid::new("press-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label("Printer");
+                d.pick.ui(ui, &mut self.actions);
+                ui.end_row();
+                intent_rows(ui, &mut d.intent, &mut d.bpc);
+                ui.label("File");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut d.psd, false, "TIFF");
+                    ui.radio_value(&mut d.psd, true, "Photoshop PSD");
+                });
+                ui.end_row();
+            });
+            d.pick.error_ui(ui);
+            let hint = if d.pick.list.is_empty() { NO_PRESS } else { "Writes the picture as one flat layer on white paper. The document stays as it is." };
+            theme::hint(ui, hint);
+            theme::footer(ui, "Export...", Some("Cancel"), &[])
+        });
+        if b == Btn::Primary && d.pick.chosen().is_some() {
+            self.actions.push(Action::Color(Cmd::PressSave));
+        }
+        b != Btn::Cancel
+    }
+
     pub(crate) fn color_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Assign | Cmd::Convert => {
@@ -336,6 +436,8 @@ impl App {
                 }));
             }
             Cmd::ProofSetup => self.open_proof_setup(),
+            Cmd::Press => self.open_press(),
+            Cmd::PressSave => self.save_press(),
             Cmd::Proof | Cmd::Gamut => {
                 if !self.proof_ready() {
                     self.open_proof_setup();
@@ -379,6 +481,7 @@ impl App {
             Dialog::Profile(d) => Some(&mut d.pick),
             Dialog::NewDoc { prof, .. } => Some(prof),
             Dialog::Proof(d) => Some(&mut d.pick),
+            Dialog::Press(d) => Some(&mut d.pick),
             _ => None,
         }
     }
@@ -434,7 +537,7 @@ impl App {
             self.say(format!("Assigned {name}"));
             return;
         };
-        match self.canvas.convert_profile(&self.gpu, p, intent, bpc) {
+        match self.canvas.convert_profile(&mut self.gpu, p, intent, bpc) {
             Ok(()) => {
                 let adj = self.canvas.layers.iter().any(|l| l.adjust.is_some());
                 self.say(format!("Converted to {name}{}", if adj { ". Adjustment layers keep their settings and can look slightly different" } else { "" }));

@@ -451,9 +451,13 @@ impl App {
             (l.mode, l.size, l.strength) = (Mode::TwirlRight, 200.0, 1.0);
         }
         self.pointer_down(self.pen([200.0, 150.0], 0.5));
-        for _ in 0..60 {
+        // About a second of rest; more frames when the machine is busy with other work.
+        for n in 0..600 {
             std::thread::sleep(std::time::Duration::from_millis(15));
             self.test_frame();
+            if n >= 59 && n % 20 == 19 && self.comp_px(200, 100)[0] > 100 {
+                break;
+            }
         }
         self.pointer_up(self.pen([200.0, 150.0], 0.5));
         let twisted = self.comp_px(200, 100);

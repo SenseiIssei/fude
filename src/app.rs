@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -277,6 +277,7 @@ pub enum Dialog {
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
+    Press(Box<crate::color::PressDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
@@ -292,6 +293,8 @@ pub enum Dialog {
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// The liquify window; its state lives in `App::liquify`.
     Liquify,
+    /// Colour balance or photo filter.
+    Tint(crate::adjust::Adjust),
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
@@ -302,7 +305,7 @@ pub enum Dialog {
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
     /// Animation export: what kind and the size in percent; shows progress once running.
-    ExportFrames { kind: crate::frames::Kind, pct: u32 },
+    ExportFrames { kind: crate::frames::Kind, pct: u32, secs: Option<u32> },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -324,6 +327,10 @@ pub enum Action {
     ExportWebp,
     /// The animation as GIF, APNG or PNG files (frames.rs).
     ExportFrames,
+    /// Time lapse (lapse.rs): record on or off, export, throw away.
+    LapseRecord,
+    LapseExport,
+    LapseDelete,
     PlaceImage,
     Close,
     Undo,
@@ -354,6 +361,8 @@ pub enum Action {
     ToggleStyle,
     RasterizeStyle,
     CurvesDialog,
+    /// Colour balance or photo filter on the layer's pixels, by its place in `adjust::KINDS`.
+    Tint(u8),
     ToggleClip,
     /// Blend mode of the active layer, by index, and one step on or back in the menu.
     Blend(u32),
@@ -639,13 +648,11 @@ pub struct App {
     pub text_font: usize,
     pub text_size: f32,
     pub text_align: u8,
-    /// Which tip and paper texture sit in video memory now, and whether they are used.
     /// Read the pen through Wintab (full pressure range) instead of Windows Ink.
     pub wintab: bool,
-    tip_loaded: Option<(u32, String)>,
-    tip_on: bool,
-    paper_loaded: Option<(u32, String)>,
-    paper_on: bool,
+    /// Which tip and paper texture sit in video memory now, and whether they are used.
+    pub(crate) tools_loaded: Option<crate::lapse::Tools>,
+    pub(crate) tools_on: [bool; 2],
 
     pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
@@ -658,11 +665,13 @@ pub struct App {
     space: bool,
     rkey: bool,
     pub(crate) save_tx: mpsc::Sender<SaveResult>,
-    save_rx: mpsc::Receiver<SaveResult>,
+    pub(crate) save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
     last_busy: Instant,
+    /// Histogram panel.
+    pub hist: crate::histogram::State,
     title: String,
     needs_fit: bool,
     pub timeline: crate::timeline::Timeline,
@@ -953,10 +962,8 @@ impl App {
                 pen::set_wintab(on);
                 on
             },
-            tip_loaded: None,
-            tip_on: false,
-            paper_loaded: None,
-            paper_on: false,
+            tools_loaded: None,
+            tools_on: [false; 2],
             keymap,
             engine: StrokeEngine::default(),
             stamps: Vec::with_capacity(512),
@@ -973,6 +980,7 @@ impl App {
             saving: false,
             last_autosave: Instant::now(),
             last_busy: Instant::now(),
+            hist: Default::default(),
             title: String::new(),
             needs_fit: true,
             timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
@@ -984,6 +992,11 @@ impl App {
 
     pub fn doc_size(&self) -> [f32; 2] {
         [self.canvas.w as f32, self.canvas.h as f32]
+    }
+
+    /// How long no pointer or command has changed anything.
+    pub fn idle_for(&self) -> Duration {
+        self.last_busy.elapsed()
     }
 
     pub fn ppp(&self) -> f32 {
@@ -1134,6 +1147,10 @@ impl App {
     pub fn tick(&mut self) -> bool {
         self.play_tick();
         self.export_tick();
+        // Steps made with the pen or in a panel; a slider being dragged is not finished.
+        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() {
+            self.lapse_poll();
+        }
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1390,39 +1407,24 @@ impl App {
     /// The stroke settings for a brush. Loads its tip and paper texture into video memory
     /// when they differ from the ones there (only when the brush changes).
     pub(crate) fn brush_style(&mut self, b: &Brush, erase: bool) -> StrokeStyle {
-        let tk = (b.tip, b.tip_file.clone());
-        if self.tip_loaded.as_ref() != Some(&tk) {
-            self.tip_on = match crate::tips::tip_pixels(b.tip, &b.tip_file) {
-                Some(px) => {
-                    self.gpu.write_rgba(&self.gpu.tip_tex.texture, 0, 0, gpu::TIP_SIZE, gpu::TIP_SIZE, &px, 1);
-                    true
-                }
-                None => false,
-            };
-            self.tip_loaded = Some(tk);
+        let mut t = crate::lapse::Tools { tip: b.tip, tip_file: b.tip_file.clone(), paper: b.texture, paper_file: b.texture_file.clone(), ..Default::default() };
+        let dual = crate::dual::style(&self.gpu, b);
+        if dual.is_some() {
+            (t.second, t.second_file) = (b.dual.tip, b.dual.tip_file.clone());
         }
-        let pk = (b.texture, b.texture_file.clone());
-        if self.paper_loaded.as_ref() != Some(&pk) {
-            self.paper_on = match crate::tips::paper_pixels(b.texture, &b.texture_file) {
-                Some(px) => {
-                    self.gpu.write_rgba(&self.gpu.paper_tex.texture, 0, 0, gpu::PAPER_SIZE, gpu::PAPER_SIZE, &px, 1);
-                    true
-                }
-                None => false,
-            };
-            self.paper_loaded = Some(pk);
-        }
+        let [tip, paper, _] = crate::frames::load_tools(&mut self.gpu, &mut self.tools_loaded, &mut self.tools_on, &t);
+        self.canvas.lapse_tools(|| t);
         StrokeStyle {
             color: self.color,
             opacity: b.opacity,
             erase,
             grain: b.grain,
             grain_scale: b.grain_scale,
-            tip: self.tip_on,
-            paper: self.paper_on,
+            tip,
+            paper,
             grain_mode: b.grain_mode,
             grain_invert: b.grain_invert,
-            dual: crate::dual::style(&self.gpu, b),
+            dual,
             extra: crate::dynamics::Wants {
                 ceiling: b.opacity_pressure > 0.0,
                 colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
@@ -2746,6 +2748,7 @@ impl App {
         let actions = std::mem::take(&mut self.actions);
         for a in actions {
             self.run_action(a);
+            self.lapse_poll();
         }
     }
 
@@ -2860,6 +2863,7 @@ impl App {
                     | Action::ToggleClip
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::AddMask
                     | Action::ApplyMask
                     | Action::InvertMask
@@ -2885,6 +2889,7 @@ impl App {
                     | Action::FlipLayerV
                     | Action::LevelsDialog
                     | Action::CurvesDialog
+                    | Action::Tint(_)
                     | Action::ApplyMask
             )
         {
@@ -2893,7 +2898,7 @@ impl App {
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::FillFg | Action::FillBg)
+            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return;
@@ -3018,6 +3023,7 @@ impl App {
                 }
             }
             Action::ExportFrames => self.export_dialog(),
+            Action::LapseRecord | Action::LapseExport | Action::LapseDelete => self.lapse_action(&a),
             Action::OpenReference => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.open_reference(&p);
@@ -3117,6 +3123,10 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::Tint(k) => {
+                self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));
+                self.update_filter_preview();
+            }
             Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
@@ -3470,6 +3480,7 @@ impl App {
         Some(match &self.dialog {
             Dialog::Levels { v, .. } => Adjust::Levels(*v),
             Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
+            Dialog::Tint(a) => a.clone(),
             Dialog::Filter { kind, a, b, c } => match kind {
                 FilterKind::HueSat => Adjust::HueSat([*a, *b, *c]),
                 FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
@@ -3517,6 +3528,7 @@ impl App {
             Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
             Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
             Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
+            Adjust::ColourBalance { .. } | Adjust::PhotoFilter { .. } => Dialog::Tint(a.clone()),
             Adjust::Invert | Adjust::BlackWhite => return,
         };
         self.adj_old = Some((id, a));
@@ -3601,6 +3613,12 @@ impl App {
             }
             return;
         }
+        if let Dialog::Tint(a) = &self.dialog {
+            let (table, keep) = (a.table(), a.shade() == crate::adjust::SHADE_KEEP);
+            self.canvas.set_lut(&self.gpu, &table);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep });
+            return;
+        }
         let lut = match &self.dialog {
             Dialog::Levels { v, .. } => {
                 let t = raster::levels_table(*v);
@@ -3614,7 +3632,7 @@ impl App {
         };
         if let Some(lut) = lut {
             self.canvas.set_lut(&self.gpu, &lut);
-            self.canvas.preview_filter(&mut self.gpu, Filter::Lut);
+            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep: false });
             return;
         }
         if let Dialog::Filter { kind: FilterKind::GradientMap, a, b, .. } = self.dialog {
@@ -3653,6 +3671,7 @@ impl App {
         }
         self.canvas = c;
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
+        self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
         if self.style_old.take().is_some() {
@@ -3803,6 +3822,9 @@ impl App {
         c.active = doc.active.min(c.layers.len() - 1);
         if let Some(a) = doc.extra.anim {
             c.set_anim_data(&self.gpu, a);
+        }
+        if let Some(l) = doc.extra.lapse {
+            c.set_lapse_data(l);
         }
         self.replace_canvas(c);
         self.home = false;
@@ -3981,7 +4003,8 @@ impl App {
                 }
             })
             .collect();
-        let extra = io::Extra { anim: self.canvas.anim_data() };
+        self.canvas.lapse_flush(&self.gpu, true);
+        let extra = io::Extra { anim: self.canvas.anim_data(), lapse: self.canvas.lapse_data() };
         io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
@@ -4027,24 +4050,27 @@ impl App {
         if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
             self.bake_for_ora(d);
         }
-        let tx = self.save_tx.clone();
-        let window = self.window.clone();
         let ext = ext.to_string();
         let profile = self.canvas.profile.clone();
+        self.export_job(path, move |path| match (ext.as_str(), doc) {
+            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| None),
+            ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| n.text()),
+            ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
+            ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
+            ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
+            _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
+        });
+    }
+
+    /// Writes a file on a thread. The job returns what it had to leave out.
+    pub(crate) fn export_job(&mut self, path: PathBuf, job: impl FnOnce(&Path) -> Result<Option<String>, String> + Send + 'static) {
+        let tx = self.save_tx.clone();
+        let window = self.window.clone();
         let revision = self.canvas.revision;
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
-            let mut left = None;
-            let r = match (ext.as_str(), doc) {
-                ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
-                ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
-                ("jpg", _) => io::export_jpeg(&path, merged, w, h, &profile),
-                ("tif", _) => crate::tiff::export(&path, &merged, w, h, &profile),
-                ("webp", _) => crate::webp::export(&path, merged, w, h, &profile),
-                _ => io::export_png(&path, merged, w, h, &profile),
-            };
-            let message = match &r {
-                Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
+            let message = match job(&path) {
+                Ok(left) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
             let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });
@@ -4072,7 +4098,8 @@ impl App {
     /// Shrinks idle layers to their paint, one per wake-up, once nothing has happened for
     /// a moment. Returns when to look again, None when there is nothing left to shrink.
     pub fn compact_due(&mut self) -> Option<Instant> {
-        if self.home || !(self.canvas.shrink_pending() || self.canvas.style_idle_due()) {
+        // While an animation plays every frame looks different: nothing is idle.
+        if self.home || self.playing() || !(self.canvas.shrink_pending() || self.canvas.style_idle_due()) {
             return None;
         }
         let at = self.last_busy + Duration::from_millis(1500);

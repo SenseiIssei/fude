@@ -24,6 +24,20 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     return vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
+fn lum(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// The colour with another brightness, as in composite.wgsl.
+fn set_lum(c: vec3<f32>, to: f32) -> vec3<f32> {
+    var o = c + (to - lum(c));
+    let n = min(o.r, min(o.g, o.b));
+    let x = max(o.r, max(o.g, o.b));
+    if (n < 0.0) { o = to + (o - to) * to / max(to - n, 1e-6); }
+    if (x > 1.0) { o = to + (o - to) * (1.0 - to) / max(x - to, 1e-6); }
+    return o;
+}
+
 fn rgb2hsl(c: vec3<f32>) -> vec3<f32> {
     let mx = max(c.r, max(c.g, c.b));
     let mn = min(c.r, min(c.g, c.b));
@@ -141,10 +155,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             out = clamp(c + (c * 4.0 - n) * f.params.x, vec4(0.0), vec4(1.0));
             out = vec4(min(out.rgb, vec3(out.a)), out.a);
         }
-        case 9u: { // levels and curves: one table lookup per channel
+        case 9u: { // one table lookup per channel; params.x puts the brightness back
             if (c.a > 0.0) {
                 let i = vec3<i32>(round(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)) * 255.0));
-                let rgb = vec3(textureLoad(lut, vec2(i.r, 0), 0).r, textureLoad(lut, vec2(i.g, 0), 0).g, textureLoad(lut, vec2(i.b, 0), 0).b);
+                var rgb = vec3(textureLoad(lut, vec2(i.r, 0), 0).r, textureLoad(lut, vec2(i.g, 0), 0).g, textureLoad(lut, vec2(i.b, 0), 0).b);
+                if (f.params.x > 0.5) { rgb = set_lum(rgb, lum(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)))); }
                 out = vec4(rgb * c.a, c.a);
             }
         }

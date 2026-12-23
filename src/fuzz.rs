@@ -236,7 +236,10 @@ fn doc() -> DocData {
         doc: crate::anim::Anim { end: 8, ..Default::default() },
         tracks: vec![crate::anim::TrackData { layer: 10, keys: vec![(0, cel.clone()), (3, cel.clone()), (6, cel)], live: 1, onion: true }],
     };
-    DocData { w: W, h: H, active: 1, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim) } }
+    // Two events of the time lapse: a kind, the length, the content.
+    let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
+    let lapse = crate::lapse::Saved { blocks: vec![events[..].into()], on: true, nums: (1..=layers.len() as u32).collect(), layers: 20 };
+    DocData { w: W, h: H, active: 1, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse) } }
 }
 
 fn written(ext: &str, f: impl FnOnce(&Path)) -> (String, Vec<u8>) {
@@ -281,15 +284,24 @@ fn fude() {
     });
 }
 
+/// A CMYK picture with a printer's profile inside.
+fn ink(ext: &str) -> (String, Vec<u8>) {
+    let profile = crate::icc::Profile::parse(crate::icc::tests::press_v2()).unwrap();
+    let press = crate::cmyk::Press { profile, intent: crate::icc::Intent::Relative, bpc: true };
+    written(ext, |p| crate::cmyk::export(p, pixels(3), W, H, &None, &press, ext == "psd").unwrap())
+}
+
 #[test]
 fn psd() {
     let own = written("psd", |p| crate::io::export_psd(p, &doc(), pixels(3)).unwrap());
     let deep = crate::io::tests::deep_psd();
-    run("psd", vec![own, ("16 bit ZIP".into(), deep)], 300, 1500, LIMIT, |b| {
+    let read = |b: &[u8]| {
         if let Ok((d, _)) = crate::io::parse_psd(b) {
             use_doc(d)
         }
-    });
+    };
+    run("psd", vec![own, ("16 bit ZIP".into(), deep)], 300, 1500, LIMIT, read);
+    run("psd", vec![ink("psd")], 100, 300, LIMIT, read);
 }
 
 type Load = fn(ZipReader) -> Result<(DocData, crate::ora::Notes), String>;
@@ -357,13 +369,16 @@ fn flat(b: &[u8]) {
     }
 }
 
+fn read_tiff(b: &[u8]) {
+    if let Ok((w, h, px, ..)) = Tiff::new(Cursor::new(b)).and_then(crate::tiff::pixels) {
+        assert_eq!(px.len(), w as usize * h as usize * 4);
+    }
+}
+
 #[test]
 fn tiff() {
-    run("tif", testdata("tiff", "tif"), 300, 1000, 3 * LIMIT, |b| {
-        if let Ok((w, h, px, ..)) = Tiff::new(Cursor::new(b)).and_then(crate::tiff::pixels) {
-            assert_eq!(px.len(), w as usize * h as usize * 4);
-        }
-    });
+    run("tif", vec![ink("tif")], 100, 300, 3 * LIMIT, read_tiff);
+    run("tif", testdata("tiff", "tif"), 300, 1000, 3 * LIMIT, read_tiff);
 }
 
 /// These two formats can claim much for little; the image crate stops at 512 MB.
