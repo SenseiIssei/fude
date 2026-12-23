@@ -1000,7 +1000,7 @@ impl App {
             });
             ui.menu_button("Bit depth", |ui| {
                 for d in crate::depth::Depth::ALL {
-                    let tick = if d == self.canvas.depth { TICK } else { "" };
+                    let tick = if d == self.canvas.depth { TICK } else { "    " };
                     ui.add_enabled_ui(self.gpu.offers(d), |ui| self.item(ui, &format!("{tick}{}", d.name()), "", Action::Color(crate::color::Cmd::Depth(d))));
                 }
             });
