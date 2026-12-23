@@ -69,7 +69,7 @@ line are the P2 items.
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
-| Layer styles (stroke, drop shadow, glow) | yes | yes | no | P2 |
+| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
 | Vector layers | yes (shape layers) | yes | no | P3 |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
@@ -123,7 +123,7 @@ line are the P2 items.
 | TIFF, WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
-| Custom shortcuts | yes | yes | yes, all 136 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
+| Custom shortcuts | yes | yes | yes, all 161 commands can be bound and are in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
 | Palettes (.gpl import) | yes (swatches) | yes | yes | Done |

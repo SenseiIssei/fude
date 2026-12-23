@@ -99,12 +99,12 @@ impl Builder {
                 l.parent = Some(gi);
             }
         }
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent: None, rgba: Vec::new(), mask: None, mask_on: true, adjust: None, extra: Default::default() });
         gi
     }
 
     fn pixels(&mut self, name: String, opacity: f32, blend: u32, visible: bool, clip: bool, rgba: Vec<u8>, mask: Option<Vec<u8>>) -> usize {
-        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None });
+        self.layers.push(LayerData { name, opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent: None, rgba, mask, mask_on: true, adjust: None, extra: Default::default() });
         self.layers.len() - 1
     }
 
@@ -666,6 +666,7 @@ mod tests {
             mask: None,
             mask_on: true,
             adjust: None,
+            extra: Default::default(),
         };
         let doc = DocData {
             w,

@@ -2,6 +2,8 @@
 
 use crate::adjust::Adjust;
 use crate::raster;
+use crate::style::Style;
+use crate::stylegpu::Styled;
 use crate::gpu::{self, cflag, CompUniform, FilterUniform, Gpu, StampGlobals, StampInstance, Tex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,8 @@ pub struct Layer {
     seen_rev: u64,
     /// An adjustment layer: no pixels, `tex` is its 256 x 1 table.
     pub adjust: Option<Box<Adjust>>,
+    /// Layer style: effects like a drop shadow or a stroke (style.rs).
+    pub style: Option<Box<Styled>>,
 }
 
 /// Name, opacity, blend, visible, lock alpha, clip, parent, mask on: what a "Layer
@@ -135,8 +139,10 @@ impl Layer {
 
 /// What the compositor draws: a layer, or a group drawn on its own first and then
 /// blended as one picture.
-enum Node {
+pub(crate) enum Node {
     Layer(usize),
+    /// One effect of a layer's style, drawn behind it.
+    Fx(usize, usize),
     Group(usize, Vec<Node>),
 }
 
@@ -144,7 +150,7 @@ fn node_depth(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Layer(_) => 0,
+            Node::Layer(_) | Node::Fx(..) => 0,
             Node::Group(_, kids) => 1 + node_depth(kids),
         })
         .max()
@@ -155,7 +161,7 @@ fn node_count(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Layer(_) => 1,
+            Node::Layer(_) | Node::Fx(..) => 1,
             Node::Group(_, kids) => 1 + node_count(kids),
         })
         .sum()
@@ -511,6 +517,8 @@ pub enum Op {
     Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
     /// An adjustment layer's settings.
     Adjust { id: u64, adj: Box<Adjust> },
+    /// A layer's style (None: it had none).
+    Style { id: u64, style: Option<Box<Style>> },
 }
 
 impl Op {
@@ -543,7 +551,7 @@ pub struct Canvas {
     pub(crate) comp: [Tex; 2],
     /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
     /// needs it. Empty while no group needs one.
-    group_comp: Vec<[Tex; 2]>,
+    pub(crate) group_comp: Vec<[Tex; 2]>,
     final_idx: usize,
     comp_n: usize,
     /// Full size scratch, only alive while a filter preview is shown.
@@ -561,8 +569,10 @@ pub struct Canvas {
     pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
     stamp_cap: usize,
-    dirty: Option<IRect>,
-    full_dirty: bool,
+    pub(crate) dirty: Option<IRect>,
+    pub(crate) full_dirty: bool,
+    /// Working textures for layer styles, gone when nothing changes.
+    pub(crate) style_tmp: Option<crate::stylegpu::StyleTmp>,
     pub move_offset: Option<(u64, [i32; 2])>,
     pub preview: Option<u64>,
     pub xform: Option<Xform>,
@@ -582,7 +592,7 @@ pub struct Canvas {
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
-fn alpha_bounds(px: &[u8], w: u32) -> IRect {
+pub(crate) fn alpha_bounds(px: &[u8], w: u32) -> IRect {
     let mut r = IRect::EMPTY;
     for (y, row) in px.chunks_exact(w as usize * 4).enumerate() {
         if let Some(x0) = row.chunks_exact(4).position(|p| p[3] > 0) {
@@ -634,6 +644,7 @@ impl Canvas {
             stamp_cap,
             dirty: None,
             full_dirty: true,
+            style_tmp: None,
             move_offset: None,
             preview: None,
             xform: None,
@@ -720,14 +731,14 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, style: None }
     }
 
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
         let tex = Tex::layer(&gpu.device, "group", 1, 1);
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, style: None }
     }
 
     /// An adjustment layer: no pixels, only its 256 entry table.
@@ -915,8 +926,14 @@ impl Canvas {
 
     // ---------- history ----------
 
-    pub fn push_history(&mut self, label: &'static str, ops: Vec<Op>) {
+    pub fn push_history(&mut self, label: &'static str, mut ops: Vec<Op>) {
         self.steps_total += 1;
+        // A layer waiting in the history needs no effect pictures.
+        for op in &mut ops {
+            if let Op::Insert { layer, .. } = op {
+                layer.style.iter_mut().for_each(|s| s.free());
+            }
+        }
         if ops.is_empty() {
             return;
         }
@@ -970,7 +987,8 @@ impl Canvas {
             }
             Op::Remove { id } => {
                 let i = self.index_of(id)?;
-                let layer = self.layers.remove(i);
+                let mut layer = self.layers.remove(i);
+                layer.style.iter_mut().for_each(|s| s.free());
                 if self.active >= self.layers.len() {
                     self.active = self.layers.len().saturating_sub(1);
                 }
@@ -982,6 +1000,11 @@ impl Canvas {
                 let old = self.layers[i].adjust.replace(adj)?;
                 self.write_adjust(gpu, i);
                 Some(Op::Adjust { id, adj: old })
+            }
+            Op::Style { id, style } => {
+                let i = self.index_of(id)?;
+                let old = self.set_style(i, style.map(|s| *s));
+                Some(Op::Style { id, style: old.map(Box::new) })
             }
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
@@ -1140,7 +1163,11 @@ impl Canvas {
             }
         }
         self.set_size(gpu, w, h);
-        self.push_history(label, vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }]);
+        let mut ops = vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }];
+        if offset.is_none() {
+            ops.extend(self.scale_styles(((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt()));
+        }
+        self.push_history(label, ops);
     }
 
     /// Turns or mirrors the whole picture, every layer, as one history step.
@@ -1563,6 +1590,7 @@ impl Canvas {
             layer.clip = clip;
             layer.open = open;
             layer.parent = parent;
+            layer.style = self.layers[j].style.as_ref().map(|s| Styled::new(s.set.clone()));
             map.push((old_id, layer.id));
             copies.push(layer);
         }
@@ -1810,6 +1838,10 @@ impl Canvas {
         }
         self.ensure_full(gpu, i);
         self.ensure_full(gpu, i - 1);
+        if self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
+            self.merge_styled(gpu, i);
+            return Ok(());
+        }
         let full = self.full();
         let mut enc = gpu.encoder("merge down");
         let snap = self.snapshot(gpu, &mut enc, i - 1, full);
@@ -1860,6 +1892,9 @@ impl Canvas {
         let start = self.block_start(g);
         let gl = &self.layers[g];
         let (gid, name, opacity, blend, visible, parent) = (gl.id, gl.name.clone(), gl.opacity, gl.blend, gl.visible, gl.parent);
+        let mut enc = gpu.encoder("group styles");
+        self.bake_styles(gpu, &mut enc, start..g);
+        gpu.submit(enc);
         let kids = self.build_nodes(start, g, gid);
         let mut layer = self.create_layer(gpu, &name, None);
         if !kids.is_empty() {
@@ -2266,7 +2301,7 @@ impl Canvas {
     }
 
     /// A layer's pixels as shown: the filter or transform preview stands in for its layer.
-    fn shown<'a>(&'a self, l: &'a Layer) -> &'a wgpu::TextureView {
+    pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> &'a wgpu::TextureView {
         match (&self.scratch, self.preview == Some(l.id)) {
             (Some(s), true) => &s.view,
             _ => &l.tex.view,
@@ -2309,6 +2344,7 @@ impl Canvas {
         if self.grad_due {
             self.draw_gradient(gpu, enc);
         }
+        self.bake_styles(gpu, enc, 0..0);
         let nodes = self.build_nodes(0, self.layers.len(), 0);
         // Buffers only for groups that must be drawn on their own; dropped once unneeded.
         let need = node_depth(&nodes);
@@ -2361,6 +2397,7 @@ impl Canvas {
                     if !kids.is_empty() {
                         let normal = |n: &Node| match n {
                             Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0 && self.layers[*k].adjust.is_none(),
+                            Node::Fx(k, s) => self.style_behind(*k, *s).is_none_or(|(_, f)| f.draw_mode() == 0),
                         };
                         if l.opacity >= 1.0 && l.blend == 0 && kids.iter().all(normal) {
                             out.extend(kids);
@@ -2370,6 +2407,7 @@ impl Canvas {
                     }
                 } else if self.clip_base(j).is_none_or(|b| self.layers[b].visible) {
                     // A clipped layer disappears with its base.
+                    out.extend(self.style_nodes(j).map(|s| Node::Fx(j, s)));
                     out.push(Node::Layer(j));
                 }
             }
@@ -2383,42 +2421,61 @@ impl Canvas {
         self.group_comp.len() * 2
     }
 
-    fn ensure_levels(&mut self, gpu: &Gpu, need: usize) {
+    pub(crate) fn ensure_levels(&mut self, gpu: &Gpu, need: usize) {
         while self.group_comp.len() < need {
             let d = &gpu.device;
             self.group_comp.push([Tex::layer(d, "group a", self.w, self.h), Tex::layer(d, "group b", self.w, self.h)]);
         }
     }
 
+    /// A layer's uniform with its live stroke, and its mask when it counts.
+    pub(crate) fn layer_uniform<'a>(&self, layer: &'a Layer) -> (CompUniform, Option<&'a Tex>) {
+        let painting_mask = self.stroke.as_ref().is_some_and(|st| st.layer == layer.id && st.on_mask);
+        let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask() };
+        let u = match &self.stroke {
+            Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
+            _ => CompUniform {
+                color: [0.0; 4],
+                layer_opacity: layer.opacity,
+                stroke_opacity: 0.0,
+                mode: layer.blend,
+                flags: 0,
+                offset: [0, 0],
+                origin: [0, 0],
+                clip_off: [0, 0],
+                pad: [0, 0],
+            },
+        };
+        (u, lmask)
+    }
+
     /// Draws `nodes` into the ping-pong pair of `level` (0 is the document) within
     /// `region`. Returns which of the pair holds the result.
-    fn compose(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, nodes: &[Node], level: usize, region: IRect) -> usize {
+    pub(crate) fn compose(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, nodes: &[Node], level: usize, region: IRect) -> usize {
         for (k, node) in nodes.iter().enumerate() {
             let target = k % 2;
             let below = 1 - target;
             let (src, base, mut u, lmask) = match node {
-                Node::Layer(li) => {
+                Node::Layer(li) | Node::Fx(li, _) => {
                     let layer = &self.layers[*li];
-                    let painting_mask = self.stroke.as_ref().is_some_and(|st| st.layer == layer.id && st.on_mask);
-                    let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask() };
-                    let mut u = match &self.stroke {
-                        Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
-                        _ => CompUniform {
-                            color: [0.0; 4],
-                            layer_opacity: layer.opacity,
-                            stroke_opacity: 0.0,
-                            mode: layer.blend,
-                            flags: 0,
-                            offset: [0, 0],
-                            origin: [0, 0],
-                            clip_off: [0, 0],
-                            pad: [0, 0],
-                        },
-                    };
-                    u.offset = layer.origin;
+                    let (mut u, mut lmask) = self.layer_uniform(layer);
+                    let (mut view, mut at) = (self.shown(layer), layer.origin);
+                    // With a style the stroke and the mask are already in its pictures.
+                    let fx = if let Node::Fx(_, s) = node { self.style_behind(*li, *s) } else { None };
+                    if let Some(p) = fx.map(|(p, _)| p).or_else(|| layer.style.as_ref().and_then(|s| s.front())) {
+                        (view, at, lmask) = (&p.tex.view, p.org, None);
+                        u.flags = 0;
+                    }
+                    if let Some((_, f)) = fx {
+                        u.flags = cflag::COVER;
+                        u.color = [f.color[0], f.color[1], f.color[2], 1.0];
+                        u.layer_opacity = layer.opacity * f.opacity;
+                        u.mode = f.draw_mode();
+                    }
+                    u.offset = at;
                     if let Some((id, off)) = self.move_offset {
                         if id == layer.id || self.is_inside(*li, id) {
-                            u.offset = [layer.origin[0] + off[0], layer.origin[1] + off[1]];
+                            u.offset = [at[0] + off[0], at[1] + off[1]];
                         }
                     }
                     let base_i = self.clip_base(*li);
@@ -2437,7 +2494,7 @@ impl Canvas {
                         let [h, s, l] = a.hsl();
                         u.color[1..4].copy_from_slice(&[h, s, l]);
                     }
-                    (self.shown(layer), base, u, lmask.map(|m| &m.view))
+                    (view, base, u, lmask.map(|m| &m.view))
                 }
                 Node::Group(gi, kids) => {
                     let fi = self.compose(gpu, enc, kids, level + 1, region);

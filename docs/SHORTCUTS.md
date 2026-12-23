@@ -95,6 +95,12 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Gradient map | - | - | - | - |
 | New adjustment layer: Black and white | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
+| Layer style | double-click the layer | - | - | - |
+| Copy layer style | - | - | - | - |
+| Paste layer style | - | - | - | - |
+| Clear layer style | - | - | - | - |
+| Show or hide layer style | - | - | - | - |
+| Rasterize layer style | - | - | - | - |
 | Duplicate layer | Ctrl+J | Ctrl+J | Ctrl+J | Ctrl+J |
 | Delete layer | - | Shift+Delete | Shift+Delete | Shift+Delete |
 | Merge down | Ctrl+E | Ctrl+E | Ctrl+E | Ctrl+E |

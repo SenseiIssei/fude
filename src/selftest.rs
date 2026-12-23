@@ -12,6 +12,7 @@ use crate::gpu::Tex;
 #[cfg(feature = "demo")]
 mod demo;
 mod parity;
+mod styles;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -1091,6 +1092,7 @@ impl App {
         );
 
         self.parity_files(dir, &mut r, &mut check);
+        self.layer_styles(dir, &mut r, &mut check);
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
