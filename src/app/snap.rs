@@ -215,6 +215,7 @@ impl App {
                 2 => [[-w * 0.25, horizon], [w * 1.25, horizon], [0.0; 2]],
                 _ => [[-w * 0.25, horizon], [w * 1.25, horizon], [w * 0.5, h * 2.2]],
             };
+            self.canvas.touch();
         }
         self.canvas.aids.persp = n;
         if n > 0 {

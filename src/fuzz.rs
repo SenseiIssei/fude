@@ -328,7 +328,7 @@ fn use_doc(d: DocData) {
 
 #[test]
 fn fude() {
-    // Tile mode, a perspective guide and two rulers, as assist.rs writes them.
+    // Tile mode, a perspective guide and two rulers, as assist.rs writes them, and guides.
     let mut guides = vec![1u8, 1, 2];
     guides.extend((0..6).flat_map(|v| (v as f32 * 9.0).to_le_bytes()));
     guides.extend(2u16.to_le_bytes());
@@ -336,17 +336,22 @@ fn fude() {
         guides.push(0);
         guides.extend((0..8).flat_map(|v| (v as f32 * 5.0).to_le_bytes()));
     }
-    let ext = [b"ASST", &(guides.len() as u32).to_le_bytes()[..], &guides].concat();
+    let aids = crate::aids::Aids { guides: vec![(true, 12.0), (false, 7.5)], sym_center: Some([20.0, 9.0]), ..Default::default() };
+    let ext = [crate::aids::block(b"ASST", &guides), aids.chunk()].concat();
     let own = written("fude", |p| crate::io::save_fude_ext(p, &doc(), &ext).unwrap());
     // All of it is there before anything is damaged.
     let (d, after) = crate::io::parse_fude(&own.1).unwrap();
     assert!(d.note.is_none() && d.profile.is_some() && d.extra.anim.is_some() && d.extra.lapse.is_some() && d.layers[0].extra.style.is_some());
     assert_eq!(crate::assist::find(&after).unwrap().3.len(), 2);
+    assert_eq!(crate::aids::find(&after), Some((aids.guides, aids.sym_center)));
     run("fude", vec![own], 300, 1500, LIMIT, |b| {
         if let Ok((d, after)) = crate::io::parse_fude(b) {
             use_doc(d);
             if let Some((_, _, points, list)) = crate::assist::find(&after) {
                 assert!(points.iter().flatten().chain(list.iter().flat_map(|a| a.p.iter().flatten())).all(|v| v.is_finite()));
+            }
+            if let Some((lines, center)) = crate::aids::find(&after) {
+                assert!(lines.iter().map(|g| g.1).chain(center.into_iter().flatten()).all(|v| v.is_finite()));
             }
         }
     });
@@ -364,7 +369,7 @@ fn fude() {
             use_doc(DocData { w: W, h: H, layers: vec![LayerData { extra, ..layer("One", rgba) }], ..Default::default() });
         });
     }
-    run("blocks", vec![("guides".into(), ext)], 200, 1500, LIMIT, |b| drop(crate::assist::find(b)));
+    run("blocks", vec![("guides".into(), ext)], 200, 1500, LIMIT, |b| drop((crate::assist::find(b), crate::aids::find(b))));
 }
 
 /// A CMYK picture with a printer's profile inside.

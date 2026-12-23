@@ -110,10 +110,10 @@ pub(crate) enum Drag {
     Draw { a: [f32; 2], b: [f32; 2] },
     /// A point, handle or path of a shape layer.
     Vector(Box<crate::vectorui::VecDrag>),
-    /// A guide being placed or moved (index into `guides`).
-    Guide { k: usize },
-    /// A perspective vanishing point being moved.
-    Vp { k: usize },
+    /// A guide being placed or moved (index into `guides`), and where it was (None: new).
+    Guide { k: usize, from: Option<f32> },
+    /// A perspective vanishing point being moved, and where it was.
+    Vp { k: usize, from: [f32; 2] },
     /// An assistant's handle being moved, with the assistants from before for undo.
     Assist { k: usize, h: usize, before: Vec<crate::assist::Assist> },
 }

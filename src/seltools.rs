@@ -168,6 +168,7 @@ impl App {
             ui.toggle_value(&mut self.sym_pick, "Centre").tip(tip);
             if self.canvas.aids.sym_center.is_some() && ui.small_button("Reset").tip("Back to the middle of the picture").clicked() {
                 self.canvas.aids.sym_center = None;
+                self.canvas.touch();
             }
         }
     }

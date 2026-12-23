@@ -94,6 +94,7 @@ impl App {
         self.seam_walk(dir, r, check);
         self.seam_files(dir, r, check);
         self.seam_aids(r, check);
+        self.seam_aids_file(dir, r, check);
         self.seam_memory(dir, r, check);
         super::set_frame_size(super::W, super::H);
         self.brush = brush;
@@ -940,6 +941,8 @@ impl App {
         self.canvas.layers[1].blend = 3;
         self.act(Action::AddAssist(crate::assist::Kind::Ellipse));
         self.act(Action::Perspective(2));
+        self.canvas.aids.guides = vec![(true, 31.0), (false, 90.5), (true, 200.0)];
+        self.canvas.aids.sym_center = Some([77.25, 60.0]);
         self.canvas.wrap = true;
         self.set_profile(icc::builtin(2), Some((Intent::Relative, true)));
         self.test_frame();
@@ -961,7 +964,6 @@ impl App {
         l.parts.extend(groups.into_iter().map(|g| (g, 0)));
         l.parts.push((format!("guides {} {:?} {}", self.canvas.aids.persp, self.canvas.aids.vps, self.canvas.wrap), 0));
         l.parts.push((format!("time lapse {}", self.canvas.lapse_on()), 0));
-        l.aids.clear();
         l
     }
 
@@ -1083,6 +1085,95 @@ impl App {
         check(r, ok, &format!("seams: a guide set after a crop survives its undo, the horizon turns with the picture ({undone:?}, {redone:?}, {level}, {turned})"));
         self.act(Action::Perspective(0));
         self.canvas.aids = Default::default();
+    }
+
+    /// Setting and moving guides, vanishing points and the centre of symmetry with the pen
+    /// is something to save, touching them is not, and the file has them again.
+    fn seam_aids_file(&mut self, dir: &Path, r: &mut String, check: Check) {
+        self.page(200, 120);
+        let (file, plain) = (dir.join("aids.fude"), dir.join("no-aids.fude"));
+        let (rulers, snap, tool) = (self.show_rulers, self.snap, self.tool);
+        (self.show_rulers, self.snap) = (true, false);
+        self.tool = Tool::Move;
+        self.test_frame();
+        self.save_to(plain.clone(), false);
+        self.wait_saves(1);
+        // As "Save as" does: only a save of the open file counts as saved.
+        self.path = Some(file.clone());
+        let mut bad = Vec::new();
+        // On the ruler at the left: a press there pulls out a guide.
+        let ppp = self.ppp();
+        let ruler = {
+            let c = self.canvas_rect.get();
+            [(c.min.x + crate::app::RULER * 0.5) * ppp, c.center().y * ppp]
+        };
+        let on_ruler = |p: super::Pointer| super::Pointer { pos: ruler, ..p };
+        for step in ["pull out", "touch", "move", "pull out and back", "point", "touch point", "centre", "clear"] {
+            let before = self.canvas.aids.clone();
+            let p = |a: &App, x: f32, y: f32| a.pen([x, y], 0.8);
+            let way = match step {
+                "pull out" => vec![on_ruler(p(self, 0.0, 0.0)), p(self, 60.0, 50.0), p(self, 80.0, 50.0)],
+                "touch" => vec![p(self, 80.0, 50.0)],
+                "move" => vec![p(self, 80.0, 50.0), p(self, 120.0, 60.0), p(self, 140.0, 60.0)],
+                "pull out and back" => vec![on_ruler(p(self, 0.0, 0.0)), p(self, 60.0, 50.0), on_ruler(p(self, 0.0, 0.0))],
+                "point" | "touch point" => {
+                    if step == "point" {
+                        self.act(Action::Perspective(1));
+                        self.save_to(file.clone(), false);
+                        self.wait_saves(1);
+                    }
+                    let [x, y] = self.canvas.aids.vps[0];
+                    let mut way = vec![p(self, x, y)];
+                    if step == "point" {
+                        way.push(p(self, x + 25.0, y + 10.0));
+                    }
+                    way
+                }
+                "centre" => {
+                    self.act(Action::SymCenter);
+                    vec![p(self, 33.0, 44.0)]
+                }
+                _ => {
+                    self.act(Action::ClearGuides);
+                    Vec::new()
+                }
+            };
+            if let (Some(&a), Some(&b)) = (way.first(), way.last()) {
+                self.pointer_down(a);
+                way[1..].iter().for_each(|&p| self.pointer_move(p));
+                self.pointer_up(b);
+                self.test_frame();
+            }
+            let changes = !matches!(step, "touch" | "pull out and back" | "touch point");
+            if self.is_dirty() != changes || (before != self.canvas.aids) != changes {
+                bad.push(format!("{step}: to save {}, {:?}", self.is_dirty(), self.canvas.aids));
+            }
+            let want = self.canvas.aids.clone();
+            self.save_to(file.clone(), false);
+            self.wait_saves(1);
+            if self.is_dirty() {
+                bad.push(format!("{step}: still to save"));
+            }
+            // A picture with other guides first, so nothing is left over from it.
+            self.page(100, 80);
+            self.canvas.aids.guides.push((false, 5.0));
+            self.canvas.aids.sym_center = Some([1.0, 2.0]);
+            self.open_path(file.clone());
+            self.fit_view();
+            self.test_frame();
+            if self.canvas.aids != want || self.is_dirty() {
+                bad.push(format!("{step}: opened {:?}, to save {}", self.canvas.aids, self.is_dirty()));
+            }
+        }
+        // A file without any, as older versions wrote it.
+        self.canvas.aids.guides.push((false, 5.0));
+        self.open_path(plain);
+        if self.canvas.aids != Default::default() {
+            bad.push(format!("a file without guides has {:?}", self.canvas.aids));
+        }
+        check(r, bad.is_empty(), &format!("seams: guides, vanishing points and the centre of symmetry are saved, a change asks to be saved ({bad:?})"));
+        (self.show_rulers, self.snap, self.tool) = (rulers, snap, tool);
+        self.page(200, 120);
     }
 
     fn seam_files(&mut self, dir: &Path, r: &mut String, check: Check) {

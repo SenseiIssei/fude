@@ -6,6 +6,10 @@
   resized, turned or mirrored, and come back with undo. A guide set after a crop is kept
   when the crop is undone. After a quarter turn the horizon of the perspective guide stands
   upright and strokes snap to it that way.
+- Guides and the symmetry centre are saved in the `.fude` file. Older files open as before,
+  and 0.3.0 opens the new ones without them.
+- Moving a guide, a vanishing point or the symmetry centre and switching tile mode now count
+  as unsaved changes, so closing asks and the recovery copy has them.
 
 ## 0.3.0 (23 December 2026)
 

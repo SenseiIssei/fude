@@ -142,6 +142,7 @@ impl App {
         if self.sym_pick && left {
             self.sym_pick = false;
             self.canvas.aids.sym_center = Some(d);
+            self.canvas.touch();
             self.drag_src = None;
             self.window.request_redraw();
             return;
@@ -177,7 +178,7 @@ impl App {
                     if in_top != in_left {
                         self.canvas.aids.guides.push((in_left, if in_left { d[0].round() } else { d[1].round() }));
                         self.show_guides = true;
-                        self.drag = Drag::Guide { k: self.canvas.aids.guides.len() - 1 };
+                        self.drag = Drag::Guide { k: self.canvas.aids.guides.len() - 1, from: None };
                     } else {
                         self.drag_src = None;
                     }
@@ -186,7 +187,7 @@ impl App {
                 }
             }
             if let Some(k) = self.vp_hit(p.pos) {
-                self.drag = Drag::Vp { k };
+                self.drag = Drag::Vp { k, from: self.canvas.aids.vps[k] };
                 self.window.request_redraw();
                 return;
             }
@@ -197,7 +198,7 @@ impl App {
             }
             if tool == Tool::Move {
                 if let Some(k) = self.guide_hit(p.pos) {
-                    self.drag = Drag::Guide { k };
+                    self.drag = Drag::Guide { k, from: Some(self.canvas.aids.guides[k].1) };
                     self.window.request_redraw();
                     return;
                 }
@@ -629,14 +630,14 @@ impl App {
                     self.canvas.set_gradient(&self.gpu, g);
                 }
             }
-            Drag::Guide { k } => {
+            Drag::Guide { k, .. } => {
                 let k = *k;
                 let d = self.view.screen_to_doc(p.pos, doc);
                 if let Some(g) = self.canvas.aids.guides.get_mut(k) {
                     g.1 = if g.0 { d[0].round() } else { d[1].round() };
                 }
             }
-            Drag::Vp { k } => {
+            Drag::Vp { k, .. } => {
                 let k = *k;
                 self.canvas.aids.vps[k] = self.view.screen_to_doc(p.pos, doc);
             }
@@ -673,14 +674,19 @@ impl App {
         self.assist_lock = None;
         match drag {
             Drag::Assist { k, before, .. } => self.assist_drop(k, p.pos, before),
-            Drag::Guide { k } => {
+            Drag::Vp { k, from } if self.canvas.aids.vps[k] != from => self.canvas.touch(),
+            Drag::Guide { k, from } => {
                 // Dropped back on a ruler or outside the canvas: the guide goes away.
                 let r = self.canvas_rect.get();
                 let ppp = self.ppp();
                 let (x, y) = (p.pos[0] / ppp, p.pos[1] / ppp);
                 let off = !r.contains(egui::pos2(x, y)) || (self.show_rulers && (x < r.min.x + RULER || y < r.min.y + RULER));
-                if off && k < self.canvas.aids.guides.len() {
+                let mut at = self.canvas.aids.guides.get(k).map(|g| g.1);
+                if off && at.take().is_some() {
                     self.canvas.aids.guides.remove(k);
+                }
+                if at != from {
+                    self.canvas.touch();
                 }
             }
             Drag::Stroke { erase } => {

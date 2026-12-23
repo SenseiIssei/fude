@@ -384,13 +384,13 @@ impl App {
         }
     }
 
-    /// The document's own guide settings as a chunk after the layers of a .fude file:
-    /// assistants, the perspective guide and tile mode. Empty when none is set, so such a
-    /// file is byte for byte what it was before.
+    /// The document's own guide settings as blocks after the layers of a .fude file:
+    /// assistants, the perspective guide and tile mode, then guides and the centre of
+    /// symmetry. Empty when none is set, so such a file is byte for byte what it was before.
     pub(crate) fn guides_chunk(&self) -> Vec<u8> {
         let c = &self.canvas;
         if c.assists.is_empty() && self.canvas.aids.persp == 0 && !c.wrap {
-            return Vec::new();
+            return c.aids.chunk();
         }
         let mut b = vec![1u8, c.wrap as u8, self.canvas.aids.persp];
         for v in self.canvas.aids.vps.iter().flatten() {
@@ -403,13 +403,12 @@ impl App {
                 b.extend_from_slice(&v.to_le_bytes());
             }
         }
-        let mut out = b"ASST".to_vec();
-        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        out.extend_from_slice(&b);
+        let mut out = crate::aids::block(b"ASST", &b);
+        out.extend(c.aids.chunk());
         out
     }
 
-    /// Reads what `guides_chunk` wrote; unknown or damaged chunks are skipped.
+    /// Reads what `guides_chunk` wrote; unknown or damaged blocks are skipped.
     pub(crate) fn load_guides_chunk(&mut self, ext: &[u8]) {
         if let Some((wrap, persp, vps, list)) = find(ext) {
             self.canvas.wrap = wrap;
@@ -417,22 +416,15 @@ impl App {
             self.canvas.aids.vps = vps;
             self.canvas.assists = list;
         }
+        if let Some((guides, center)) = crate::aids::find(ext) {
+            (self.canvas.aids.guides, self.canvas.aids.sym_center) = (guides, center);
+        }
     }
 }
 
-/// The guides among the blocks after a file's layers.
+/// Assistants, perspective guide and tile mode among the blocks after a file's layers.
 pub(crate) fn find(ext: &[u8]) -> Option<Guides> {
-    let mut rest = ext;
-    let mut found = None;
-    while let Some(head) = rest.first_chunk::<8>() {
-        let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        let Some(body) = rest.get(8..8 + n) else { break };
-        if &head[..4] == b"ASST" {
-            found = decode(body).or(found);
-        }
-        rest = &rest[8 + n..];
-    }
-    found
+    crate::aids::find_block(ext, b"ASST", decode)
 }
 
 pub(crate) type Guides = (bool, u8, [[f32; 2]; 3], Vec<Assist>);

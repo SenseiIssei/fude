@@ -1,6 +1,7 @@
 //! What helps to draw but is no part of the picture: guides, the perspective guide and the
 //! centre of symmetry. They belong to the document and follow it when it is cropped,
-//! resized, turned or mirrored.
+//! resized, turned or mirrored. The .fude file keeps them: guides and the centre in a
+//! block of their own, the perspective guide with the assistants (assist.rs).
 
 use crate::canvas::{Canvas, Op};
 
@@ -30,6 +31,25 @@ impl Aids {
         }
     }
 
+    /// Guides and the centre of symmetry as a block after the layers of a .fude file.
+    /// Empty when there are none. Version 0.3.0 skips the block.
+    pub fn chunk(&self) -> Vec<u8> {
+        if self.guides.is_empty() && self.sym_center.is_none() {
+            return Vec::new();
+        }
+        let guides = &self.guides[..self.guides.len().min(u16::MAX as usize)];
+        let mut b = vec![1u8, self.sym_center.is_some() as u8];
+        for v in self.sym_center.unwrap_or_default() {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(guides.len() as u16).to_le_bytes());
+        for &(vertical, at) in guides {
+            b.push(vertical as u8);
+            b.extend_from_slice(&at.to_le_bytes());
+        }
+        block(b"GDLN", &b)
+    }
+
     fn follow(&mut self, m: &Follow) {
         for (vertical, at) in &mut self.guides {
             let q = m.map(if *vertical { [*at, 0.0] } else { [0.0, *at] });
@@ -44,6 +64,43 @@ impl Aids {
         }
         self.sym_center = self.sym_center.map(|p| m.map(p));
     }
+}
+
+/// A block for the end of a .fude file: name, length, content.
+pub(crate) fn block(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&name[..], &(body.len() as u32).to_le_bytes(), body].concat()
+}
+
+/// The last block called `name` that `read` understands, among those after a file's layers.
+pub(crate) fn find_block<T>(ext: &[u8], name: &[u8; 4], read: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+    let mut rest = ext;
+    let mut found = None;
+    while let Some(head) = rest.first_chunk::<8>() {
+        let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(body) = rest.get(8..8 + n) else { break };
+        if &head[..4] == name {
+            found = read(body).or(found);
+        }
+        rest = &rest[8 + n..];
+    }
+    found
+}
+
+pub(crate) type Lines = (Vec<(bool, f32)>, Option<[f32; 2]>);
+
+/// The guides and the centre of symmetry that `Aids::chunk` wrote; None when the block is
+/// missing or damaged.
+pub(crate) fn find(ext: &[u8]) -> Option<Lines> {
+    find_block(ext, b"GDLN", |b| {
+        let f = |b: &[u8]| Some(f32::from_le_bytes(b.try_into().ok()?)).filter(|v| v.is_finite());
+        if *b.first()? != 1 {
+            return None;
+        }
+        let center = [f(b.get(2..6)?)?, f(b.get(6..10)?)?];
+        let n = u16::from_le_bytes(b.get(10..12)?.try_into().ok()?) as usize;
+        let guides = b.get(12..12 + n * 5)?.chunks_exact(5).map(|g| Some((g[0] != 0, f(&g[1..])?))).collect::<Option<_>>()?;
+        Some((guides, (b[1] != 0).then_some(center)))
+    })
 }
 
 /// Where a point of the picture lands when the picture changes: x and y change places
@@ -98,6 +155,13 @@ impl Follow {
 }
 
 impl Canvas {
+    /// Guides, vanishing points, the centre of symmetry or tile mode changed: no undo step,
+    /// but something to save.
+    pub(crate) fn touch(&mut self) {
+        self.modified = true;
+        self.revision += 1;
+    }
+
     /// Moves the aids along with the picture and gives the step that takes them back. It
     /// holds the way, not the old places: a guide set since then comes along too.
     pub(crate) fn follow_aids(&mut self, m: Follow) -> Op {
@@ -120,6 +184,28 @@ mod tests {
         assert_eq!(Follow::turn(3, 40, 30).map([10.0, 5.0]), [5.0, 30.0]);
         assert_eq!(Follow::shift([-7, 4]).map([10.0, 5.0]), [3.0, 9.0]);
         assert_eq!(Follow::scale([40, 30], [80, 15]).map([10.0, 5.0]), [20.0, 2.5]);
+    }
+
+    #[test]
+    fn guides_and_centre_survive_the_file() {
+        assert!(Aids::default().chunk().is_empty() && find(&[]).is_none());
+        for a in [
+            Aids { guides: vec![(true, 333.0), (false, -7.25)], sym_center: Some([10.5, 3.0]), ..Default::default() },
+            Aids { guides: vec![(false, 1.0)], ..Default::default() },
+            Aids { sym_center: Some([0.0, 9.0]), ..Default::default() },
+        ] {
+            // Between blocks of other kinds, known or not.
+            let ext = [block(b"ASST", &[9, 9]), a.chunk(), block(b"NEXT", &[1, 2, 3])].concat();
+            assert_eq!(find(&ext), Some((a.guides.clone(), a.sym_center)));
+            // Cut off anywhere it is left out, never half read.
+            let own = a.chunk();
+            assert!((0..own.len()).all(|n| find(&own[..n]).is_none()));
+            assert!((0..own.len() - 8).all(|n| find(&block(b"GDLN", &own[8..8 + n])).is_none()));
+        }
+        // Not a number, for a guide or the centre.
+        let bad = |a: Aids| find(&a.chunk()).is_none();
+        assert!(bad(Aids { guides: vec![(true, f32::NAN)], ..Default::default() }));
+        assert!(bad(Aids { sym_center: Some([0.0, f32::INFINITY]), ..Default::default() }));
     }
 
     #[test]

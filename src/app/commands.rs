@@ -155,6 +155,9 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
+                    if matches!(self.drag, Drag::Guide { .. } | Drag::Vp { .. }) {
+                        self.canvas.touch();
+                    }
                     self.vec_cancel();
                     self.canvas.cancel_gradient();
                     self.canvas.cancel_stroke();
@@ -711,13 +714,17 @@ impl App {
                 }
             }
             Action::ClearGuides => {
-                self.canvas.aids.guides.clear();
+                if !self.canvas.aids.guides.is_empty() {
+                    self.canvas.aids.guides.clear();
+                    self.canvas.touch();
+                }
                 self.say("Guides cleared");
             }
             Action::AddAssist(k) => self.assist_add(k),
             Action::ClearAssists => self.assist_clear(),
             Action::TileMode => {
                 self.canvas.wrap = !self.canvas.wrap;
+                self.canvas.touch();
                 self.say(if self.canvas.wrap { "Tile mode: the picture repeats, strokes wrap over the edges" } else { "Tile mode off" });
             }
             Action::Perspective(n) => self.set_perspective(n),
