@@ -281,6 +281,8 @@ impl App {
             &format!("time lapse: played again, the picture is the same after each of {} kinds of work, {moved} of which show ({} KB, off: {bad:?})", log.len(), n / 1024),
         );
 
+        self.lapse_damage(dir, r, check);
+
         // Stopped, changed, and on again: goes on with the picture as it is then.
         self.act(Action::LapseRecord);
         let n = self.canvas.lapse.as_ref().map_or(0, |l| l.bytes());

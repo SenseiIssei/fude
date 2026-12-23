@@ -38,15 +38,16 @@ impl IRect {
         *self = self.union(&IRect::new(
             (x - r).floor() as i32,
             (y - r).floor() as i32,
-            (x + r).ceil() as i32 + 1,
-            (y + r).ceil() as i32 + 1,
+            ((x + r).ceil() as i32).saturating_add(1),
+            ((y + r).ceil() as i32).saturating_add(1),
         ));
     }
+    /// Nothing for an empty one, also when its corners are as far apart as numbers go.
     pub fn w(&self) -> u32 {
-        (self.x1 - self.x0).max(0) as u32
+        self.x1.saturating_sub(self.x0).max(0) as u32
     }
     pub fn h(&self) -> u32 {
-        (self.y1 - self.y0).max(0) as u32
+        self.y1.saturating_sub(self.y0).max(0) as u32
     }
 }
 
