@@ -32,7 +32,7 @@ impl App {
 
     /// How far the replayed picture is from the document: pixels off and the largest
     /// difference.
-    fn lapse_off(&mut self) -> (usize, u8) {
+    pub(super) fn lapse_off(&mut self) -> (usize, u8) {
         let doc = self.canvas.read_composite(&mut self.gpu);
         let (px, size) = self.replayed(1.0);
         if size != [self.canvas.w, self.canvas.h] || px.len() != doc.len() {
