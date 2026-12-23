@@ -18,6 +18,14 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
+- Drawing assistants (View, Assistants): ruler, parallel lines, ellipse, concentric
+  ellipses and curve. A stroke follows the assistant nearest to where it starts. Round
+  handles shape them, the square moves them, a handle dropped off the picture removes
+  one. They are saved in the .fude file with the perspective guide, and every change can
+  be undone. "Strokes follow the assistants" turns snapping off.
+- Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
+  every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
+  the Krita set now, as in Krita.
 - Second view (View menu): the picture twice side by side, each pane with its own zoom,
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and

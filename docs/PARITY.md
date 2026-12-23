@@ -34,10 +34,10 @@ line are the P2 items.
 | ABR brush import | yes (native) | yes (sampled tips) | yes: sampled tips of versions 1, 2, 6 and 10 with names and spacing, as new presets (File menu or the Brush panel); dynamics are left to fude's own settings | Done |
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
-| Wrap around mode for seamless textures | pattern preview | yes | no | P3 |
+| Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, brush and eraser strokes wrap over the edges | Done |
 | Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
-| Ellipse, curve and ruler assistants | no | yes | no | P3 |
+| Ellipse, curve and ruler assistants | no | yes | ruler, parallel lines, ellipse, concentric ellipses, curve; saved, undoable, snapping can be turned off | Done |
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
 | Clone stamp / healing brush | yes | yes (clone, heal) | yes: Alt+click sets the source, aligned offset, the healing brush matches colour and light of the spot (classic, no AI) | Done |
 | Liquify | yes | yes (liquify transform) | yes: push, twirl both ways, pinch, bloat, restore; live, one step on Apply, the grid (2 MB at most) only while the window is open | Done |

@@ -68,7 +68,7 @@ Painting and files:
 - [ ] Linux and macOS
 - [ ] Fill layers, vector layers, file layers
 - [ ] 16 and 32 bit per channel, CMYK
-- [ ] Ellipse, curve and ruler assistants, wrap around mode
+- [x] Ellipse, curve and ruler assistants, wrap around mode
 - [ ] Dual brush, dodge and burn tools, colour range selection
 - [ ] Content aware fill with classic patch matching
 - [ ] Time lapse recording (replays the strokes, so it needs almost no memory)

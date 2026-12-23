@@ -511,6 +511,8 @@ pub enum Op {
     Resize { w: u32, h: u32, texs: Vec<(u64, Tex)>, masks: Vec<(u64, Tex)> },
     /// An adjustment layer's settings.
     Adjust { id: u64, adj: Box<Adjust> },
+    /// The drawing assistants before a change.
+    Assist { list: Vec<crate::assist::Assist> },
 }
 
 impl Op {
@@ -521,6 +523,7 @@ impl Op {
             Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
             Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
+            Op::Assist { list } => 64 + list.len() as u64 * 36,
             _ => 64,
         }
     }
@@ -558,6 +561,9 @@ pub struct Canvas {
     pub(crate) qm_pipe: Option<crate::quickmask::QmPipe>,
     /// Radial symmetry for the stroke: axis count and centre.
     pub radial: Option<(u32, [f32; 2])>,
+    /// Drawing assistants (assist.rs) and tile mode (tile.rs).
+    pub assists: Vec<crate::assist::Assist>,
+    pub wrap: bool,
     pending: Vec<StampInstance>,
     stamp_buf: wgpu::Buffer,
     stamp_cap: usize,
@@ -629,6 +635,8 @@ impl Canvas {
             qm_on: false,
             qm_pipe: None,
             radial: None,
+            assists: Vec::new(),
+            wrap: false,
             pending: Vec::with_capacity(1024),
             stamp_buf: Self::make_stamp_buf(gpu, stamp_cap),
             stamp_cap,
@@ -949,6 +957,7 @@ impl Canvas {
             }
             Op::Sel { x, y, tex } => self.qm_apply(gpu, x, y, tex),
             op @ Op::SelMask { .. } => self.sel_swap(gpu, op),
+            Op::Assist { list } => Some(self.assist_swap(list)),
             Op::Mask { id, tex } => {
                 let i = self.index_of(id)?;
                 self.ensure_full(gpu, i);
@@ -1986,6 +1995,9 @@ impl Canvas {
         self.pending.extend_from_slice(stamps);
         if let Some((n, c)) = self.radial {
             crate::seltools::radial(&mut self.pending, start, n, c);
+        }
+        if self.wrap {
+            crate::tile::wrap(&mut self.pending, start, self.w as f32, self.h as f32);
         }
         for s in &self.pending[start..] {
             st.bounds.add_circle(s.pos[0], s.pos[1], s.radius);

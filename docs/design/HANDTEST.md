@@ -69,3 +69,10 @@ What the self test cannot do, because it needs the real window in front, a mouse
 ## Idle
 
 - [ ] With fude in the background, moving the mouse over other windows does not show CPU for fude in Task Manager.
+
+## Assistants and tile mode
+
+- [ ] View, Assistants, Ruler: a stroke anywhere lands on its line. Ellipse and curve the same; concentric ellipses follow the one through where the stroke starts.
+- [ ] Drag a round handle: the shape changes; the square moves it; dropped off the picture it goes away. Ctrl+Z brings each change back.
+- [ ] Save, close, open: the assistants and the perspective guide are still there.
+- [ ] View, Tile mode: the picture repeats around itself; a stroke over the right edge comes in on the left.

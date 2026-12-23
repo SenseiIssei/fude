@@ -24,6 +24,8 @@ mod pen;
 mod quickmask;
 mod selhist;
 mod splitview;
+mod assist;
+mod tile;
 mod seltools;
 mod raster;
 mod reference;

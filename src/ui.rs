@@ -1075,6 +1075,17 @@ impl App {
                 ui.separator();
                 ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
             });
+            ui.menu_button("Assistants", |ui| {
+                for k in crate::assist::Kind::ALL {
+                    self.item(ui, k.label(), "", Action::AddAssist(k));
+                }
+                ui.separator();
+                if !self.canvas.assists.is_empty() {
+                    self.item(ui, "Remove assistants", "", Action::ClearAssists);
+                }
+                ui.checkbox(&mut self.persp_snap, "Strokes follow the assistants");
+            });
+            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.separator();
             self.item(ui, "Command palette...", "", Action::CommandPalette);
             ui.menu_button("Workspace", |ui| {
@@ -2759,6 +2770,8 @@ ui.add_space(4.0);
             }
         }
 
+        self.assist_overlay(&painter, &to);
+
         // Selection outlines and the shape being dragged
         let (outlines, active, closed) = self.overlay_shapes();
         let ants = |pts: &[Pos2], close: bool| {
@@ -4135,7 +4148,7 @@ ui.add_space(4.0);
             },
         };
         let doc = self.collect_doc();
-        match crate::io::save_fude(&path, &doc) {
+        match crate::io::save_fude_ext(&path, &doc, &self.guides_chunk()) {
             Ok(()) => {
                 self.saved_revision = self.canvas.revision;
                 self.add_recent(&path);

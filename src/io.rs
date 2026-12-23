@@ -88,6 +88,12 @@ pub(crate) fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::io::Bu
 }
 
 pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
+    save_fude_ext(path, doc, &[])
+}
+
+/// `ext`: chunks after the layers (a 4 byte tag, a length and the bytes each). Older
+/// versions of fude stop reading before them.
+pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), String> {
     let mut out = Vec::with_capacity(1 << 20);
     out.extend_from_slice(MAGIC);
     for v in [VERSION, doc.w, doc.h, doc.layers.len() as u32, doc.active as u32] {
@@ -129,6 +135,7 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
             None => out.extend_from_slice(&0u32.to_le_bytes()),
         }
     }
+    out.extend_from_slice(ext);
     write_atomic(path, &out)
 }
 
@@ -139,6 +146,11 @@ fn rd_u32(c: &mut Cursor<&[u8]>) -> Result<u32, String> {
 }
 
 pub fn load_fude(path: &Path) -> Result<DocData, String> {
+    load_fude_ext(path).map(|(d, _)| d)
+}
+
+/// The document and the chunks after its layers.
+pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut c = Cursor::new(bytes.as_slice());
     let mut magic = [0u8; 4];
@@ -231,7 +243,8 @@ pub fn load_fude(path: &Path) -> Result<DocData, String> {
             rgba,
         });
     }
-    Ok(DocData { w, h, active: active.min(n.saturating_sub(1)), layers })
+    let ext = bytes[(c.position() as usize).min(bytes.len())..].to_vec();
+    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers }, ext))
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
