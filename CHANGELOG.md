@@ -105,6 +105,11 @@
 ### Fixed
 
 - A window in the background no longer wakes up for every mouse move on the screen.
+- Fully quiet when idle: the tablet driver's Wintab, which wakes the app every second while
+  it is loaded, now loads only when the pen first shows up (hovering is enough). The
+  first stroke may still come from Windows Ink, Wintab takes over between strokes. With
+  Windows Ink switched off in the driver, Wintab loads at start or after the first click
+  on the canvas, as needed.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools

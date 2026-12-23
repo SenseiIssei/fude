@@ -225,7 +225,19 @@ impl App {
         let _ = writeln!(
             r,
             "wintab: {}",
-            crate::pen::wintab_info().map(|(n, l)| format!("{n}, {l} pressure levels, in use: {}", self.wintab)).unwrap_or_else(|| "not available".into())
+            crate::pen::wintab_info()
+                .map(|(n, l)| format!("{n}, {l} pressure levels, in use: {}", self.wintab))
+                .unwrap_or_else(|| if crate::pen::wintab_waiting() { "waiting for the pen".into() } else { "not available".into() })
+        );
+        // Wintab waits for the pen: nothing loaded at start while Ink lists a pen, and the
+        // loader never opens it during a stroke.
+        let script = crate::penload::check_script();
+        let ink_pen = crate::pen::ink_has_pen();
+        let quiet = !ink_pen || !self.wintab || !crate::pen::wintab_in_process();
+        check(
+            &mut r,
+            script.is_none() && quiet,
+            &format!("wintab loads only after the pen shows up, between strokes (ink pen {ink_pen}, loaded {}, script {script:?})", crate::pen::wintab_in_process()),
         );
 
         self.test_frame();
