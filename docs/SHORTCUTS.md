@@ -225,6 +225,13 @@ The blend mode of the active layer.
 | Perspective guide, one point | - | - | - | - |
 | Perspective guide, two point | - | - | - | - |
 | Perspective guide, three point | - | - | - | - |
+| Assistant: ruler | - | - | - | - |
+| Assistant: parallel lines | - | - | - | - |
+| Assistant: ellipse | - | - | - | - |
+| Assistant: concentric ellipses | - | - | - | - |
+| Assistant: curve | - | - | - | - |
+| Remove assistants | - | - | - | - |
+| Tile mode | - | W | - | W |
 | Dark theme | - | - | - | - |
 | Light theme | - | - | - | - |
 | Theme like Windows | - | - | - | - |
@@ -249,7 +256,7 @@ The blend mode of the active layer.
 | Lasso | L | - | L | L |
 | Polygon lasso | L, Shift+L cycles | - | L twice | L twice |
 | Lasso fill | - | - | Shift+L | Shift+L |
-| Magic wand | W | - | W | W |
+| Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |
 | Text | T | - | T | - |
 | Hand | H | - | H | H |

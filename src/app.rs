@@ -117,6 +117,8 @@ enum Drag {
     Guide { k: usize },
     /// A perspective vanishing point being moved.
     Vp { k: usize },
+    /// An assistant's handle being moved, with the assistants from before for undo.
+    Assist { k: usize, h: usize, before: Vec<crate::assist::Assist> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -402,6 +404,11 @@ pub enum Action {
     ClearGuides,
     /// Perspective guide: 0 off, 1 one vanishing point, 2 two, 3 three.
     Perspective(u8),
+    /// A drawing assistant in the middle of the view, or all of them away.
+    AddAssist(crate::assist::Kind),
+    ClearAssists,
+    /// Tile mode: the picture repeats around itself and strokes wrap over the edges.
+    TileMode,
     /// The selected part of the picture becomes the brush tip / the paper texture.
     DefineTip,
     DefineTexture,
@@ -588,6 +595,8 @@ pub struct App {
     /// it follows.
     persp_start: Option<[f32; 2]>,
     persp_dir: Option<[f32; 2]>,
+    /// The assistant a stroke follows.
+    pub(crate) assist_lock: Option<crate::assist::Lock>,
     /// Preferences.
     pub autosave_min: f32,
     pub undo_mb: u32,
@@ -892,6 +901,7 @@ impl App {
             persp_snap: true,
             persp_start: None,
             persp_dir: None,
+            assist_lock: None,
             autosave_min: settings.f32("autosave_min", 2.0).clamp(0.5, 60.0),
             undo_mb: settings.usize("undo_mb", 320).clamp(64, 4096) as u32,
             ui_scale,
@@ -1621,6 +1631,11 @@ impl App {
                 self.window.request_redraw();
                 return;
             }
+            if let Some((k, h)) = self.assist_hit(p.pos) {
+                self.drag = Drag::Assist { k, h, before: self.canvas.assists.clone() };
+                self.window.request_redraw();
+                return;
+            }
             if tool == Tool::Move {
                 if let Some(k) = self.guide_hit(p.pos) {
                     self.drag = Drag::Guide { k };
@@ -1722,7 +1737,12 @@ impl App {
                 self.engine.mirror_x = self.sym_x.then_some(c[0]).filter(|_| !smudge);
                 self.engine.mirror_y = self.sym_y.then_some(c[1]).filter(|_| !smudge);
                 self.canvas.radial = self.radial_now().filter(|_| !smudge);
-                let s = self.sample(&p);
+                let mut s = self.sample(&p);
+                if let Some(q) = self.assist_begin([s.x, s.y]).filter(|_| !smudge) {
+                    (s.x, s.y) = (q[0], q[1]);
+                } else {
+                    self.assist_lock = None;
+                }
                 self.stamps.clear();
                 // A Shift line goes straight to the pen; the string applies from there on.
                 self.engine.string = 0.0;
@@ -1738,7 +1758,7 @@ impl App {
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.last_end = Some(s);
                 self.persp_dir = None;
-                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge).then_some([s.x, s.y]);
+                self.persp_start = (self.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
             Tool::Text => {
@@ -1834,6 +1854,9 @@ impl App {
             Drag::Stroke { erase } => {
                 let erase = *erase;
                 let mut s = self.sample(&p);
+                if let Some(q) = self.assist_snap([s.x, s.y]) {
+                    (s.x, s.y) = (q[0], q[1]);
+                }
                 if let Some(o) = self.persp_start {
                     // Perspective: once the pen has moved a little, the stroke keeps to the
                     // guide line closest to its direction.
@@ -2014,6 +2037,10 @@ impl App {
                 let k = *k;
                 self.vps[k] = self.view.screen_to_doc(p.pos, doc);
             }
+            Drag::Assist { k, h, .. } => {
+                let (k, h) = (*k, *h);
+                self.assist_drag(k, h, p.pos);
+            }
             Drag::Lasso { pts, .. } | Drag::LassoFill { pts } => {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 let last = *pts.last().unwrap();
@@ -2037,7 +2064,9 @@ impl App {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.drag_src = None;
         self.persp_start = None;
+        self.assist_lock = None;
         match drag {
+            Drag::Assist { k, before, .. } => self.assist_drop(k, p.pos, before),
             Drag::Guide { k } => {
                 // Dropped back on a ruler or outside the canvas: the guide goes away.
                 let r = self.canvas_rect.get();
@@ -2717,6 +2746,9 @@ impl App {
                 | Action::ToggleNavigator
                 | Action::OpenReference
                 | Action::Perspective(_)
+                | Action::AddAssist(_)
+                | Action::ClearAssists
+                | Action::TileMode
                 | Action::CommandPalette
                 | Action::Theme(_)
                 | Action::ToggleDock
@@ -3214,9 +3246,10 @@ impl App {
             }
             Action::RestoreRecovery => {
                 let p = settings::recovery_path();
-                match io::load_fude(&p) {
-                    Ok(doc) => {
+                match io::load_fude_ext(&p) {
+                    Ok((doc, ext)) => {
                         self.load_doc(doc);
+                        self.load_guides_chunk(&ext);
                         self.path = None;
                         self.saved_revision = u64::MAX;
                         self.say("Recovered your unsaved work. Save it to keep it.");
@@ -3273,6 +3306,12 @@ impl App {
             Action::ClearGuides => {
                 self.guides.clear();
                 self.say("Guides cleared");
+            }
+            Action::AddAssist(k) => self.assist_add(k),
+            Action::ClearAssists => self.assist_clear(),
+            Action::TileMode => {
+                self.canvas.wrap = !self.canvas.wrap;
+                self.say(if self.canvas.wrap { "Tile mode: the picture repeats, strokes wrap over the edges" } else { "Tile mode off" });
             }
             Action::Perspective(n) => {
                 let n = n.min(3);
@@ -3723,9 +3762,10 @@ impl App {
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
         } else if ext == "fude" {
-            match io::load_fude(&p) {
-                Ok(doc) => {
+            match io::load_fude_ext(&p) {
+                Ok((doc, ext)) => {
                     self.load_doc(doc);
+                    self.load_guides_chunk(&ext);
                     self.say(format!("Opened {}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p.clone());
@@ -3858,6 +3898,7 @@ impl App {
             self.thumb_due = Some(path.clone());
         }
         let doc = self.collect_doc();
+        let ext = self.guides_chunk();
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let revision = self.canvas.revision;
@@ -3868,7 +3909,7 @@ impl App {
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let r = io::save_fude(&path, &doc);
+            let r = io::save_fude_ext(&path, &doc, &ext);
             drop(doc);
             let res = match r {
                 Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery },
@@ -4224,12 +4265,17 @@ impl App {
         let m = [fx * c / z, fx * s / z, -s / z, c / z];
         let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
         let p = v.pan;
+        let mut paste = crate::theme::editor_rgba();
+        if self.canvas.wrap {
+            // Tells the view shader to repeat the picture.
+            paste[3] = 2.0;
+        }
         let t = [w * 0.5 - (m[0] * p[0] + m[1] * p[1]), h * 0.5 - (m[2] * p[0] + m[3] * p[1])];
         ViewUniform {
             m,
             t,
             doc_size: [w, h],
-            paste: crate::theme::editor_rgba(),
+            paste,
             target_size: [0.0, 0.0],
             scale: 1.0 / z,
             checker: 8.0 * self.ppp(),
