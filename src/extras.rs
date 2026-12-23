@@ -1,6 +1,7 @@
 //! What a layer carries besides pixels, mask and properties, for saving and loading: its
-//! style, what fills it and what it is drawn from. In a .fude file (from version 5 on) this is a list of tagged blocks
-//! after each layer, so a block a version does not know is skipped, not an error.
+//! style, what fills it and what it is drawn from. In a .fude file (from version 5 on)
+//! this is a list of tagged blocks after each layer, so a block a version does not know is
+//! skipped, not an error.
 
 use crate::fill::Fill;
 use crate::source::Source;

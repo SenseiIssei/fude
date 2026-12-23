@@ -15,7 +15,7 @@ fn picture(p: &Path, w: u32, h: u32, tint: u8) {
 
 impl App {
     /// Runs frames until `done`, at most five seconds. The time it took in ms.
-    fn wait_until(&mut self, done: impl Fn(&App) -> bool) -> Option<u128> {
+    pub(super) fn wait_until(&mut self, done: impl Fn(&App) -> bool) -> Option<u128> {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(20) {
             self.test_frame();
@@ -52,11 +52,6 @@ impl App {
         self.canvas.read_composite(&mut self.gpu)
     }
 
-    fn step(&mut self, a: Action) {
-        self.actions.push(a);
-        self.test_frame();
-    }
-
     pub(super) fn file_layers_test(&mut self, dir: &Path, r: &mut String, check: &mut dyn FnMut(&mut String, bool, &str)) {
         self.new_document(400, 300, Some([1.0; 3]));
         self.test_frame();
@@ -85,17 +80,17 @@ impl App {
         self.test_frame();
         let refused = self.status.contains("Rasterize");
         self.status.clear();
-        self.step(Action::Filter(FilterKind::Blur));
+        self.act(Action::Filter(FilterKind::Blur));
         let locked = self.status.contains("Rasterize");
         let same = biggest_diff(&shown, &self.flat());
         check(r, refused && locked && same == 0, "painting and filters leave a file layer alone and say why");
-        self.step(Action::AddMask);
+        self.act(Action::AddMask);
         self.set_color([0.0; 3]);
         self.test_stroke(150.0, 150.0, 250.0, 150.0);
         self.test_frame();
         let masked = self.comp_px(200, 150);
-        self.step(Action::Undo);
-        self.step(Action::Undo);
+        self.act(Action::Undo);
+        self.act(Action::Undo);
         let back = biggest_diff(&shown, &self.flat());
         check(r, near(masked, [255; 3], 2) && back == 0, &format!("its mask can be painted ({masked:?}, undo {back})"));
 
@@ -116,9 +111,9 @@ impl App {
             [small, warped, there].iter().all(|d| d.is_some_and(|d| d <= 1)) && biggest_diff(&tiny, &shown) > 50 && exact(&again, 140, 110),
             &format!("scaled to a tenth, turned, put in perspective and back: every pixel is there again (worst {}), and the preview looked like it (off by {small:?}, {warped:?}, {there:?})", biggest_diff(&shown, &again)),
         );
-        (0..2).for_each(|_| self.step(Action::Undo));
+        (0..2).for_each(|_| self.act(Action::Undo));
         let undone = biggest_diff(&tiny, &self.flat());
-        (0..2).for_each(|_| self.step(Action::Redo));
+        (0..2).for_each(|_| self.act(Action::Redo));
         let redone = biggest_diff(&shown, &self.flat());
         check(r, undone == 0 && redone == 0 && self.canvas.undo.len() == steps, &format!("undo and redo of a file layer's transform (worst {undone}, {redone})"));
 
@@ -137,10 +132,10 @@ impl App {
         picture(&file, 120, 80, 200);
         let ms = self.wait_until(|a| a.canvas.file_layers().all(|(_, f)| Some(f.stamp) == stamp(&f.path)));
         let blue = self.comp_px(200, 150)[2];
-        self.step(Action::Undo);
+        self.act(Action::Undo);
         self.settled();
         let still = self.comp_px(200, 150)[2];
-        self.step(Action::Redo);
+        self.act(Action::Redo);
         self.settled();
         let still2 = self.comp_px(200, 150)[2];
         check(r, ms.is_some() && blue == 200 && still != 40 && still2 == 200, &format!("a changed file is noticed by itself and shown ({ms:?} ms, blue {blue}), undo does not bring the old one back ({still}, {still2})"));
@@ -153,7 +148,7 @@ impl App {
 
         // ---------- whole picture turned, mirrored, scaled ----------
         let before = self.flat();
-        self.step(Action::FlipLayerH);
+        self.act(Action::FlipLayerH);
         let fine = self.settled();
         let flipped = self.flat();
         self.file_transform(|x| x.center[1] += 0.0);
@@ -163,9 +158,9 @@ impl App {
             a.reverse();
             a == row(&flipped, y)
         });
-        self.step(Action::Reorient(1));
+        self.act(Action::Reorient(1));
         self.settled();
-        self.step(Action::Reorient(3));
+        self.act(Action::Reorient(3));
         self.settled();
         let turned = biggest_diff(&flipped, &self.flat());
         check(r, fine && ok && turned == 0, &format!("flipping the layer and turning the picture carry the file along ({turned})"));
@@ -178,7 +173,7 @@ impl App {
         let at = |y: usize| (y * 400 + 140) * 4..(y * 400 + 260) * 4;
         let scaled = (70..230).map(|y| biggest_diff(&flipped[at(y)], &now[at(y)])).max().unwrap_or(255);
         check(r, a && b && scaled <= 2, &format!("the picture made ten times smaller and bigger again keeps the file sharp ({scaled})"));
-        (0..5).for_each(|_| self.step(Action::Undo));
+        (0..5).for_each(|_| self.act(Action::Undo));
         self.settled();
         let undone = biggest_diff(&before, &self.flat());
         check(r, undone == 0, &format!("and all of it can be undone ({undone})"));
@@ -205,7 +200,7 @@ impl App {
         let _ = std::fs::remove_file(moved.join("part.png"));
         let told = self.wait_until(|a| a.status.contains("missing")).is_some();
         let kept = biggest_diff(&before, &self.flat());
-        self.step(Action::Transform);
+        self.act(Action::Transform);
         let sorry = self.wait_until(|a| a.status.contains("Could not read")).is_some() && self.canvas.xform.is_none();
         check(r, found && same == 0 && quiet, &format!("saved, moved to another folder with its file and opened again ({same}, no word about the old place: {quiet})"));
         check(r, told && kept == 0 && sorry, &format!("a missing file is reported and the layer keeps its picture ({told}, {kept}, {sorry})"));
@@ -217,19 +212,19 @@ impl App {
         check(r, other == 10, &format!("another file can take its place (blue {other})"));
 
         // ---------- plain pixels again ----------
-        self.step(Action::DuplicateLayer);
+        self.act(Action::DuplicateLayer);
         let look = self.flat();
         let two = self.canvas.file_layers().count() == 2;
-        self.step(Action::MergeDown);
+        self.act(Action::MergeDown);
         let merged = biggest_diff(&look, &self.flat()) <= 1 && self.canvas.file_layers().count() == 0;
-        self.step(Action::Undo);
-        self.step(Action::Undo);
+        self.act(Action::Undo);
+        self.act(Action::Undo);
         let look = self.flat();
         let one = self.canvas.file_layers().count() == 1;
-        self.step(Action::RasterizeLayer);
+        self.act(Action::RasterizeLayer);
         let plain = self.canvas.active_source().is_none() && biggest_diff(&look, &self.flat()) == 0;
         let asleep = self.files.is_none();
-        self.step(Action::Undo);
+        self.act(Action::Undo);
         let linked = matches!(self.canvas.active_source(), Some(Source::File(_))) && self.files.is_some();
         check(r, two && merged && one && plain && linked, &format!("duplicate, merge and rasterize ({two}, {merged}, {one}, {plain}, {linked})"));
         check(r, asleep, "nothing watches files while no layer shows one");
@@ -258,7 +253,7 @@ impl App {
             self.test_frame();
         }
         let frame = t.elapsed().as_secs_f32() * 50.0;
-        self.step(Action::TransformCancel);
+        self.act(Action::TransformCancel);
         // The pattern's green flips every pixel: averaged well it is an even grey.
         check(
             r,
@@ -278,7 +273,7 @@ impl App {
         let look = self.flat();
         self.canvas.resize(&mut self.gpu, 200, 150, None, "Image size");
         while self.canvas.compact_idle(&self.gpu) {}
-        self.step(Action::Undo);
+        self.act(Action::Undo);
         let same = biggest_diff(&look, &self.flat());
         check(r, same == 0, &format!("undoing an image size change after idle layers were shrunk ({same})"));
     }

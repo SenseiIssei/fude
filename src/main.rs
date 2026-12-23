@@ -59,6 +59,7 @@ mod tile;
 mod penload;
 mod seltools;
 mod raster;
+mod recolour;
 mod reference;
 mod selftest;
 mod settings;

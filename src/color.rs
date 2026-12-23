@@ -46,12 +46,12 @@ pub fn short_name(p: &DocProfile) -> String {
 impl Canvas {
     /// The numbers stay, they mean other colours from now on.
     pub fn assign_profile(&mut self, p: DocProfile) {
-        let old = std::mem::replace(&mut self.profile, p);
+        let old = self.swap_profile(p);
         self.push_history("Assign profile", vec![Op::Profile(old)]);
     }
 
     /// The colours stay, every layer's numbers are converted, all drawings of animated
-    /// layers too. One layer at a time is in
+    /// layers and the colours of styles, fills and shapes too. One layer at a time is in
     /// memory, and only the painted part of it goes to the history.
     pub fn convert_profile(&mut self, gpu: &mut Gpu, p: DocProfile, intent: Intent, bpc: bool) -> Result<(), String> {
         let t = Transform::new(&icc::or_srgb(&self.profile), &icc::or_srgb(&p), intent, bpc)?;
@@ -67,7 +67,8 @@ impl Canvas {
             })
         };
         for i in 0..self.layers.len() {
-            if t.is_identity() || !self.layers[i].pixels() {
+            // Shapes are drawn again in their new colours.
+            if t.is_identity() || !self.layers[i].pixels() || matches!(self.layers[i].source.as_deref(), Some(crate::source::Source::Vector(_))) {
                 continue;
             }
             let mut px = self.read_layer(gpu, i);
@@ -83,7 +84,10 @@ impl Canvas {
             self.upload_layer(gpu, i, &px);
         }
         ops.extend(frames);
-        ops.push(Op::Profile(std::mem::replace(&mut self.profile, p)));
+        if !t.is_identity() {
+            ops.extend(self.convert_settings(gpu, &t));
+        }
+        ops.push(Op::Profile(self.swap_profile(p)));
         self.push_history("Convert to profile", ops);
         Ok(())
     }

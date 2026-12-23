@@ -12,7 +12,7 @@ use crate::timeline::Act;
 impl App {
     pub(super) fn time_lapse(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         let keep = (self.brush.clone(), self.brush_idx, self.eraser.clone(), self.color);
-        self.lapse_steps(r, check);
+        self.lapse_steps(dir, r, check);
         self.lapse_cost(r, check);
         self.lapse_files(dir, r, check);
         self.canvas.lapse = None;
@@ -54,7 +54,7 @@ impl App {
         self.brush.size = self.brush.size.min(24.0);
     }
 
-    fn lapse_steps(&mut self, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+    fn lapse_steps(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.new_document(256, 192, Some([1.0, 1.0, 1.0]));
         self.test_frame();
         self.fit_view();
@@ -198,6 +198,53 @@ impl App {
         self.mark(3);
         self.act(Action::MergeDown);
         see(self, "merged");
+        // Fill, file and shape layers.
+        use crate::fill::{Fill, Pattern, Tile};
+        self.preset("Smudge");
+        self.brush.smudge = false;
+        (self.color, self.bg) = ([0.9, 0.3, 0.1], [0.1, 0.4, 0.8]);
+        self.act(Action::NewFill(1));
+        self.fill_done(true);
+        see(self, "gradient fill");
+        self.act(Action::EditMask(true));
+        self.set_color([0.0; 3]);
+        self.test_stroke(90.0, 20.0, 230.0, 40.0);
+        see(self, "mask of a fill");
+        let noise: Vec<u8> = (0..64 * 64u32).flat_map(|i| [(i.wrapping_mul(2654435761) >> 24) as u8, (i.wrapping_mul(40503) >> 7) as u8, i as u8, 255]).collect();
+        let tile = Tile::Image(crate::io::encode_png(&noise, 64, 64).unwrap_or_default().into());
+        let id = self.canvas.layers[self.canvas.active].id;
+        if let Some(old) = self.canvas.set_fill(&self.gpu, id, Fill::Pattern(Pattern { tile, fg: [0.0; 4], bg: [0.0; 4], scale: 1.0, angle: 20.0, offset: [3.0, 5.0] })) {
+            self.canvas.commit_fill(id, old);
+        }
+        see(self, "pattern");
+        let n = self.canvas.lapse.as_ref().map_or(0, |l| l.bytes());
+        for _ in 0..4 {
+            self.act(Action::ToggleClip);
+            self.canvas.lapse_flush(&self.gpu, true);
+        }
+        // The tile is 12 KB, and nothing about it changed.
+        let light = self.canvas.lapse.as_ref().map_or(0, |l| l.bytes()) - n < 8000;
+        self.act(Action::DeleteLayer);
+        see(self, "fill deleted");
+        self.act(Action::Undo);
+        see(self, "fill back");
+        self.vector.look.fill_on = true;
+        self.shape = crate::app::ShapeKind::Ellipse;
+        self.vec_shape([20.0, 30.0], [150.0, 160.0]);
+        see(self, "shape");
+        self.act(Action::FlipLayerH);
+        see(self, "shape changed");
+        self.act(Action::Undo);
+        see(self, "shape undone");
+        let file = dir.join("lapse.png");
+        let _ = image::save_buffer(&file, &noise, 64, 64, image::ExtendedColorType::Rgba8);
+        self.place_file(&file);
+        self.test_frame();
+        see(self, "file");
+        let _ = image::save_buffer(&file, &[20u8, 200, 90, 255].repeat(80 * 50), 80, 50, image::ExtendedColorType::Rgba8);
+        let changed = self.wait_until(|a| a.canvas.file_layers().any(|(_, f)| f.size == [80, 50])).is_some();
+        see(self, "file changed");
+        check(r, light && changed, &format!("time lapse: a pattern's picture is written once ({light}), a changed file shows ({changed})"));
         // Frames: painting on one, looking at another, undoing on the first.
         self.act(Action::NewLayer);
         self.mark(2);

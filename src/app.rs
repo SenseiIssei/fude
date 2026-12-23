@@ -1177,7 +1177,7 @@ impl App {
         self.play_tick();
         self.export_tick();
         // Steps made with the pen or in a panel; a slider being dragged is not finished.
-        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() {
+        if self.canvas.lapse.is_some() && !self.canvas.stroke_active() && self.ui.props_before.is_none() && self.style_old.is_none() && self.fill_old.is_none() {
             self.lapse_poll();
         }
         let now = Instant::now();

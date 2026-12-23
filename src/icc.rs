@@ -761,6 +761,11 @@ impl Transform {
         self.convert8(px, false);
     }
 
+    /// The same for pixels that are not premultiplied.
+    pub(crate) fn straight8(&self, px: &mut [u8]) {
+        self.convert8(px, true);
+    }
+
     fn convert8(&self, px: &mut [u8], straight: bool) {
         in_parallel(px, 4, |px| {
             let mut last = ([0u8; 4], [0u8; 4]);

@@ -174,7 +174,9 @@ impl App {
                 None => self.say(NO_STYLE),
             },
             Action::RasterizeStyle => {
-                if !self.canvas.rasterize_style(&mut self.gpu) {
+                if self.canvas.active_layer().is_some_and(|l| l.track.is_some()) {
+                    self.say("Only the frame shown would keep its effects. Stop animating the layer first (timeline)");
+                } else if !self.canvas.rasterize_style(&mut self.gpu) {
                     self.say(NO_STYLE);
                 }
             }

@@ -1190,7 +1190,7 @@ impl Canvas {
                 let old = self.set_style(i, style.map(|s| *s));
                 Some(Op::Style { id, style: old.map(Box::new) })
             }
-            Op::Profile(p) => Some(Op::Profile(std::mem::replace(&mut self.profile, p))),
+            Op::Profile(p) => Some(Op::Profile(self.swap_profile(p))),
             Op::Props { id, props } => {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];

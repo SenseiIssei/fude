@@ -71,7 +71,8 @@
 - Time lapse (File menu, off by default): writes down the strokes and steps instead of
   pictures of the screen, about 10 KB for a long stroke, and stops at 64 MB. The export
   paints everything again, squeezed into the length you choose, as GIF, animated PNG or
-  PNG sequence. Undo and redo are part of the film. Fude files keep the recording.
+  PNG sequence. Undo and redo are part of the film, and so are fill, file and shape layers.
+  Fude files keep the recording.
 
 ### Layers
 
@@ -132,8 +133,9 @@
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
   use any installed RGB profile or one from a file, chosen in the New dialog. Edit, Assign
   colour profile keeps the numbers, Convert to colour profile keeps the look; both are undo
-  steps. Placed and pasted pictures are converted, and every export says which colours it
-  holds.
+  steps. Converting reaches layer styles, fill layers and shapes too, and file layers are
+  read from their file again. Placed and pasted pictures are converted, and every export
+  says which colours it holds.
 - The canvas, its small pictures and the colour swatches are shown through the monitor's
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it

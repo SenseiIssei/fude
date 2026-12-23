@@ -298,6 +298,7 @@ impl Canvas {
             self.ensure_full(gpu, i);
         }
         self.full_dirty = true;
+        self.lapse_turned(i);
         old
     }
 
