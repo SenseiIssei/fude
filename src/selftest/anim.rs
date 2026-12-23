@@ -14,6 +14,7 @@ impl App {
     pub(super) fn animation(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.anim_steps(r, check);
         self.anim_document(r, check);
+        self.onion_skin(dir, r, check);
         self.anim_play(dir, r, check);
         self.anim_ui(dir, r, check);
         self.stop_playing();
@@ -211,6 +212,72 @@ impl App {
         self.test_frame();
         let back = self.canvas.layers.iter().filter(|l| l.track.is_some()).count() == 2 && self.starts() == copy;
         check(r, gone && back, &format!("animation: deleting an animated layer and undoing it keeps its frames ({gone}, {back})"));
+    }
+
+    /// Colour on screen, onion skins included.
+    fn seen_px(&mut self, x: u32, y: u32) -> [u8; 4] {
+        self.test_frame();
+        let t = self.canvas.final_tex();
+        self.gpu.read_rgba(&t.texture, x, y, 1, 1).try_into().unwrap_or_default()
+    }
+
+    /// Neighbouring drawings show tinted, but never get into the picture itself.
+    fn onion_skin(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        self.new_document(256, 192, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.fit_view();
+        self.actions.push(Action::NewLayer);
+        self.test_frame();
+        self.mark(0);
+        for n in 1..5 {
+            self.cmd(Cmd::New);
+            self.mark(n);
+        }
+        self.time(Act::Goto(2));
+        let plain = self.picture();
+        let steps = self.canvas.undo.len();
+        // Squares of the drawings 1 to 5, on the third one.
+        let row = |app: &mut App| [20, 52, 84, 116, 148].map(|x| app.seen_px(x, 20));
+        let off = row(self);
+        let mut o = crate::onion::Onion { count: [2, 1], opacity: 50, tint: [[255, 0, 0], [0, 0, 255]] };
+        self.time(Act::Skins(o));
+        self.time(Act::Onion);
+        let on = row(self);
+        let white = [255u8; 4];
+        let red = |p: [u8; 4]| p[0] as i32 - p[2] as i32;
+        check(
+            r,
+            off[0] == white && off[1] == white && on[2] == off[2] && red(on[1]) > red(on[0]) && red(on[0]) > 20 && red(on[3]) < -40 && on[4] == white,
+            &format!("onion skin: two drawings before in red, the further one fainter, one after in blue ({on:?})"),
+        );
+        let picked = self.comp_px(52, 20);
+        let same = self.picture() == plain && picked == white && row(self) == on;
+        check(r, same && self.canvas.undo.len() == steps, &format!("onion skin: export and colour picker see only the picture ({picked:?}), no history step"));
+        let _ = self.shot(&dir.join("onion.png"));
+        // Goes along with the frame, the undo history and a second layer without skins.
+        self.time(Act::Goto(3));
+        let next = row(self);
+        self.time(Act::Goto(2));
+        o.count = [1, 0];
+        self.time(Act::Skins(o));
+        let fewer = row(self);
+        self.cmd(Cmd::Delete);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = row(self) == fewer;
+        let bytes = self.canvas.skins.bytes();
+        self.time(Act::Play);
+        let playing = (self.playing(), self.canvas.skins.bytes());
+        self.time(Act::Play);
+        self.time(Act::Goto(2));
+        let again = row(self) == fewer;
+        self.time(Act::Onion);
+        let gone = row(self) == off && self.canvas.skins.bytes() == 0;
+        check(
+            r,
+            red(next[2]) > 20 && next[0] == white && fewer[0] == white && fewer[3] == white && back && bytes > 0 && playing == (true, 0) && again && gone,
+            &format!("onion skin: follows the frame and undo ({back}), rests while playing ({playing:?}), {} KB while on, nothing when off ({gone})", bytes / 1024),
+        );
     }
 
     /// Playback on a large canvas: the right frames at the right time, within its memory.

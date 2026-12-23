@@ -35,6 +35,10 @@
   Right step through the frames, Shift jumps between drawings. Every step can be undone.
   Only the frame shown is a picture in memory, the others wait packed. A picture without
   animation pays nothing.
+- Onion skin (Shift+F9, or the circles beside a layer in the timeline): the drawings before
+  and after shine through below the layer, each side with its own number and tint, fainter
+  the further away they are. On or off per layer. Export, colour picker and fill see only
+  the picture itself.
 
 ### Layers
 

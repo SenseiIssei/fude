@@ -7,6 +7,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rec
 
 use crate::anim::{Anim, Cmd, Ready, MAX_FPS, MAX_FRAMES};
 use crate::app::{Action, App, Dialog, Pointer, Src};
+use crate::onion::{Onion, MAX_SIDE};
 use crate::theme::{self, th, Tip};
 
 /// What the timeline can be asked to do, by key, menu or button.
@@ -23,6 +24,10 @@ pub enum Act {
     First,
     Last,
     Loop,
+    /// Onion skin of the active layer on or off.
+    Onion,
+    /// How onion skins look.
+    Skins(Onion),
     Cmd(Cmd),
 }
 
@@ -47,8 +52,9 @@ pub struct Timeline {
     pub open: bool,
     play: Option<Player>,
     drag: Option<Drag>,
-    /// Frame rate, start, end and hold while being typed or dragged.
-    edit: [Option<u32>; 4],
+    /// Frame rate, start, end, hold and the onion skin's numbers while being typed or
+    /// dragged.
+    edit: [Option<u32>; 7],
     /// The frame last scrolled to.
     seen: u32,
 }
@@ -91,6 +97,7 @@ impl App {
 
     pub(crate) fn stop_playing(&mut self) {
         self.timeline.play = None;
+        self.canvas.skins.paused = false;
     }
 
     /// Editing stops playback on the frame shown.
@@ -166,6 +173,7 @@ impl App {
                 } else if a.end > a.start {
                     self.canvas.anim_stash(&self.gpu);
                     let from = if a.frame < a.start || a.frame > a.end || (!a.looped && a.frame == a.end) { a.start } else { a.frame };
+                    self.canvas.skins.paused = true;
                     self.timeline.play = Some(Player { t0: Instant::now(), from, ready: Ready::default() });
                 } else {
                     self.say("Only one frame to play. New frame adds another");
@@ -179,6 +187,22 @@ impl App {
                 }
                 if let Some(a) = &mut self.canvas.anim {
                     a.looped = !a.looped;
+                }
+                return;
+            }
+            Act::Onion => {
+                let i = self.canvas.active;
+                let Some(on) = self.canvas.active_layer().and_then(|l| l.track.as_ref()).map(|t| !t.onion) else {
+                    self.say("The active layer has no frames");
+                    return;
+                };
+                self.canvas.set_onion(i, on);
+                self.say(if on { "Onion skin on" } else { "Onion skin off" });
+                return;
+            }
+            Act::Skins(o) => {
+                if let Some(a) = &mut self.canvas.anim {
+                    a.onion = o;
                 }
                 return;
             }
@@ -230,6 +254,7 @@ impl App {
         self.item(ui, "First frame", "", Action::Time(Act::First));
         self.item(ui, "Last frame", "", Action::Time(Act::Last));
         ui.separator();
+        self.item(ui, "Onion skin", "", Action::Time(Act::Onion));
         self.item(ui, if animated { "Stop animating the layer" } else { "Animate the layer" }, "", c(Cmd::Animate));
     }
 
@@ -293,6 +318,16 @@ impl App {
                     self.actions.push(Action::Time(act));
                 }
             }
+            if let Some(a) = &doc {
+                let on = self.canvas.active_layer().and_then(|l| l.track.as_ref()).is_some_and(|t| t.onion);
+                ui.add_space(8.0);
+                let r = theme::draw_button(ui, 26.0, on, |p, r, col| glyph(p, r, Glyph::Onion, col)).tip(self.ka("Onion skin of the layer", Action::Time(Act::Onion)));
+                if r.clicked() {
+                    self.actions.push(Action::Time(Act::Onion));
+                }
+                let r = theme::icon_button(ui, theme::Icon::ChevronDown, 20.0, false, "Onion skin settings");
+                egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.onion_settings(ui, a.onion));
+            }
             ui.add_space(8.0);
             let Some(a) = doc else {
                 ui.label(egui::RichText::new("New frame turns the active layer into an animated one. Every other layer stays as it is.").color(th().text_dim));
@@ -326,6 +361,35 @@ impl App {
         });
     }
 
+    fn onion_settings(&mut self, ui: &mut Ui, now: Onion) {
+        let mut o = now;
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (k, name) in ["Before", "After"].into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(48.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(name));
+                if let Some(n) = number(ui, &mut self.timeline.edit[4 + k], o.count[k], 0..=MAX_SIDE, "How many drawings show") {
+                    o.count[k] = n;
+                }
+                let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                let [red, green, blue] = o.tint[k];
+                ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(theme::RADIUS), Color32::from_rgb(red, green, blue));
+                if resp.tip("Tint. Click to use the brush colour").clicked() {
+                    o.tint[k] = self.color.map(|v| (v * 255.0).round() as u8);
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Opacity");
+            if let Some(n) = number(ui, &mut self.timeline.edit[6], o.opacity, 5..=100, "Of the nearest drawing, in percent") {
+                o.opacity = n;
+            }
+            ui.label("%");
+        });
+        if o != now {
+            self.actions.push(Action::Time(Act::Skins(o)));
+        }
+    }
+
     fn timeline_grid(&mut self, ui: &mut Ui, rows: &[usize]) {
         let Some(a) = self.canvas.anim.as_deref().cloned().filter(|_| !rows.is_empty()) else { return };
         let t = th();
@@ -344,14 +408,19 @@ impl App {
                         p.rect_filled(r, CornerRadius::same(theme::RADIUS), t.select);
                     }
                     let g = ui.painter().layout_job(egui::text::LayoutJob {
-                        wrap: egui::text::TextWrapping::truncate_at_width(NAMES - 12.0),
+                        wrap: egui::text::TextWrapping::truncate_at_width(NAMES - 32.0),
                         ..egui::text::LayoutJob::simple_singleline(l.name.clone(), FontId::proportional(theme::SMALL), if l.visible { t.text } else { t.text_dim })
                     });
                     p.galley(pos2(r.min.x + 6.0, r.center().y - g.size().y * 0.5), g, t.text);
+                    let on = l.track.as_ref().is_some_and(|t| t.onion);
+                    glyph(&p, Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(12.0, 12.0)), Glyph::Onion, if on { t.accent } else { t.text_dim.gamma_multiply(0.6) });
                 }
                 if let Some(&i) = resp.interact_pointer_pos().filter(|_| resp.clicked()).and_then(|q| rows.get(((q.y - names.min.y - RULER) / ROW).max(0.0) as usize)) {
                     self.canvas.active = i;
                     self.canvas.edit_mask = false;
+                    if resp.interact_pointer_pos().is_some_and(|q| q.x > names.max.x - 22.0) {
+                        self.actions.push(Action::Time(Act::Onion));
+                    }
                 }
                 let bar = if tall { 12.0 } else { 0.0 };
                 egui::ScrollArea::horizontal().id_salt("timeline frames").auto_shrink([false, true]).max_width(ui.available_width() - bar).show(ui, |ui| {
@@ -512,6 +581,7 @@ enum Glyph {
     New,
     Copy,
     Delete,
+    Onion,
 }
 
 fn glyph(p: &Painter, r: Rect, g: Glyph, col: Color32) {
@@ -546,6 +616,10 @@ fn glyph(p: &Painter, r: Rect, g: Glyph, col: Color32) {
             p.rect_stroke(Rect::from_min_max(at(0.05, 0.22), at(0.95, 0.8)), CornerRadius::same(4), s, StrokeKind::Middle);
             tri(at(0.45, 0.02), at(0.75, 0.22), at(0.45, 0.42));
         }
+        Glyph::Onion => {
+            p.circle_stroke(at(0.36, 0.5), r.width() * 0.34, s);
+            p.circle_filled(at(0.66, 0.5), r.width() * 0.34, col);
+        }
         Glyph::New | Glyph::Copy | Glyph::Delete => {
             p.rect_stroke(Rect::from_min_max(at(0.08, 0.1), at(0.92, 0.9)), CornerRadius::same(2), s, StrokeKind::Middle);
             match g {
@@ -570,7 +644,7 @@ mod tests {
 
     #[test]
     fn playback_runs_round_the_range_or_stops() {
-        let mut a = Anim { fps: 12, frame: 0, start: 2, end: 5, looped: true };
+        let mut a = Anim { fps: 12, frame: 0, start: 2, end: 5, ..Default::default() };
         assert_eq!([0, 1, 3, 4, 9].map(|n| frame_after(&a, 2, n)), [2, 3, 5, 2, 3].map(Some));
         assert_eq!(frame_after(&a, 4, 2), Some(2));
         a.looped = false;

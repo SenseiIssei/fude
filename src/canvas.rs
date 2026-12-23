@@ -140,13 +140,15 @@ impl Layer {
 enum Node {
     Layer(usize),
     Group(usize, Vec<Node>),
+    /// Onion skin number `.0`, for layer `.1` (onion.rs).
+    Skin(usize, usize),
 }
 
 fn node_depth(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Layer(_) => 0,
+            Node::Layer(_) | Node::Skin(..) => 0,
             Node::Group(_, kids) => 1 + node_depth(kids),
         })
         .max()
@@ -157,7 +159,7 @@ fn node_count(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::Layer(_) => 1,
+            Node::Layer(_) | Node::Skin(..) => 1,
             Node::Group(_, kids) => 1 + node_count(kids),
         })
         .sum()
@@ -588,6 +590,7 @@ pub struct Canvas {
     pub steps_total: u64,
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
+    pub skins: crate::onion::Skins,
 }
 
 /// Tight bounds of every pixel with some alpha in a row major RGBA image.
@@ -691,6 +694,7 @@ impl Canvas {
             undo_budget: UNDO_BUDGET,
             steps_total: 0,
             anim: None,
+            skins: Default::default(),
         };
         match background {
             Some(col) => {
@@ -2354,6 +2358,7 @@ impl Canvas {
         if self.grad_due {
             self.draw_gradient(gpu, enc);
         }
+        self.sync_skins(gpu);
         let nodes = self.build_nodes(0, self.layers.len(), 0);
         // Buffers only for groups that must be drawn on their own; dropped once unneeded.
         let need = node_depth(&nodes);
@@ -2406,6 +2411,7 @@ impl Canvas {
                     if !kids.is_empty() {
                         let normal = |n: &Node| match n {
                             Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0 && self.layers[*k].adjust.is_none(),
+                            Node::Skin(..) => true,
                         };
                         if l.opacity >= 1.0 && l.blend == 0 && kids.iter().all(normal) {
                             out.extend(kids);
@@ -2415,6 +2421,7 @@ impl Canvas {
                     }
                 } else if self.clip_base(j).is_none_or(|b| self.layers[b].visible) {
                     // A clipped layer disappears with its base.
+                    out.extend(self.skins.of(l.id).map(|k| Node::Skin(k, j)));
                     out.push(Node::Layer(j));
                 }
             }
@@ -2484,6 +2491,22 @@ impl Canvas {
                     }
                     (self.shown(layer), base, u, lmask.map(|m| &m.view))
                 }
+                Node::Skin(s, li) => {
+                    let (view, origin, opacity) = self.skins.part(*s);
+                    let base = self.clip_base(*li).map(|b| &self.layers[b]);
+                    let u = CompUniform {
+                        color: [0.0; 4],
+                        layer_opacity: opacity,
+                        stroke_opacity: 0.0,
+                        mode: 0,
+                        flags: if base.is_some() { cflag::CLIP } else { 0 },
+                        offset: origin,
+                        origin: [0, 0],
+                        clip_off: base.map_or([0, 0], |b| b.origin),
+                        pad: [0, 0],
+                    };
+                    (view, base.map(|b| self.shown(b)), u, None)
+                }
                 Node::Group(gi, kids) => {
                     let fi = self.compose(gpu, enc, kids, level + 1, region);
                     let g = &self.layers[*gi];
@@ -2519,9 +2542,15 @@ impl Canvas {
 
     /// Makes sure the composite is complete and current (before export or colour picking).
     pub fn settle(&mut self, gpu: &mut Gpu) {
+        // Onion skins are not part of the picture: without them now, back with the next frame.
+        let skins = !self.skins.is_empty();
+        self.full_dirty |= skins;
+        self.skins.skip = true;
         let mut enc = gpu.encoder("settle");
         self.render(gpu, &mut enc);
         gpu.submit(enc);
+        self.skins.skip = false;
+        self.full_dirty |= skins;
     }
 
     // ---------- move ----------

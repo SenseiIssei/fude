@@ -62,7 +62,7 @@ Painting and files:
 - [ ] ORA and KRA, TIFF and WebP
 - [x] Second view of the same document
 - [x] Frame animation with a timeline
-- [ ] Onion skin
+- [x] Onion skin
 
 ## Later
 

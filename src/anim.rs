@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::canvas::{Canvas, IRect, Layer, Op};
 use crate::gpu::{Gpu, Tex};
+use crate::onion::Onion;
 use crate::pack::Cel;
 
 pub const MAX_FPS: u32 = 60;
@@ -48,13 +49,15 @@ pub struct Track {
     pub keys: Vec<Key>,
     /// The key whose drawing is in the layer's texture, 0 when none is.
     pub live: u32,
+    /// Shows the drawings before and after (onion.rs).
+    pub onion: bool,
     /// The layer's `rev` when the live key's packed copy was last up to date.
     live_rev: u64,
 }
 
 impl Track {
     pub fn new(keys: Vec<Key>, live: u32) -> Self {
-        Self { keys, live, live_rev: u64::MAX }
+        Self { keys, live, onion: false, live_rev: u64::MAX }
     }
 
     /// For a copy of the layer: the same drawings, the shown one still to be packed.
@@ -150,11 +153,12 @@ pub struct Anim {
     pub start: u32,
     pub end: u32,
     pub looped: bool,
+    pub onion: Onion,
 }
 
 impl Default for Anim {
     fn default() -> Self {
-        Self { fps: 12, frame: 0, start: 0, end: 0, looped: true }
+        Self { fps: 12, frame: 0, start: 0, end: 0, looped: true, onion: Onion::default() }
     }
 }
 
@@ -233,16 +237,17 @@ impl Ready {
     fn take(&mut self, gpu: &Gpu, c: &Arc<Cel>) -> Tex {
         match self.texs.iter().position(|t| Arc::ptr_eq(&t.0, c)) {
             Some(i) => self.texs.swap_remove(i).1,
-            None => cel_tex(gpu, c, &mut self.buf),
+            None => cel_tex(gpu, c, &mut self.buf, |_| {}),
         }
     }
 }
 
-/// A drawing as a texture just big enough for it.
-pub(crate) fn cel_tex(gpu: &Gpu, c: &Cel, buf: &mut Vec<u8>) -> Tex {
+/// A drawing as a texture just big enough for it, its pixels changed by `f` on the way.
+pub(crate) fn cel_tex(gpu: &Gpu, c: &Cel, buf: &mut Vec<u8>, f: impl FnOnce(&mut [u8])) -> Tex {
     let (w, h) = (c.rect.w().max(1), c.rect.h().max(1));
     c.unpack(buf);
     buf.resize((w * h * 4) as usize, 0);
+    f(buf);
     let tex = Tex::layer(&gpu.device, "drawing", w, h);
     gpu.write_rgba(&tex.texture, 0, 0, w, h, buf, 4);
     tex
@@ -360,7 +365,7 @@ impl Canvas {
                 if size > PLAY_BUDGET && n > 0 {
                     return false;
                 }
-                let tex = cel_tex(gpu, c, &mut ready.buf);
+                let tex = cel_tex(gpu, c, &mut ready.buf, |_| {});
                 ready.texs.push((c.clone(), tex));
                 return true;
             }
@@ -380,8 +385,10 @@ impl Canvas {
         self.anim_stash(gpu);
         let now = self.anim.take();
         self.anim = s.doc.take().map(|mut d| {
-            // Looping is a way to watch, not a part of the picture's history.
-            d.looped = now.as_ref().map_or(d.looped, |n| n.looped);
+            // Looping and onion skin are ways to watch, not a part of the picture's history.
+            if let Some(n) = &now {
+                (d.looped, d.onion) = (n.looped, n.onion);
+            }
             Box::new(d)
         });
         s.doc = now.map(|b| *b);
@@ -394,6 +401,9 @@ impl Canvas {
             };
             std::mem::swap(&mut self.layers[i].track, &mut t.track);
             let l = &mut self.layers[i];
+            if let (Some(new), Some(old)) = (&mut l.track, &t.track) {
+                new.onion = old.onion;
+            }
             let is = |c: &Arc<Cel>| cel.as_ref().is_some_and(|x| Arc::ptr_eq(x, c));
             match (&mut l.track, &t.still) {
                 (Some(new), _) => {
@@ -403,7 +413,7 @@ impl Canvas {
                     new.live_rev = l.rev;
                 }
                 (None, Some(c)) if !is(c) => {
-                    l.tex = cel_tex(gpu, c, &mut Vec::new());
+                    l.tex = cel_tex(gpu, c, &mut Vec::new(), |_| {});
                     l.origin = if c.rect.is_empty() { [0, 0] } else { [c.rect.x0, c.rect.y0] };
                     l.rev += 1;
                     self.ensure_full(gpu, i);

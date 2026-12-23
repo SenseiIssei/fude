@@ -7,6 +7,7 @@ mod adjust;
 mod anim;
 mod clone;
 mod ora;
+mod onion;
 mod pack;
 mod zip;
 mod dynamics;

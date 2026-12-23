@@ -236,6 +236,7 @@ pub fn commands() -> Vec<Cmd> {
         c("anim_shorter", "Animation", "Hold frame shorter", "Shift+F5", "=", t(Do::Cmd(Frame::Hold(false)))),
         c("anim_earlier", "Animation", "Move frame earlier", "Ctrl+Shift+Left", "=", t(Do::Cmd(Frame::Swap(false)))),
         c("anim_later", "Animation", "Move frame later", "Ctrl+Shift+Right", "=", t(Do::Cmd(Frame::Swap(true)))),
+        c("anim_onion", "Animation", "Onion skin of the layer", "Shift+F9", "=", t(Do::Onion)),
         c("anim_layer", "Animation", "Animate the layer, or stop animating it", "", "=", t(Do::Cmd(Frame::Animate))),
         c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
         c("about", "Help", "About Fude", "", "=", Act(A::About)),

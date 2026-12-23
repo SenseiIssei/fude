@@ -284,6 +284,7 @@ its timeline panel is active.
 | Hold frame shorter | - | - | Shift+F5 | Shift+F5 |
 | Move frame earlier | - | - | Ctrl+Shift+Left | Ctrl+Shift+Left |
 | Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
+| Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |
 | Animate the layer, or stop animating it | - | - | - | - |
 
 ### Help
