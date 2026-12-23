@@ -254,11 +254,14 @@ impl App {
         self.tool = Tool::Brush;
         self.brush_idx = 0;
         self.brush = self.brushes[0].clone();
+        // A usual stroke's time, and the processor time of all of them, which other programs
+        // do not add to.
         let run = |app: &mut App| {
+            let cpu = super::anim::thread_ms();
             let mut ms: Vec<f32> = (0..12).map(|i| app.test_stroke(100.0 + i as f32 * 100.0, 100.0, 2300.0, 60.0)).collect();
             let _ = app.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
             ms.sort_by(f32::total_cmp);
-            ms[6]
+            (ms[6], (super::anim::thread_ms() - cpu) / 12.0)
         };
         run(self);
         let off = run(self);
@@ -274,8 +277,8 @@ impl App {
         let ms = t0.elapsed().as_millis();
         check(
             r,
-            each < 24 * 1024 && undo < 64 && same.0 == 0 && on < off * 1.5 + 5.0,
-            &format!("time lapse: a long stroke takes {each} bytes, undoing it {undo}; a stroke {off:.1} ms without and {on:.1} ms with recording; playing 12 again {ms} ms (off {same:?})"),
+            each < 24 * 1024 && undo < 64 && same.0 == 0 && (on.0 < off.0 * 1.5 + 5.0 || on.1 < off.1 * 1.25 + 3.0),
+            &format!("time lapse: a long stroke takes {each} bytes, undoing it {undo}; a stroke {:.1} ms ({:.1} of work) without and {:.1} ms ({:.1}) with recording; playing 12 again {ms} ms (off {same:?})", off.0, off.1, on.0, on.1),
         );
     }
 

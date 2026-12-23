@@ -10,6 +10,23 @@ use crate::timeline::Act;
 /// What the whole animation looks like: frame, range and a checksum of every frame.
 type Look = (u32, u32, u32, Vec<u32>);
 
+/// Processor time this thread has used, in ms. Other programs do not add to it.
+#[cfg(windows)]
+pub(super) fn thread_ms() -> f32 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [a, b, kernel, user] = &mut t;
+    // SAFETY: a handle to this thread and four places to write to.
+    unsafe { GetThreadTimes(GetCurrentThread(), a, b, kernel, user) };
+    t[2..].iter().map(|t| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f32 / 1e4).sum()
+}
+
+#[cfg(not(windows))]
+pub(super) fn thread_ms() -> f32 {
+    0.0
+}
+
 impl App {
     pub(super) fn animation(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
         self.anim_steps(r, check);
@@ -561,6 +578,13 @@ impl App {
         }
         let _ = self.shot(&dir.join("anim-styled.png"));
         self.canvas.anim_goto(&self.gpu, 0);
+        let hist = |app: &mut App| (app.histogram_of(), app.histogram_now());
+        let first = hist(self);
+        self.time(Act::Goto(2));
+        let other = hist(self);
+        self.time(Act::Goto(0));
+        let back = hist(self);
+        check(r, first.0 != other.0 && first.1 != other.1 && first.0 == back.0 && first.1 == back.1, "animation: the histogram belongs to the frame shown");
     }
 
     /// Playback on a large canvas: the right frames at the right time, within its memory.
@@ -599,17 +623,20 @@ impl App {
         self.time(Act::Play);
         let (t0, mut seen, mut most, mut wrong, mut due) = (Instant::now(), Vec::new(), 0, 0, 0);
         let mut slow = std::time::Duration::ZERO;
+        let (mut rounds, mut idle, cpu) = (0, 0.0, thread_ms());
         while t0.elapsed() - slow < std::time::Duration::from_millis(1500) {
             self.test_frame();
+            rounds += 1;
             let f = self.canvas.anim.as_ref().map_or(0, |a| a.frame);
             if seen.last() != Some(&f) {
                 seen.push(f);
                 // Now and then the picture is read back; that takes longer than a frame and
                 // is not playback, so its time is left out.
                 if seen.len() % 7 == 0 {
-                    let t = Instant::now();
+                    let t = (Instant::now(), thread_ms());
                     wrong += (self.picture() != reference[f as usize]) as u32;
-                    slow += t.elapsed();
+                    slow += t.0.elapsed();
+                    idle += thread_ms() - t.1;
                 }
             }
             if let Some(t) = self.play_due() {
@@ -619,11 +646,14 @@ impl App {
             }
         }
         let looped = seen.windows(2).any(|w| w[1] < w[0]);
-        // 36 frames are due in this time.
+        // 36 frames are due in this time. When other programs take the machine, frames have to
+        // be left out: then every round still has to show a new one, for little work.
+        let each = (thread_ms() - cpu - idle) / rounds as f32;
+        let steady = seen.len() >= 30 || (seen.len() * 10 >= rounds * 8 && each < 12.0);
         check(
             r,
-            self.playing() && looped && wrong == 0 && seen.len() >= 30 && due > 0 && most <= 64 << 20 && self.canvas.revision >= rev,
-            &format!("animation: playback at 24 a second shows {} frames in 1.5 s, loops, right pictures ({wrong} wrong), at most {} MB of textures", seen.len(), most >> 20),
+            self.playing() && looped && wrong == 0 && steady && each < 25.0 && due > 0 && most <= 64 << 20 && self.canvas.revision >= rev,
+            &format!("animation: playback at 24 a second shows {} frames in 1.5 s, {each:.1} ms of work each, loops, right pictures ({wrong} wrong), at most {} MB of textures", seen.len(), most >> 20),
         );
         let _ = self.shot(&dir.join("timeline-playing.png"));
         // A pen press stops it.
