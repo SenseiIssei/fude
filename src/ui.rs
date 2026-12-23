@@ -44,10 +44,11 @@ pub enum Pane {
     Layers,
     History,
     Reference,
+    Histogram,
 }
 
 impl Pane {
-    const ALL: [Pane; 8] = [Pane::Colour, Pane::Navigator, Pane::Brushes, Pane::Brush, Pane::Pen, Pane::Layers, Pane::History, Pane::Reference];
+    const ALL: [Pane; 9] = [Pane::Colour, Pane::Navigator, Pane::Brushes, Pane::Brush, Pane::Pen, Pane::Layers, Pane::History, Pane::Reference, Pane::Histogram];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -59,6 +60,7 @@ impl Pane {
             Pane::Layers => "Layers",
             Pane::History => "History",
             Pane::Reference => "Reference",
+            Pane::Histogram => "Histogram",
         }
     }
 
@@ -72,6 +74,7 @@ impl Pane {
             Pane::Layers => "layers",
             Pane::History => "history",
             Pane::Reference => "reference",
+            Pane::Histogram => "histogram",
         }
     }
 
@@ -90,6 +93,7 @@ impl Pane {
             Pane::Layers => 280.0,
             Pane::History => 220.0,
             Pane::Reference => 360.0,
+            Pane::Histogram => 200.0,
         }
     }
 }
@@ -107,7 +111,7 @@ pub struct Dock {
 impl Default for Dock {
     fn default() -> Self {
         Self {
-            groups: [vec![Pane::Colour, Pane::Navigator, Pane::Reference], vec![Pane::Brushes, Pane::Brush, Pane::Pen], vec![Pane::Layers, Pane::History]],
+            groups: [vec![Pane::Colour, Pane::Navigator, Pane::Reference], vec![Pane::Brushes, Pane::Brush, Pane::Pen], vec![Pane::Layers, Pane::History, Pane::Histogram]],
             open: [0; 3],
             folded: [false; 3],
             hidden: false,
@@ -206,11 +210,11 @@ impl Dock {
         Self::BUILTIN.contains(&name)
     }
 
-    /// Painting: colour and brushes up front. Editing: navigator, history and a tall layer list.
+    /// Painting: colour and brushes up front. Editing: navigator, histogram, history and a tall layer list.
     fn builtin(name: &str) -> Option<Self> {
         match name {
             "Painting" => Some(Self::default()),
-            "Editing" => Self::decode("navigator,colour,reference;history,brushes,brush,pen;layers|0,0,0|000|0"),
+            "Editing" => Self::decode("navigator,colour,reference,histogram;history,brushes,brush,pen;layers|0,0,0|000|0"),
             _ => None,
         }
     }
@@ -980,6 +984,8 @@ impl App {
             ui.separator();
             self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
             self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
+            self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
+            self.item(ui, "Photo filter...", "", Action::Tint(9));
             self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
             self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
             self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
@@ -1645,6 +1651,7 @@ impl App {
             Pane::Layers => self.layers_panel(ui),
             Pane::History => self.history_panel(ui),
             Pane::Reference => self.reference_pane(ui),
+            Pane::Histogram => self.histogram_pane(ui),
         }
     }
 
@@ -3671,6 +3678,18 @@ ui.add_space(4.0);
                     keep = false;
                 } else if b == Btn::Cancel {
                     self.filter_done(None);
+                    keep = false;
+                } else if changed {
+                    self.dialog = std::mem::replace(&mut d, Dialog::None);
+                    self.update_filter_preview();
+                    return;
+                }
+            }
+            Dialog::Tint(a) => {
+                let hint = if self.canvas.sel.is_some() && self.adj_old.is_none() { "Applies inside the selection" } else { "" };
+                let (b, changed) = crate::tint::window(ctx, a, self.color, hint);
+                if b == Btn::Primary || b == Btn::Cancel {
+                    self.filter_done((b == Btn::Primary).then_some(a.name()));
                     keep = false;
                 } else if changed {
                     self.dialog = std::mem::replace(&mut d, Dialog::None);

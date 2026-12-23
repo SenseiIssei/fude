@@ -67,7 +67,7 @@ line are the P2 items.
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
-| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups | Done |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
@@ -125,6 +125,7 @@ line are the P2 items.
 | TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
 | WebP | yes | yes | yes, read lossy and lossless, write lossless with transparency; no lossy export, animated files open with their first frame | Done |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
+| Histogram panel | yes | yes | yes: brightness, colours, each channel, mean, middle and clipped share, of the picture or the selection, from up to 512 x 512 evenly spaced pixels | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |
 | Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |

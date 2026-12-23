@@ -21,6 +21,8 @@ impl App {
         self.abr_presets(dir, r, check);
         self.colour_range(dir, r, check);
         self.content_fill(dir, r, check);
+        self.tints(dir, r, check);
+        self.histogram(dir, r, check);
     }
 
     /// A fresh document with one transparent layer on white.
@@ -551,5 +553,169 @@ impl App {
         self.actions.push(Action::Deselect);
         self.test_frame();
         (self.brush, self.tool, self.color) = old;
+    }
+
+    /// Colour balance and photo filter: the pixel version and the layer give the same
+    /// picture, "Keep brightness" keeps it, one step each, saved and loaded.
+    fn tints(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::adjust::Adjust;
+        use crate::app::Dialog;
+        let old = (self.brush.clone(), self.tool, self.color);
+        let ys = [50, 150, 250];
+        let bright = |p: [u8; 4]| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
+        let key = self.keymap.find("Ctrl+B").is_some_and(|c| c.id == "colour_balance");
+        let mut v = [0.0; 9];
+        (v[3], v[2], v[6]) = (60.0, 50.0, -40.0);
+        let sets = [
+            Adjust::ColourBalance { v, keep: true },
+            Adjust::ColourBalance { v, keep: false },
+            Adjust::PhotoFilter { color: [1.0, 0.5, 0.0], density: 40.0, keep: true },
+            Adjust::PhotoFilter { color: [1.0, 0.5, 0.0], density: 40.0, keep: false },
+        ];
+        let (mut same, mut kept, mut steps, mut files) = (true, true, true, true);
+        let mut seen = Vec::new();
+        for a in sets {
+            let k = a.kind() as u8;
+            let keeps = a.shade() == crate::adjust::SHADE_KEEP;
+            // On the pixels, in the window.
+            self.bands();
+            let before = ys.map(|y| self.layer_px(150, y));
+            let n = self.canvas.undo.len();
+            self.actions.push(Action::Tint(k));
+            self.test_frame();
+            if let Dialog::Tint(d) = &mut self.dialog {
+                *d = a.clone();
+            }
+            self.update_filter_preview();
+            self.test_frame();
+            if keeps {
+                let _ = self.shot(&dir.join(if k == 8 { "balance.png" } else { "photo_filter.png" }));
+            }
+            self.filter_done(Some(a.name()));
+            self.dialog = Dialog::None;
+            self.test_frame();
+            let px = ys.map(|y| self.layer_px(150, y));
+            steps &= self.canvas.undo.len() == n + 1 && self.canvas.undo.last().map(|e| e.label) == Some(a.name());
+            self.actions.push(Action::Undo);
+            self.test_frame();
+            steps &= ys.map(|y| self.layer_px(150, y)) == before && px != before;
+            if keeps {
+                kept &= (0..3).all(|i| (bright(px[i]) - bright(before[i])).abs() <= 1.5);
+            }
+            // As a layer.
+            self.actions.push(Action::NewAdjust(k));
+            self.test_frame();
+            steps &= matches!(self.dialog, Dialog::Tint(_));
+            if let Dialog::Tint(d) = &mut self.dialog {
+                *d = a.clone();
+            }
+            self.update_filter_preview();
+            self.filter_done(Some("Adjustment settings"));
+            self.dialog = Dialog::None;
+            self.test_frame();
+            let shown = ys.map(|y| self.comp_px(150, y));
+            same &= (0..3).all(|i| (0..4).all(|c| shown[i][c].abs_diff(px[i][c]) <= 1));
+            let path = dir.join("tint.fude");
+            files &= crate::io::save_fude(&path, &self.collect_doc()).is_ok();
+            self.open_path(path);
+            self.test_frame();
+            files &= ys.map(|y| self.comp_px(150, y)) == shown && self.canvas.layers.iter().any(|l| l.adjust.as_deref() == Some(&a));
+            // And as a Photoshop file.
+            let psd = dir.join("tint.psd");
+            let merged = self.canvas.read_composite(&mut self.gpu);
+            files &= crate::io::export_psd(&psd, &self.collect_doc(), merged).is_ok();
+            self.open_path(psd);
+            self.test_frame();
+            let back = ys.map(|y| self.comp_px(150, y));
+            files &= (0..3).all(|i| (0..4).all(|c| back[i][c].abs_diff(shown[i][c]) <= 1)) && self.canvas.layers.iter().any(|l| l.adjust.as_ref().is_some_and(|b| b.kind() == a.kind()));
+            seen.push(px.map(|p| [p[0], p[1], p[2]]));
+        }
+        // 0.5 grey through 40% of an orange glass: 100%, 80% and 60% of it.
+        let glass = seen[3][1];
+        let sums = glass[0].abs_diff(128) <= 1 && glass[1].abs_diff(102) <= 1 && glass[2].abs_diff(77) <= 1;
+        check(r, key && steps, "colour balance (Ctrl+B) and photo filter: a window with preview, one step, undo puts the pixels back");
+        check(r, same && files, "colour balance and photo filter layers show what the pixel versions give, also after saving and opening (.fude and PSD)");
+        check(r, kept && sums, &format!("photo filter takes the light its colour does not let through ({glass:?} of 128), \"Keep brightness\" holds the brightness ({:?})", seen[0]));
+
+        // Inside the selection only.
+        self.bands();
+        self.apply_selection(crate::raster::rect_poly([0.0, 0.0], [100.0, 300.0]), crate::raster::SelMode::Replace);
+        self.actions.push(Action::Tint(9));
+        self.test_frame();
+        self.filter_done(Some("Photo filter"));
+        self.dialog = Dialog::None;
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        let (inside, outside) = (self.layer_px(50, 150), self.layer_px(200, 150));
+        check(r, inside[0] > inside[2] + 10 && outside[0] == outside[2], &format!("photo filter stays inside the selection ({inside:?}, outside {outside:?})"));
+        (self.brush, self.tool, self.color) = old;
+    }
+
+    /// Histogram panel: right counts, the selection counts, not during a stroke, only
+    /// while it shows.
+    fn histogram(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        let old = (self.brush.clone(), self.tool, self.color, self.ui.dock.encode());
+        let rest = || std::thread::sleep(std::time::Duration::from_millis(230));
+        self.bands();
+        self.hist = Default::default();
+        rest();
+        self.test_frame();
+        let hidden = self.hist.counts.is_none();
+        self.ui.dock.show(crate::ui::Pane::Histogram);
+        rest();
+        self.test_frame();
+        let thirds = self.hist.counts.as_ref().is_some_and(|n| [51, 128, 204].iter().all(|&v| (v - 1..=v + 1).map(|i: usize| n[0][i]).sum::<u32>() == 30_000));
+        // Red on the top band, only that band selected.
+        self.fill_rect([0.0, 0.0], [300.0, 100.0], [1.0, 0.0, 0.0]);
+        self.apply_selection(crate::raster::rect_poly([0.0, 0.0], [300.0, 100.0]), crate::raster::SelMode::Replace);
+        self.test_frame();
+        rest();
+        self.test_frame();
+        let part = self.hist.counts.as_ref().is_some_and(|n| n[1][255] == 30_000 && n[2][0] == 30_000 && n[1].iter().sum::<u32>() == 30_000);
+        self.actions.push(Action::Deselect);
+        self.hist.show = 4;
+        self.test_frame();
+        rest();
+        self.test_frame();
+        let _ = self.shot(&dir.join("histogram.png"));
+        // Pen down and held: the old counts stay until it is lifted.
+        self.tool = Tool::Brush;
+        self.brush = plain(40.0);
+        self.color = [0.0, 0.0, 1.0];
+        let before = self.hist.counts.clone();
+        let blue = |n: &Option<Box<crate::histogram::Counts>>| n.as_ref().map_or(0, |n| n[3][255]);
+        self.pointer_down(self.pen([150.0, 150.0], 1.0));
+        self.pointer_move(self.pen([200.0, 150.0], 1.0));
+        rest();
+        self.test_frame();
+        let waits = self.hist.counts == before;
+        self.pointer_up(self.pen([200.0, 150.0], 0.0));
+        self.test_frame();
+        rest();
+        self.test_frame();
+        let after = blue(&self.hist.counts) > blue(&before) + 500;
+        // Hiding the layer leaves the white paper.
+        let i = self.canvas.active;
+        self.canvas.layers[i].visible = false;
+        self.canvas.mark_all_dirty();
+        self.test_frame();
+        let after = after && self.hist.counts.as_ref().is_some_and(|n| n[0][255] == 90_000);
+        check(
+            r,
+            hidden && thirds && part && waits && after,
+            &format!("histogram: only counted while it shows ({hidden}), three bands are three equal bars ({thirds}), the selection only ({part}), waits for the end of a stroke ({waits}, {after})"),
+        );
+        self.fresh(3000, 2000);
+        let _ = self.histogram_now();
+        let t0 = std::time::Instant::now();
+        let n = self.histogram_now();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let all = n[0].iter().sum::<u32>();
+        check(r, ms < 200.0 && n[0][255] == all && all == 500 * 334, &format!("histogram of 3000 x 2000: {ms:.1} ms, once per change after a rest ({all} pixels looked at)"));
+        if let Some(d) = crate::ui::Dock::decode(&old.3) {
+            self.ui.dock = d;
+        }
+        (self.brush, self.tool, self.color) = (old.0, old.1, old.2);
+        self.test_frame();
     }
 }
