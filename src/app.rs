@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -277,6 +277,7 @@ pub enum Dialog {
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
+    Press(Box<crate::color::PressDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
@@ -657,7 +658,7 @@ pub struct App {
     space: bool,
     rkey: bool,
     pub(crate) save_tx: mpsc::Sender<SaveResult>,
-    save_rx: mpsc::Receiver<SaveResult>,
+    pub(crate) save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
@@ -4015,23 +4016,26 @@ impl App {
         if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
             self.bake_for_ora(d);
         }
-        let tx = self.save_tx.clone();
-        let window = self.window.clone();
         let ext = ext.to_string();
         let profile = self.canvas.profile.clone();
+        self.export_job(path, move |path| match (ext.as_str(), doc) {
+            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| None),
+            ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| n.text()),
+            ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
+            ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
+            _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
+        });
+    }
+
+    /// Writes a file on a thread. The job returns what it had to leave out.
+    pub(crate) fn export_job(&mut self, path: PathBuf, job: impl FnOnce(&Path) -> Result<Option<String>, String> + Send + 'static) {
+        let tx = self.save_tx.clone();
+        let window = self.window.clone();
         let revision = self.canvas.revision;
         self.say("Exporting...");
         let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
-            let mut left = None;
-            let r = match (ext.as_str(), doc) {
-                ("psd", Some(doc)) => io::export_psd(&path, &doc, merged),
-                ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
-                ("jpg", _) => io::export_jpeg(&path, merged, w, h, &profile),
-                ("tif", _) => crate::tiff::export(&path, &merged, w, h, &profile),
-                _ => io::export_png(&path, merged, w, h, &profile),
-            };
-            let message = match &r {
-                Ok(()) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
+            let message = match job(&path) {
+                Ok(left) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
             let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });

@@ -22,6 +22,7 @@ mod extras;
 mod app;
 mod brush;
 mod canvas;
+mod cmyk;
 mod color;
 mod display;
 mod frames;

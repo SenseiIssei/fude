@@ -929,6 +929,7 @@ impl App {
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
             self.item(ui, "Export TIFF...", "", Action::ExportTiff);
+            self.item(ui, "Export for print (CMYK)...", "", Action::Color(crate::color::Cmd::Press));
             self.item(ui, "Export animation...", "", Action::ExportFrames);
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
@@ -3520,6 +3521,7 @@ ui.add_space(4.0);
             }
             Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
             Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
+            Dialog::Press(p) => keep = self.press_dialog(ctx, p),
             Dialog::NewDoc { w, h, bg, prof } => {
                 let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {

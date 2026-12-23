@@ -730,7 +730,7 @@ impl Transform {
         [r[0], r[1], r[2]]
     }
 
-    fn rgb8(&self, c: [u8; 3]) -> [f32; 4] {
+    pub(crate) fn rgb8(&self, c: [u8; 3]) -> [f32; 4] {
         match (&self.from, &self.fast) {
             (Side::Matrix(_, m), Some(f)) => {
                 let x = mul(m, [f[0][c[0] as usize], f[1][c[1] as usize], f[2][c[2] as usize]]);

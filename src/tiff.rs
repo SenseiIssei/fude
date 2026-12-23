@@ -455,11 +455,13 @@ impl Tiff {
 
 /// What the reader left aside in this file, for the status line (None for other files).
 pub fn note(path: &Path) -> Option<&'static str> {
-    let t = Tiff::open(path).ok().filter(|_| crate::io::is_tiff(path))?;
+    let mut t = Tiff::open(path).ok().filter(|_| crate::io::is_tiff(path))?;
     if t.photoshop_layers {
         Some("its Photoshop layers were not read, this is the flat picture")
     } else if t.pages {
         Some("it has several pages, this is the first")
+    } else if t.color == Color::Cmyk {
+        Some(crate::cmyk::Ink::new(t.icc.take(), false).note())
     } else {
         None
     }
@@ -540,7 +542,7 @@ fn packbits(src: &[u8], out: &mut Vec<u8>, max: usize) {
     }
 }
 
-/// Opens a TIFF as premultiplied 8 bit RGBA, turned upright. CMYK is converted without a
+/// Opens a TIFF as premultiplied 8 bit RGBA, turned upright. CMYK becomes sRGB through its
 /// profile; float samples are taken as linear light, as Photoshop writes them.
 pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     load_with_profile(path).map(|(w, h, px, ..)| (w, h, px))
@@ -556,6 +558,10 @@ pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u
     let turned = (5..=8).contains(&t.orientation);
     let (ow, oh) = if turned { (h, w) } else { (w, h) };
     let mut out = vec![0u8; ow * oh * 4];
+    // Ink takes all four bytes of a pixel until it is RGB, so its transparency waits here.
+    let ink = (t.color == Color::Cmyk).then(|| crate::cmyk::Ink::new(icc.clone(), false));
+    let icc = icc.filter(|_| ink.is_none());
+    let mut clear = vec![0u8; if ink.is_some() && t.alpha != Alpha::None { ow * oh } else { 0 }];
     let (color, bits, float, samples, alpha, turn) = (t.color, t.bits as usize, t.float, t.samples, t.alpha, t.orientation);
     let palette = std::mem::take(&mut t.palette);
     let encode = |v: f32| {
@@ -591,10 +597,7 @@ pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u
                     let (v, n) = (get(i, false) as usize, 1 << bits);
                     [0, 1, 2].map(|c| (palette[c * n + v] >> 8) as u8)
                 }
-                Color::Cmyk => {
-                    let k = 255 - get(i + 3, false) as u32;
-                    [0, 1, 2].map(|c| (((255 - get(i + c, false) as u32) * k + 127) / 255) as u8)
-                }
+                Color::Cmyk => [0; 3],
             };
             let a = if alpha == Alpha::None { 255 } else { get(i + color.channels(), false) };
             match alpha {
@@ -612,9 +615,28 @@ pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u
                 8 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            out[(dy * ow + dx) * 4..][..4].copy_from_slice(&[px[0], px[1], px[2], a]);
+            let at = dy * ow + dx;
+            if color == Color::Cmyk {
+                let mut c = [0, 1, 2, 3].map(|c| get(i + c, false));
+                if alpha == Alpha::Premultiplied && a > 0 {
+                    c = c.map(|v| (v as u32 * 255 / a as u32).min(255) as u8);
+                }
+                out[at * 4..][..4].copy_from_slice(&c);
+                if alpha != Alpha::None {
+                    clear[at] = a;
+                }
+                continue;
+            }
+            out[at * 4..][..4].copy_from_slice(&[px[0], px[1], px[2], a]);
         }
     })?;
+    if let Some(ink) = ink {
+        ink.to_rgb(&mut out, 255);
+        if alpha != Alpha::None {
+            out.chunks_exact_mut(4).zip(&clear).for_each(|(p, a)| p[3] = *a);
+            crate::io::premultiply(&mut out);
+        }
+    }
     Ok((ow as u32, oh as u32, out, icc, gray))
 }
 
