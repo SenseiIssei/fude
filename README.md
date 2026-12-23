@@ -35,7 +35,7 @@ I wanted a painting app I can open the moment an idea shows up. Krita and Clip S
 <details>
 <summary>All measurements and how they were taken</summary>
 
-Windows 11, RTX 4080, release build of fude 0.2, against Krita 5.3.5:
+Windows 11, RTX 4080, release build of fude 0.3, against Krita 5.3.5:
 
 | | fude | Krita |
 |---|---|---|
@@ -77,7 +77,7 @@ Every pen sample goes straight into the frame: from the input event to the finis
 - **Undo** for every change to the picture, its layers, selection and frames, with a history panel.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="fude in its dark theme with the Mount Fuji demo painting: menus and search in the title bar, tools on the left, colour, brushes and layers docked on the right" width="100%">
+  <img src="docs/screenshot.png" alt="fude in its dark theme with the Mount Fuji demo painting: a glow on the sun from the open layer style window, a boat animated over three frames with onion skin, the timeline below, colour, brushes and layers on the right" width="100%">
 </p>
 
 ## Install

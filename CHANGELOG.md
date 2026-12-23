@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (23 December 2026)
 
 ### Painting and editing
 
@@ -135,7 +135,7 @@
   balance and photo filter. Threshold and colorize open as gradient maps. What fude does
   not have is named in the status line. Written by Adobe's format description and not yet
   tried in Photoshop itself.
-- The `.fude` format is now version 5. Older files open as before; files saved by this
+- The `.fude` format is now version 5, or 6 for pictures with more than 8 bits. Older files open as before; files saved by this
   version do not open in 0.2.
 - Colour profiles: PNG, JPEG, WebP, PSD, OpenRaster, Krita and .fude files keep their ICC
   profile. A document can be sRGB (the default), Display P3, compatible with Adobe RGB, or
