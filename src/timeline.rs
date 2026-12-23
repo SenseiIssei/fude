@@ -330,7 +330,9 @@ impl App {
             }
             ui.add_space(8.0);
             let Some(a) = doc else {
-                ui.label(egui::RichText::new("New frame turns the active layer into an animated one. Every other layer stays as it is.").color(th().text_dim));
+                // Cut to the room there is, the whole sentence on hover.
+                let hint = "New frame turns the active layer into an animated one. Every other layer stays as it is.";
+                ui.add(egui::Label::new(egui::RichText::new(hint).color(th().text_dim)).truncate()).on_hover_text(hint);
                 return;
             };
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -355,9 +357,15 @@ impl App {
             if let Some(c) = cmd {
                 self.actions.push(Action::Time(Act::Cmd(c)));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("Frame {}   {:.2} s", a.frame + 1, a.frame.saturating_sub(a.start) as f32 / a.fps as f32)).color(th().text_dim));
-            });
+            // Only where it fits: in a narrow window the status bar says the frame anyway.
+            let text = format!("Frame {}   {:.2} s", a.frame + 1, a.frame.saturating_sub(a.start) as f32 / a.fps as f32);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let need = ui.painter().layout_no_wrap(text.clone(), font, th().text_dim).size().x + 16.0;
+            if ui.available_width() >= need {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(text).color(th().text_dim));
+                });
+            }
         });
     }
 

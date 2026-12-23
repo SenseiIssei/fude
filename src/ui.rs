@@ -924,12 +924,15 @@ impl App {
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
-            self.item(ui, "Export PNG...", "", Action::ExportPng);
-            self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
-            self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
-            self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
-            self.item(ui, "Export TIFF...", "", Action::ExportTiff);
-            self.item(ui, "Export animation...", "", Action::ExportFrames);
+            ui.menu_button("Export", |ui| {
+                self.item(ui, "PNG...", "", Action::ExportPng);
+                self.item(ui, "JPEG...", "", Action::ExportJpeg);
+                self.item(ui, "Photoshop PSD...", "", Action::ExportPsd);
+                self.item(ui, "OpenRaster ORA...", "", Action::ExportOra);
+                self.item(ui, "TIFF...", "", Action::ExportTiff);
+                ui.separator();
+                self.item(ui, "Animation...", "", Action::ExportFrames);
+            });
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
@@ -976,21 +979,25 @@ impl App {
                 self.item(ui, "Flip image vertically", "", Action::Reorient(5));
             });
             ui.separator();
-            self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
-            self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
-            self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
-            self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
-            self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
-            self.item(ui, "Invert", "Ctrl+I", Action::Invert);
-            self.item(ui, "Desaturate", "", Action::Desaturate);
-            ui.separator();
-            self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
-            self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
-            self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
-            self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
-            self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
-            self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
-            self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+            ui.menu_button("Adjustments", |ui| {
+                self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
+                self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
+                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
+                self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
+                self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
+                self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+                ui.separator();
+                self.item(ui, "Invert", "Ctrl+I", Action::Invert);
+                self.item(ui, "Desaturate", "", Action::Desaturate);
+            });
+            ui.menu_button("Filters", |ui| {
+                self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
+                self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
+                self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
+                self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
+                self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
+                self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
+            });
             self.item(ui, "Liquify...", "Ctrl+Shift+X", Action::Liquify);
             ui.separator();
             self.item(ui, "Flip layer horizontally", "", Action::FlipLayerH);
@@ -1062,46 +1069,44 @@ impl App {
             self.item(ui, "Mirror view", "F", Action::FlipView);
             let split = if self.split.is_some() { format!("{TICK}Second view") } else { "    Second view".to_string() };
             self.item(ui, &split, "", Action::SplitView);
-            ui.separator();
-            ui.checkbox(&mut self.sym_x, "Symmetry: left / right");
-            ui.checkbox(&mut self.sym_y, "Symmetry: top / bottom");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.sym_radial, "Radial symmetry");
-                ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
-            });
-            self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
-            ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
+            ui.menu_button("Symmetry", |ui| {
+                ui.checkbox(&mut self.sym_x, "Left / right");
+                ui.checkbox(&mut self.sym_y, "Top / bottom");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.sym_radial, "Radial");
+                    ui.add_enabled(self.sym_radial, egui::DragValue::new(&mut self.sym_axes).range(2..=16).suffix(" axes"));
+                });
+                self.item(ui, "Move the centre", "", Action::SymCenter);
+            });
+            ui.separator();
             self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(crate::color::Cmd::Monitor));
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
             self.item(ui, &tick(self.show_navigator, "Navigator"), "", Action::ToggleNavigator);
             self.item(ui, "Reference image...", "", Action::OpenReference);
-            ui.checkbox(&mut self.snap, "Snap to guides and grid");
-            if !self.guides.is_empty() {
-                self.item(ui, "Clear guides", "", Action::ClearGuides);
-            }
-            ui.menu_button("Perspective guide", |ui| {
-                for (n, l) in [(0u8, "Off"), (1, "One point"), (2, "Two point"), (3, "Three point")] {
+            ui.menu_button("Guides and assistants", |ui| {
+                ui.checkbox(&mut self.snap, "Snap to guides and grid");
+                if !self.guides.is_empty() {
+                    self.item(ui, "Clear guides", "", Action::ClearGuides);
+                }
+                ui.separator();
+                for (n, l) in [(0u8, "No perspective"), (1, "Perspective, one point"), (2, "Perspective, two point"), (3, "Perspective, three point")] {
                     self.item(ui, &tick(self.persp == n, l), "", Action::Perspective(n));
                 }
                 ui.separator();
-                ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
-            });
-            ui.menu_button("Assistants", |ui| {
                 for k in crate::assist::Kind::ALL {
-                    self.item(ui, k.label(), "", Action::AddAssist(k));
+                    self.item(ui, &format!("    {}", k.label()), "", Action::AddAssist(k));
+                }
+                if !self.canvas.assists.is_empty() {
+                    self.item(ui, "    Remove assistants", "", Action::ClearAssists);
                 }
                 ui.separator();
-                if !self.canvas.assists.is_empty() {
-                    self.item(ui, "Remove assistants", "", Action::ClearAssists);
-                }
-                ui.checkbox(&mut self.persp_snap, "Strokes follow the assistants");
+                ui.checkbox(&mut self.persp_snap, "Strokes follow perspective and assistants");
             });
-            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.separator();
-            self.item(ui, "Command palette...", "", Action::CommandPalette);
             ui.menu_button("Workspace", |ui| {
                 let cur = self.settings.text("workspace").to_string();
                 let saved = crate::ui::Dock::saved_names(&self.settings);
@@ -1132,12 +1137,13 @@ impl App {
             self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
             self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
             self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
-            ui.separator();
-            let light = theme::is_light();
-            let auto = !self.settings.has("theme");
-            self.item(ui, &tick(auto, "Theme like Windows"), "", Action::Theme(None));
-            self.item(ui, &tick(!auto && !light, "Dark theme"), "", Action::Theme(Some(false)));
-            self.item(ui, &tick(!auto && light, "Light theme"), "", Action::Theme(Some(true)));
+            ui.menu_button("Theme", |ui| {
+                let light = theme::is_light();
+                let auto = !self.settings.has("theme");
+                self.item(ui, &tick(auto, "Like Windows"), "", Action::Theme(None));
+                self.item(ui, &tick(!auto && !light, "Dark"), "", Action::Theme(Some(false)));
+                self.item(ui, &tick(!auto && light, "Light"), "", Action::Theme(Some(true)));
+            });
         }));
         self.menu_key(ui, "View", &r.response);
         let r = ui.menu_button("Help", |ui| self.help_menu(ui));
@@ -2533,11 +2539,20 @@ ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(12.0));
             };
             let s = self.status_text().to_string();
-            if s.is_empty() {
-                ui.label(dim("Ready".into()));
-            } else {
-                ui.label(egui::RichText::new(s).size(theme::SMALL).color(t.text));
-            }
+            // What the rest of the bar took last frame: a long message is cut to the room
+            // left over instead of running under the zoom and size on the right.
+            let rest_id = ui.scope_id().with("status-rest");
+            let rest: f32 = ui.ctx().data(|d| d.get_temp(rest_id)).unwrap_or(420.0);
+            let room = (ui.available_width() - rest - 12.0).max(40.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                if s.is_empty() {
+                    ui.label(dim("Ready".into()));
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(s.as_str()).size(theme::SMALL).color(t.text)).truncate()).on_hover_text(s.as_str());
+                }
+            });
+            let msg_end = ui.min_rect().max.x;
             if let Some(h) = self.cursor_px() {
                 let d = self.view.screen_to_doc(h, self.doc_size());
                 sep(ui);
@@ -2551,7 +2566,9 @@ ui.add_space(4.0);
                 ui.painter().rect_filled(fill, CornerRadius::same(2), t.accent);
                 ui.label(dim(format!("{:.0}%  tilt {:.0}/{:.0}", p.pressure * 100.0, p.tilt[0], p.tilt[1])));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mid = ui.min_rect().max.x - msg_end;
+            let right_end = ui.max_rect().max.x;
+            let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hidden = self.ui.dock.hidden;
                 let dock_tip = self.ka(if hidden { "Show the dock" } else { "Hide the dock" }, Action::ToggleDock);
                 if theme::icon_button(ui, Icon::Panels, 20.0, !hidden, &dock_tip).clicked() {
@@ -2603,7 +2620,13 @@ ui.add_space(4.0);
                 ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
+                ui.min_rect().min.x
             });
+            let used = mid + (right_end - r.inner);
+            if (used - rest).abs() > 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(rest_id, used));
+                ui.ctx().request_repaint();
+            }
         });
     }
 
