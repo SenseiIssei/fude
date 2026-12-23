@@ -2046,13 +2046,16 @@ impl Canvas {
             return Err("No layer");
         }
         if self.layers[i].group {
+            if self.layers[self.block_start(i)..i].iter().any(|l| l.track.is_some()) {
+                return Err(crate::anim::ONE_FRAME);
+            }
             return self.flatten_group(gpu);
         }
         if i == 0 || self.layers[i - 1].group || self.layers[i - 1].parent != self.layers[i].parent {
             return Err("Nothing below this layer in its group to merge into");
         }
         if self.layers[i].track.is_some() || self.layers[i - 1].track.is_some() {
-            return Err("Merging would keep only the frame shown. Stop animating the layer first (timeline)");
+            return Err(crate::anim::ONE_FRAME);
         }
         if self.layers[i - 1].adjust.is_some() {
             return Err("The layer below is an adjustment layer; it has no pixels to merge into");
@@ -2854,6 +2857,11 @@ impl Canvas {
     }
 
     // ---------- move ----------
+
+    /// Whether the move tool has pixels to move in the active layer or group.
+    pub fn moves(&self) -> bool {
+        self.active < self.layers.len() && (self.block_start(self.active)..=self.active).any(|j| self.layers[j].pixels())
+    }
 
     pub fn commit_move(&mut self, gpu: &mut Gpu) {
         let Some((id, off)) = self.move_offset.take() else { return };

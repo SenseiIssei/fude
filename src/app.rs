@@ -1892,7 +1892,10 @@ impl App {
                 self.drag = Drag::Pick;
             }
             Tool::Move => {
-                if let Some(l) = self.canvas.active_layer() {
+                if !self.canvas.moves() {
+                    self.say(self.no_pixels_msg());
+                    self.drag_src = None;
+                } else if let Some(l) = self.canvas.active_layer() {
                     self.drag = Drag::Move { start: d, id: l.id };
                     self.canvas.move_offset = Some((l.id, [0, 0]));
                 }
@@ -2284,6 +2287,7 @@ impl App {
         }
         if let Some(s) = &self.canvas.sel {
             if s.mask[(y as u32 * self.canvas.w + x as u32) as usize] == 0 {
+                self.say("Click inside the selection to fill it");
                 return;
             }
         }
@@ -3213,6 +3217,7 @@ impl App {
                     }
                 }
             }
+            Action::MergeVisible | Action::FlattenImage if (0..self.canvas.layers.len()).any(|i| self.canvas.layers[i].track.is_some() && (a == Action::FlattenImage || self.canvas.shows(i))) => self.say(crate::anim::ONE_FRAME),
             Action::MergeVisible => {
                 if self.canvas.merge_visible(&mut self.gpu) {
                     self.say("Visible layers merged");
@@ -3480,6 +3485,8 @@ impl App {
             Action::ApplyMask => {
                 if self.canvas.apply_layer_mask(&mut self.gpu) {
                     self.say("Mask applied to the pixels");
+                } else {
+                    self.say("This layer has no mask to apply");
                 }
             }
             Action::InvertMask => {

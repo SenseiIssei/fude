@@ -20,6 +20,9 @@ pub const MAX_FRAMES: u32 = 10_000;
 /// Video memory for drawings kept ready while playing.
 const PLAY_BUDGET: u64 = 64 * 1024 * 1024;
 
+/// Why animated layers are not merged.
+pub const ONE_FRAME: &str = "Merging would keep only the frame shown. Stop animating the layer first (timeline)";
+
 const NOT_ANIMATED: &str = "This layer has no frames yet. New frame makes it an animated layer";
 
 static NEXT_KEY: AtomicU32 = AtomicU32::new(1);
