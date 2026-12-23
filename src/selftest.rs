@@ -12,6 +12,7 @@ use crate::gpu::Tex;
 mod anim;
 #[cfg(feature = "demo")]
 mod demo;
+mod lapse;
 mod files;
 mod brushes;
 mod color;
@@ -259,6 +260,9 @@ impl App {
         }
         if part(6) {
             self.animation(dir, &mut r, &mut check);
+        }
+        if part(7) {
+            self.time_lapse(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);

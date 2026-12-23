@@ -76,6 +76,8 @@ pub fn commands() -> Vec<Cmd> {
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
         c("export_frames", "File", "Export animation", "", "", Act(A::ExportFrames)),
+        c("lapse_record", "File", "Start or stop recording the time lapse", "", "", Act(A::LapseRecord)),
+        c("lapse_export", "File", "Export time lapse", "", "", Act(A::LapseExport)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
         c("export_tiff", "File", "Export TIFF", "", "", Act(A::ExportTiff)),
         c("export_webp", "File", "Export WebP", "", "", Act(A::ExportWebp)),
