@@ -408,9 +408,14 @@ impl Canvas {
             let is = |c: &Arc<Cel>| cel.as_ref().is_some_and(|x| Arc::ptr_eq(x, c));
             match (&mut l.track, &t.still) {
                 (Some(new), _) => {
-                    let keep = |k: &&Key| is(&k.cel);
-                    let same = new.keys.iter().filter(keep).find(|k| k.id == id).or_else(|| new.keys.iter().find(keep));
-                    new.live = same.map_or(0, |k| k.id);
+                    // The drawing in the texture stays. What a step did to its pixels has an
+                    // op of its own, which may come before or after this one, so its packed
+                    // copy is the one from right now and never the one from the step.
+                    let same = new.keys.iter().position(|k| k.id == id).or_else(|| new.keys.iter().position(|k| is(&k.cel)));
+                    if let (Some(k), Some(c)) = (same, &cel) {
+                        new.keys[k].cel = c.clone();
+                    }
+                    new.live = same.map_or(0, |k| new.keys[k].id);
                     new.live_rev = l.rev;
                 }
                 (None, Some(c)) if !is(c) => {
@@ -429,8 +434,9 @@ impl Canvas {
 
     /// After undo or redo: shows the current frame's drawings and returns the frame.
     pub(crate) fn anim_sync(&mut self, gpu: &Gpu) -> u32 {
-        self.anim_show(gpu, &mut Ready::default(), 0);
-        self.anim.as_ref().map_or(0, |a| a.frame)
+        let f = self.anim.as_ref().map_or(0, |a| a.frame);
+        self.anim_goto(gpu, f);
+        f
     }
 
     /// Sets the range that plays, or the frame rate, as one undo step.
