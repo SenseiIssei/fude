@@ -97,6 +97,77 @@ impl App {
         self.test_frame();
     }
 
+    /// Soft proof and gamut warning for the SWOP profile Windows brings along.
+    fn proof_checks(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        // Colour, on the proof, with paper and ink, out of reach. From LittleCMS.
+        const PATCH: [([u8; 3], [u8; 3], [u8; 3], bool); 5] = [
+            ([200, 100, 50], [209, 98, 54], [199, 98, 61], false),
+            ([0, 0, 255], [26, 72, 130], [41, 75, 127], true),
+            ([128, 128, 128], [140, 134, 129], [136, 130, 126], false),
+            ([255, 255, 255], [255, 250, 247], [244, 238, 236], false),
+            ([0, 255, 0], [105, 177, 51], [104, 170, 59], true),
+        ];
+        let file = Path::new("C:/Windows/System32/spool/drivers/color/RSWOP.icm");
+        if !file.exists() {
+            check(r, true, "soft proof skipped: Windows' RSWOP.icm is not here");
+            return;
+        }
+        self.color_doc(0);
+        for (i, p) in PATCH.iter().enumerate() {
+            let x = i as f32 * 48.0;
+            self.fill_rect([x, 0.0], [x + 48.0, 160.0], p.0.map(|v| v as f32 / 255.0));
+        }
+        let look = |app: &mut App| [0, 1, 2, 3, 4].map(|i| app.window_px([24.0 + 48.0 * i as f32, 80.0]));
+        let plain = look(self);
+
+        // No profile yet: Ctrl+Y opens the setup, choosing a file shows it at once, Enter keeps it.
+        self.key_test("Y", true, false, false, false);
+        self.test_frame();
+        let asked = matches!(self.dialog, Dialog::Proof(_));
+        if let Some(p) = self.open_picker() {
+            p.load_file(file);
+        }
+        for _ in 0..3 {
+            self.test_frame();
+        }
+        let _ = self.shot(&dir.join("proof-setup.png"));
+        self.test_events.push(crate::ui::key_event(egui::Key::Enter));
+        self.test_frame();
+        self.test_frame();
+        let kept = matches!(self.dialog, Dialog::None) && self.display.proof.on && self.display.proof.file.as_ref().is_some_and(|f| f.ends_with("RSWOP.icm"));
+        let t0 = std::time::Instant::now();
+        let shown = look(self);
+        let ms = t0.elapsed().as_secs_f32() * 200.0;
+        self.display.proof.paper = true;
+        let paper = look(self);
+        self.display.proof.paper = false;
+        let ok = PATCH.iter().zip(plain).zip(shown.iter().zip(&paper)).all(|((p, a), (b, c))| near(a, p.0, 0) && near(*b, p.1, 3) && near(*c, p.2, 3));
+        check(
+            r,
+            asked && kept && ok,
+            &format!("Ctrl+Y asks for a printer, then shows its proof (setup {asked}, kept {kept}): {shown:?}, with paper and ink {paper:?}, as LittleCMS; {ms:.1} ms a frame"),
+        );
+
+        // Shift+Ctrl+Y: grey where the printer cannot follow; Ctrl+Y off leaves the warning.
+        self.key_test("Y", true, true, false, false);
+        let warn = look(self);
+        self.key_test("Y", true, false, false, false);
+        let only = look(self);
+        self.key_test("Y", true, true, false, false);
+        let off = look(self);
+        let gray = |p: &[u8; 4]| p[..3].iter().all(|v| v.abs_diff(128) <= 1);
+        let ok = (0..5).all(|i| {
+            let (from, proofed, _, out) = PATCH[i];
+            if out { gray(&warn[i]) && gray(&only[i]) } else { near(warn[i], proofed, 3) && near(only[i], from, 1) }
+        });
+        check(
+            r,
+            ok && off == plain && !self.display.state(),
+            &format!("Shift+Ctrl+Y greys what SWOP cannot print ({warn:?}), also without the proof ({only:?}); both off gives the plain picture back"),
+        );
+        self.display.plain();
+    }
+
     fn color_doc(&mut self, profile: usize) {
         self.new_document(240, 160, Some(FROM.map(|v| v as f32 / 255.0)));
         self.canvas.profile = icc::builtin(profile);
@@ -199,6 +270,7 @@ impl App {
         );
 
         self.display_checks(r, check);
+        self.proof_checks(dir, r, check);
 
         // ---- Speed: a 4K layer with soft paint.
         let (w, h) = (3840u32, 2160u32);

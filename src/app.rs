@@ -276,6 +276,7 @@ pub enum Dialog {
     NewDoc { w: u32, h: u32, bg: usize, prof: Box<crate::color::Picker> },
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
+    Proof(Box<crate::color::ProofDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
@@ -568,7 +569,7 @@ pub struct App {
     pub ui: crate::ui::UiState,
     /// Animated view change in progress.
     pub goal: Option<ViewGoal>,
-    last_tick: Instant,
+    pub last_tick: Instant,
     /// Short on-canvas notice (zoom, rotation, brush size) and when it was shown.
     pub osd: Option<(String, Instant)>,
     /// Start screen instead of a document.
@@ -914,7 +915,7 @@ impl App {
             grad_clear: false,
             grad_opacity: 1.0,
             last_copy: None,
-            display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5),
+            display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5, App::saved_proof(&settings)),
             test_clipboard: None,
             shape: ShapeKind::Line,
             shape_fill: false,
