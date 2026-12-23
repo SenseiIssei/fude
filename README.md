@@ -45,7 +45,7 @@ Windows 11, RTX 4080, release build of fude 0.3, against Krita 5.3.5:
 | Threads | 19 | 61 to 76 |
 | Size on disk | **15 MB**, one file | 575 MB |
 
-An empty DX12 window with nothing in it already takes about 150 MB on this driver, so fude's own share at start is around 20 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 17 layers open, fude uses 484 MB.
+An empty DX12 window with nothing in it already takes about 150 MB on this driver, so fude's own share at start is around 20 MB. The very first start of a freshly downloaded exe takes about 205 MB, because the graphics driver prepares the shaders then and keeps that memory until fude closes. Every later start is back at 170 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 17 layers open, fude uses 484 MB.
 
 Every pen sample goes straight into the frame: from the input event to the finished frame takes 0.9 ms on a simple 2400 x 1500 picture and 1.4 ms in that PSD (median, 95 % under 1.6 ms and 3 ms), and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
 
