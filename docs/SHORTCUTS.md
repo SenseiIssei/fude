@@ -177,6 +177,9 @@ The blend mode of the active layer.
 | Rotate image 180° | - | - | - | - |
 | Flip image horizontally | - | - | - | - |
 | Flip image vertically | - | - | - | - |
+| Convert to 8 bit | - | - | - | - |
+| Convert to 16 bit | - | - | - | - |
+| Convert to 32 bit float | - | - | - | - |
 | Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
 | Colour balance | Ctrl+B | Ctrl+B | Ctrl+B | Ctrl+B |
 | Photo filter | - | - | - | - |

@@ -12,6 +12,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::Window;
 
+use crate::depth::Depth;
 use crate::brush::{self, Brush, PressureCurve, Sample, StrokeEngine};
 use crate::canvas::{Canvas, Filter, StrokeStyle, XMode};
 use crate::gpu::{self, Gpu, StampInstance, Tex, ViewUniform};
@@ -273,7 +274,7 @@ pub enum After {
 
 pub enum Dialog {
     None,
-    NewDoc { w: u32, h: u32, bg: usize, prof: Box<crate::color::Picker> },
+    NewDoc { w: u32, h: u32, bg: usize, depth: Depth, prof: Box<crate::color::Picker> },
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
@@ -607,6 +608,7 @@ pub struct App {
     pub(crate) display: crate::display::Display,
     /// The self test copies here instead of the system clipboard.
     pub(crate) test_clipboard: Option<(u32, u32, Vec<u8>)>,
+    copied: Option<crate::depth::Copied>,
     /// Shortcuts, and the command waiting for a new key in the preferences.
     pub keymap: crate::keys::Keymap,
     pub key_capture: Option<usize>,
@@ -780,15 +782,18 @@ impl App {
     pub fn new(window: Arc<Window>, gpu: Gpu, ctx: egui::Context) -> Self {
         let renderer = egui_wgpu::Renderer::new(&gpu.device, gpu.config.format, egui_wgpu::RendererOptions::default());
         let settings = Settings::load();
-        // FUDE_DOC=WxH starts straight on a canvas; otherwise the start screen holds only a
+        // FUDE_DOC=WxH or WxHxBITS starts straight on a canvas; otherwise the start screen holds only a
         // tiny placeholder canvas so nothing big sits in video memory before it is needed.
+        let mut start_depth = Depth::U8;
         let start_doc: Option<(u32, u32)> = std::env::var("FUDE_DOC").ok().and_then(|v| {
-            let (a, b) = v.split_once('x')?;
-            Some((a.parse().ok()?, b.parse().ok()?))
+            let mut n = v.split('x').map(|n| n.parse().ok());
+            let size = (n.next()??, n.next()??);
+            start_depth = n.next().flatten().and_then(Depth::from_bits).filter(|&d| gpu.offers(d)).unwrap_or_default();
+            Some(size)
         });
         let home = start_doc.is_none();
         let (dw, dh) = start_doc.unwrap_or((16, 16));
-        let canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]));
+        let canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]), start_depth);
         let recent_files = settings
             .text("recent_files")
             .split('|')
@@ -925,6 +930,7 @@ impl App {
             last_copy: None,
             display: crate::display::Display::new(settings.f32("monitor_colors", 1.0) > 0.5, App::saved_proof(&settings)),
             test_clipboard: None,
+            copied: None,
             shape: ShapeKind::Line,
             shape_fill: false,
             wand_tolerance: 24,
@@ -2978,7 +2984,7 @@ impl App {
                 }
             }
             Action::Color(c) => self.color_cmd(c),
-            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) },
+            Action::NewConfirmed => self.dialog = Dialog::NewDoc { w: self.canvas.w, h: self.canvas.h, bg: 0, depth: Depth::U8, prof: Box::new(crate::color::Picker::new(&None, false)) },
             Action::Open => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::Open };
@@ -3623,19 +3629,20 @@ impl App {
             return;
         }
         if let Dialog::Tint(a) = &self.dialog {
-            let (table, keep) = (a.table(), a.shade() == crate::adjust::SHADE_KEEP);
+            let (table, keep) = (a.table(self.canvas.depth), a.shade() == crate::adjust::SHADE_KEEP);
             self.canvas.set_lut(&self.gpu, &table);
             self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep });
             return;
         }
+        let fine = self.canvas.depth != Depth::U8;
         let lut = match &self.dialog {
             Dialog::Levels { v, .. } => {
                 let t = raster::levels_table(*v);
-                Some(raster::pack_lut(&t, [&IDENTITY_TABLE; 3]))
+                Some(raster::pack_lut(&t, [&IDENTITY_TABLE; 3], fine))
             }
             Dialog::Curves { pts, .. } => {
                 let [m, r, g, b] = [0, 1, 2, 3].map(|k| raster::curve_table(&pts[k]));
-                Some(raster::pack_lut(&m, [&r, &g, &b]))
+                Some(raster::pack_lut(&m, [&r, &g, &b], fine))
             }
             _ => None,
         };
@@ -3695,11 +3702,15 @@ impl App {
     }
 
     pub fn new_document(&mut self, w: u32, h: u32, bg: Option<[f32; 3]>) {
+        self.new_document_in(w, h, bg, crate::selftest::depth());
+    }
+
+    pub fn new_document_in(&mut self, w: u32, h: u32, bg: Option<[f32; 3]>, depth: Depth) {
         let max = self.gpu.max_tex.min(16384);
         let (w, h) = (w.clamp(16, max), h.clamp(16, max));
         // Free the old document's video memory before the new one is made.
-        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
-        self.replace_canvas(Canvas::new(&self.gpu, w, h, bg));
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None, Depth::U8));
+        self.replace_canvas(Canvas::new(&self.gpu, w, h, bg, depth));
         self.path = None;
         self.home = false;
         self.fit_view();
@@ -3707,7 +3718,7 @@ impl App {
 
     /// Back to the start screen, with only a tiny placeholder canvas in memory.
     pub fn go_home(&mut self) {
-        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None, Depth::U8));
         self.path = None;
         self.home = true;
         self.ui.home_cache.clear();
@@ -3775,7 +3786,7 @@ impl App {
             for p in px.chunks_exact_mut(4) {
                 p[3] = 255;
             }
-            let _ = crate::icc::convert_pixels(&mut px, &profile, &None);
+            let _ = crate::icc::convert_pixels(&mut px, Depth::U8, &profile, &None);
             if let Some(d) = dest.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -3783,9 +3794,19 @@ impl App {
         });
     }
 
-    fn load_doc(&mut self, doc: io::DocData) {
-        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None));
-        let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None);
+    /// The depth a file's picture gets here, and a word when the graphics card is too old.
+    fn depth_here(&self, d: Depth) -> (Depth, &'static str) {
+        if self.gpu.offers(d) { (d, "") } else { (Depth::U8, ". This graphics card only does 8 bit, so it became 8 bit") }
+    }
+
+    /// Returns something to say about it, mostly nothing.
+    fn load_doc(&mut self, mut doc: io::DocData) -> &'static str {
+        self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None, Depth::U8));
+        let (depth, less) = self.depth_here(doc.depth);
+        if depth != doc.depth {
+            doc.convert(depth);
+        }
+        let mut c = Canvas::new(&self.gpu, doc.w, doc.h, None, depth);
         c.remove_all_layers();
         c.profile = doc.profile.clone();
         for l in &doc.layers {
@@ -3829,12 +3850,13 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
-        if let Some(a) = doc.extra.anim {
+        if let Some(a) = doc.extra.anim.filter(|_| depth == Depth::U8) {
             c.set_anim_data(&self.gpu, a);
         }
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
+        less
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
@@ -3859,8 +3881,7 @@ impl App {
                     let n = doc.layers.len();
                     let left = [notes.text(), crate::extras::lost(&doc.layers)].into_iter().flatten().collect::<Vec<_>>().join(", ");
                     let left = if left.is_empty() { left } else { format!(". Left out: {left}") };
-                    let note = crate::color::note(doc.note);
-                    self.load_doc(doc);
+                    let note = crate::color::note(doc.note) + self.load_doc(doc);
                     // Saving goes to a .fude file next to it, never over the PSD.
                     self.path = None;
                     self.say(format!("Opened {} ({n} layers). Save keeps it as a Fude file, Export writes PSD again{left}{note}", p.display()));
@@ -3872,8 +3893,7 @@ impl App {
         } else if ext == "fude" {
             match io::load_fude_ext(&p) {
                 Ok((doc, ext)) => {
-                    let note = crate::color::note(doc.note);
-                    self.load_doc(doc);
+                    let note = crate::color::note(doc.note) + self.load_doc(doc);
                     self.load_guides_chunk(&ext);
                     self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
@@ -3885,12 +3905,13 @@ impl App {
         } else {
             match io::import_image(&p) {
                 Ok(pic) => {
-                    self.new_document(pic.w, pic.h, None);
-                    self.canvas.upload_layer(&self.gpu, 0, &pic.rgba);
+                    let (depth, less) = self.depth_here(pic.depth);
+                    self.new_document_in(pic.w, pic.h, None, depth);
+                    self.canvas.upload_layer(&self.gpu, 0, &pic.depth.converted(pic.rgba, depth));
                     self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    let note = io::import_note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
+                    let note = io::import_note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note) + less;
                     self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
@@ -3906,8 +3927,13 @@ impl App {
             self.say("Nothing to copy here");
             return;
         };
+        let d = self.canvas.depth;
+        let fine = if d == Depth::U8 { Vec::new() } else { px.clone() };
+        px = d.converted(px, Depth::U8);
+        io::unpremultiply(&mut px);
         // Other programs take the clipboard for sRGB.
         let _ = crate::icc::convert_straight(&mut px, &self.canvas.profile, &None);
+        self.copied = (d != Depth::U8).then(|| crate::depth::Copied::new(&px, d, self.canvas.profile.clone(), fine));
         let (w, h) = (r.w(), r.h());
         if self.persist {
             let img = arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Owned(px) };
@@ -3943,8 +3969,19 @@ impl App {
             self.say("The clipboard holds no picture");
             return;
         };
-        let _ = crate::icc::convert_straight(&mut px, &None, &self.canvas.profile);
-        io::premultiply(&mut px);
+        let d = self.canvas.depth;
+        match self.copied.as_ref().and_then(|c| c.take(&px, d, &self.canvas.profile)) {
+            Some(fine) => px = fine,
+            None if d == Depth::U8 => {
+                let _ = crate::icc::convert_straight(&mut px, &None, &self.canvas.profile);
+                io::premultiply(&mut px);
+            }
+            None => {
+                px = Depth::U8.converted(px, d);
+                d.premultiply(&mut px);
+                let _ = crate::icc::convert_pixels(&mut px, d, &None, &self.canvas.profile);
+            }
+        }
         let fits = |r: &crate::canvas::IRect| r.w() == w && r.h() == h && r.x1 <= self.canvas.w as i32 && r.y1 <= self.canvas.h as i32;
         let at = match self.last_copy.filter(fits) {
             Some(r) => [r.x0, r.y0],
@@ -3960,12 +3997,13 @@ impl App {
 
     pub(crate) fn place_image(&mut self, p: PathBuf) {
         match io::import_image(&p) {
-            Ok(mut pic) => {
-                let _ = crate::icc::convert_pixels(&mut pic.rgba, &pic.color.profile, &self.canvas.profile);
-                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), pic.w, pic.h, &pic.rgba);
-                if pic.w > self.canvas.w || pic.h > self.canvas.h {
+            Ok(pic) => {
+                let (w, h, note) = (pic.w, pic.h, pic.color.note);
+                let px = pic.fit(self.canvas.depth, &self.canvas.profile);
+                self.canvas.add_layer_with_pixels(&self.gpu, &io::file_stem(&p), w, h, &px);
+                if w > self.canvas.w || h > self.canvas.h {
                     self.say("The image is larger than the canvas and was cropped");
-                } else if let Some(n) = pic.color.note {
+                } else if let Some(n) = note {
                     self.say(format!("Placed: {n}"));
                 }
             }
@@ -3991,7 +4029,7 @@ impl App {
                     group: l.group,
                     open: l.open,
                     parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
-                    rgba: if l.pixels() { self.canvas.read_layer(&self.gpu, i) } else { Vec::new() },
+                    rgba: if l.pixels() { self.canvas.read_raw(&self.gpu, i) } else { Vec::new() },
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
                     adjust: l.adjust.as_deref().cloned(),
@@ -4000,7 +4038,7 @@ impl App {
             })
             .collect();
         let extra = io::Extra { anim: self.canvas.anim_data() };
-        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None, extra }
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, depth: self.canvas.depth, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
     pub fn save_to(&mut self, path: PathBuf, recovery: bool) {
@@ -4038,9 +4076,10 @@ impl App {
         });
     }
 
-    fn export(&mut self, path: PathBuf, ext: &str) {
+    pub(crate) fn export(&mut self, path: PathBuf, ext: &str) {
         let (w, h) = (self.canvas.w, self.canvas.h);
-        let merged = self.canvas.read_composite(&mut self.gpu);
+        let depth = if ext == "psd" || ext == "png" { self.canvas.depth } else { Depth::U8 };
+        let merged = if depth == Depth::U8 { self.canvas.read_composite(&mut self.gpu) } else { self.canvas.read_composite_raw(&mut self.gpu) };
         let mut doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
         if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
             self.bake_for_ora(d);
@@ -4053,6 +4092,7 @@ impl App {
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
             ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
+            _ if depth != Depth::U8 => io::export_png16(path, merged, depth, w, h, &profile).map(|_| None),
             _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
         });
     }

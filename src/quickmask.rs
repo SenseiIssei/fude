@@ -93,7 +93,7 @@ impl Canvas {
         }
         self.stroke_prep(gpu, &style);
         let wants = crate::dynamics::Wants { colors: None, ..style.extra };
-        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
+        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants, crate::depth::Depth::U8);
         let dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
         self.stroke = Some(ActiveStroke { style, layer: QM_LAYER, on_mask: true, bounds: IRect::EMPTY, mask_full: false, smudge: None, extra, dual });
         true

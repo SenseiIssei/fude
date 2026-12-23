@@ -262,7 +262,7 @@ impl Canvas {
         }
         self.ensure_levels(gpu, 1);
         let fi = self.compose(gpu, &mut enc, &nodes, 1, self.full());
-        let out = Tex::layer(&gpu.device, "layer", self.w, self.h);
+        let out = Tex::layer(&gpu.device, "layer", self.w, self.h, self.depth);
         gpu::copy_region(&mut enc, &self.group_comp[0][fi].texture, (0, 0), &out.texture, (0, 0), self.w, self.h);
         gpu.submit(enc);
         let l = &mut self.layers[lo];
@@ -316,10 +316,11 @@ impl Canvas {
         true
     }
 
-    /// Layer `i` with its style and mask baked in, for formats that know neither.
+    /// Layer `i` with its style and mask baked in, in the document's depth, for formats
+    /// that know neither.
     pub fn read_styled(&mut self, gpu: &mut Gpu, i: usize) -> Vec<u8> {
         let tex = self.styled_picture(gpu, i, None);
-        gpu.read_rgba(&tex.texture, 0, 0, self.w, self.h)
+        gpu.read_raw(&tex.texture, 0, 0, self.w, self.h)
     }
 }
 

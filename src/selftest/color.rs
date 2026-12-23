@@ -275,7 +275,10 @@ impl App {
             let res = match ext {
                 "png" => crate::io::export_png(&path, merged, w, h, &want),
                 "jpg" => crate::io::export_jpeg(&path, merged, w, h, &want),
-                "psd" => crate::io::export_psd(&path, &doc, merged),
+                "psd" => {
+                    let merged = self.canvas.read_composite_raw(&mut self.gpu);
+                    crate::io::export_psd(&path, &doc, merged)
+                }
                 "ora" => crate::ora::export_ora(&path, &doc, merged).map(|_| ()),
                 _ => crate::io::save_fude(&path, &doc),
             };
@@ -339,7 +342,7 @@ impl App {
         let (w, h) = (3840u32, 2160u32);
         let mut px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / w % 241) as u8, (i % 239) as u8, 255]).collect();
         let t0 = std::time::Instant::now();
-        let _ = icc::convert_pixels(&mut px, &None, &icc::builtin(1));
+        let _ = icc::convert_pixels(&mut px, crate::depth::Depth::U8, &None, &icc::builtin(1));
         let ms = t0.elapsed().as_secs_f32() * 1000.0;
         check(r, ms < 1500.0, &format!("converting the pixels of a 4K layer takes {ms:.0} ms"));
         self.color_doc(0);

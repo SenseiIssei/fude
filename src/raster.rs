@@ -635,13 +635,18 @@ pub fn levels_table(v: [f32; 5]) -> [f32; 256] {
 }
 
 /// Packs per channel tables (master applied after each channel) into 256 RGBA texels.
-pub fn pack_lut(master: &[f32; 256], chans: [&[f32; 256]; 3]) -> Vec<u8> {
-    let mut out = vec![255u8; 256 * 4];
+/// `fine`: for more than 8 bit, reads the master table between its entries.
+pub fn pack_lut(master: &[f32; 256], chans: [&[f32; 256]; 3], fine: bool) -> Vec<f32> {
+    let mut out = vec![1.0; 256 * 4];
     for i in 0..256 {
         for c in 0..3 {
-            let v = chans[c][i];
-            let j = (v * 255.0).round() as usize;
-            out[i * 4 + c] = (master[j.min(255)] * 255.0).round() as u8;
+            let v = chans[c][i] * 255.0;
+            out[i * 4 + c] = if fine {
+                let j = (v.max(0.0) as usize).min(254);
+                master[j] + (master[j + 1] - master[j]) * (v - j as f32).clamp(0.0, 1.0)
+            } else {
+                master[(v.round() as usize).min(255)]
+            };
         }
     }
     out
@@ -673,8 +678,8 @@ pub fn resample_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> 
 }
 
 /// Gradient map table: brightness 0..255 to a colour between the stops.
-pub fn gradient_table(stops: &[(f32, [f32; 3])], reverse: bool) -> Vec<u8> {
-    let mut out = vec![255u8; 256 * 4];
+pub fn gradient_table(stops: &[(f32, [f32; 3])], reverse: bool) -> Vec<f32> {
+    let mut out = vec![1.0; 256 * 4];
     for i in 0..256 {
         let mut t = i as f32 / 255.0;
         if reverse {
@@ -690,7 +695,7 @@ pub fn gradient_table(stops: &[(f32, [f32; 3])], reverse: bool) -> Vec<u8> {
             }
         };
         for k in 0..3 {
-            out[i * 4 + k] = (c[k].clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[i * 4 + k] = c[k].clamp(0.0, 1.0);
         }
     }
     out

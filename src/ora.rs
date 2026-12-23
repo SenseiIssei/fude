@@ -1,6 +1,7 @@
 //! OpenRaster (.ora, read and write) and Krita (.kra, read): layers, groups, blend modes,
 //! opacity and visibility. What a format cannot hold comes back as a short note.
 
+use crate::depth::Depth;
 use crate::icc::{self, DocProfile, Embedded};
 use crate::io::{DocData, LayerData, premultiply, unpremultiply};
 use crate::zip::{Node, ZipReader, ZipWriter, escape, parse_xml};
@@ -140,7 +141,7 @@ impl Builder {
     /// Notes what colours layer `i` was stored in. The first profile found becomes the
     /// document's when the file names none.
     fn colors(&mut self, i: usize, e: Embedded, notes: &mut Notes) {
-        e.apply(&mut self.layers[i].rgba);
+        e.apply(Depth::U8, &mut self.layers[i].rgba);
         if let Some(n) = e.note {
             notes.add(n);
         }
@@ -153,12 +154,12 @@ impl Builder {
     /// Layers in other colours than the document's are converted to them.
     fn finish(mut self, notes: &mut Notes) -> DocData {
         for (i, p) in std::mem::take(&mut self.own) {
-            if let Err(e) = icc::convert_pixels(&mut self.layers[i].rgba, &p, &self.profile) {
+            if let Err(e) = icc::convert_pixels(&mut self.layers[i].rgba, Depth::U8, &p, &self.profile) {
                 notes.add(e);
             }
         }
         let n = self.layers.len();
-        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None, extra: Default::default() }
+        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), depth: Depth::U8, layers: self.layers, profile: self.profile, note: None, extra: Default::default() }
     }
 }
 
@@ -181,7 +182,7 @@ fn num<T: std::str::FromStr>(n: &Node, k: &str) -> Option<T> {
 
 fn picture(png: &[u8]) -> Result<crate::io::Picture, String> {
     let r = image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format().map_err(|e| e.to_string())?;
-    crate::io::decode_picture(r)
+    crate::io::decode_picture(r, false)
 }
 
 pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
@@ -239,8 +240,9 @@ pub fn load_ora(path: &Path) -> Result<(DocData, Notes), String> {
 
 /// Bakes a layer's mask into its pixels and gives the straight pixels inside the smallest
 /// box that holds them, with that box: (x, y, w, h).
-fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32, profile: &DocProfile) -> Result<(Vec<u8>, [u32; 4]), String> {
-    let mut px = l.rgba.clone();
+fn layer_png(l: &LayerData, base: Option<&LayerData>, d: Depth, w: u32, h: u32, profile: &DocProfile) -> Result<(Vec<u8>, [u32; 4]), String> {
+    let mut px = Vec::new();
+    d.cast(&l.rgba, Depth::U8, &mut px);
     let scale = |px: &mut [u8], m: &mut dyn Iterator<Item = u8>| {
         for (p, mv) in px.chunks_exact_mut(4).zip(m) {
             for c in p {
@@ -254,9 +256,11 @@ fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32, profile: &
     // Clipped: what the base layer (with its mask) does not cover goes.
     if let Some(b) = base {
         let mask = b.mask.as_ref().filter(|_| b.mask_on);
-        let mut cover = b.rgba.chunks_exact(4).enumerate().map(|(i, p)| match mask {
-            Some(m) => ((p[3] as u32 * m[i] as u32 + 127) / 255) as u8,
-            None => p[3],
+        let mut one = Vec::with_capacity(4);
+        let mut cover = b.rgba.chunks_exact(d.bytes()).enumerate().map(|(i, p)| {
+            one.clear();
+            d.cast(p, Depth::U8, &mut one);
+            mask.map_or(one[3], |m| ((one[3] as u32 * m[i] as u32 + 127) / 255) as u8)
         });
         scale(&mut px, &mut cover);
     }
@@ -282,7 +286,7 @@ fn layer_png(l: &LayerData, base: Option<&LayerData>, w: u32, h: u32, profile: &
     Ok((png, [x0, y0, cw, ch]))
 }
 
-/// Writes an OpenRaster file: one PNG per layer, groups as stacks, the merged picture and
+/// Writes an OpenRaster file (8 bit; `merged` too): one PNG per layer, groups as stacks, the merged picture and
 /// a thumbnail. Gives back notes on what OpenRaster cannot hold.
 pub fn export_ora(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<Notes, String> {
     let (w, h) = (doc.w, doc.h);
@@ -346,7 +350,7 @@ pub fn export_ora(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<Not
             if l.lock_alpha {
                 notes.add("lock alpha left out");
             }
-            let (png, [x, y, _, _]) = layer_png(l, base, w, h, &doc.profile).map_err(std::io::Error::other)?;
+            let (png, [x, y, _, _]) = layer_png(l, base, doc.depth, w, h, &doc.profile).map_err(std::io::Error::other)?;
             let src = format!("data/layer{n}.png");
             n += 1;
             z.add(&src, &png, false)?;

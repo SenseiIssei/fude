@@ -15,6 +15,7 @@ mod demo;
 mod files;
 mod brushes;
 mod color;
+mod depth;
 mod parity;
 mod styles;
 
@@ -41,6 +42,18 @@ static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_part(n: u8) {
     PART.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs the whole test in documents of another depth (`--depth 16`): every tool then goes
+/// through that depth's pipelines.
+static DEPTH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(8);
+
+pub fn set_depth(bits: u8) {
+    DEPTH.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn depth() -> crate::depth::Depth {
+    crate::depth::Depth::from_bits(DEPTH.load(std::sync::atomic::Ordering::Relaxed) as u32).unwrap_or_default()
 }
 
 fn part(n: u8) -> bool {
@@ -256,6 +269,7 @@ impl App {
         }
         if part(5) {
             self.color_checks(dir, &mut r, &mut check);
+            self.depth_checks(dir, &mut r, &mut check);
         }
         if part(6) {
             self.animation(dir, &mut r, &mut check);
@@ -1082,6 +1096,7 @@ impl App {
                 }
                 _ => {
                     let doc = self.collect_doc();
+                    let merged = self.canvas.read_composite_raw(&mut self.gpu);
                     crate::io::export_psd(&p, &doc, merged)
                 }
             };
@@ -1752,7 +1767,7 @@ impl App {
         }
 
         // ---- Dialogs in the house style.
-        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, prof: Box::new(crate::color::Picker::new(&None, false)) };
+        self.dialog = crate::app::Dialog::NewDoc { w: 1920, h: 1080, bg: 0, depth: crate::depth::Depth::U8, prof: Box::new(crate::color::Picker::new(&None, false)) };
         settle(self);
         let _ = self.shot(&dir.join("new-canvas.png"));
         self.dialog = crate::app::Dialog::None;

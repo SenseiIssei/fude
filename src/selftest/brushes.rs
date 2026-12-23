@@ -456,7 +456,7 @@ impl App {
         };
         let clean = stripes(400, 300);
         let i = self.canvas.active;
-        self.canvas.upload_layer(&self.gpu, i, &clean);
+        self.canvas.upload_layer(&self.gpu, i, &crate::depth::Depth::U8.converted(clean.clone(), self.canvas.depth));
         self.fill_rect([150.0, 100.0], [220.0, 170.0], [1.0, 0.0, 0.0]);
         self.apply_selection(rect_poly([148.0, 98.0], [222.0, 172.0]), SelMode::Replace);
         self.test_frame();
@@ -514,7 +514,7 @@ impl App {
         // A big hole: time, memory, and how fast another command ends it.
         self.new_document(3000, 2000, Some([1.0, 1.0, 1.0]));
         let i = self.canvas.active;
-        self.canvas.upload_layer(&self.gpu, i, &stripes(3000, 2000));
+        self.canvas.upload_layer(&self.gpu, i, &crate::depth::Depth::U8.converted(stripes(3000, 2000), self.canvas.depth));
         self.apply_selection(rect_poly([1000.0, 700.0], [1500.0, 1200.0]), SelMode::Replace);
         self.test_frame();
         let rest = crate::ui::private_bytes();
@@ -622,7 +622,7 @@ impl App {
             files &= ys.map(|y| self.comp_px(150, y)) == shown && self.canvas.layers.iter().any(|l| l.adjust.as_deref() == Some(&a));
             // And as a Photoshop file.
             let psd = dir.join("tint.psd");
-            let merged = self.canvas.read_composite(&mut self.gpu);
+            let merged = self.canvas.read_composite_raw(&mut self.gpu);
             files &= crate::io::export_psd(&psd, &self.collect_doc(), merged).is_ok();
             self.open_path(psd);
             self.test_frame();

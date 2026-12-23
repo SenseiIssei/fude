@@ -64,12 +64,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (a <= 0.0 || old.a <= 0.0) {
         return old;
     }
-    let c = clamp(old.rgb / old.a, vec3(0.0), vec3(1.0));
+    let all = old.rgb / old.a;
+    let c = clamp(all, vec3(0.0), vec3(1.0));
     var n = c;
     switch u.kind {
         case 0u: { n = dodge(c, a); }
         case 1u: { n = burn(c, a); }
         default: { n = sponge(c, a); }
     }
-    return vec4(clamp(n, vec3(0.0), vec3(1.0)) * old.a, old.a);
+    // What a float layer has beyond white stays on top.
+    return vec4((clamp(n, vec3(0.0), vec3(1.0)) + (all - c)) * old.a, old.a);
 }

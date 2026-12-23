@@ -1,8 +1,12 @@
 //! GPU context: device, window surface and every pipeline the canvas uses.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 use winit::window::Window;
 
+use crate::depth::Depth;
+
+/// What layers hold in an 8 bit document; `Depth::format` has the others.
 pub const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 pub const SEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
@@ -63,23 +67,12 @@ impl Tex {
         Self::editable(device, label, w, h, SEL_FORMAT)
     }
 
-    pub fn layer(device: &wgpu::Device, label: &str, w: u32, h: u32) -> Self {
-        Self::new(
-            device,
-            label,
-            w,
-            h,
-            LAYER_FORMAT,
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-        )
+    pub fn layer(device: &wgpu::Device, label: &str, w: u32, h: u32, depth: Depth) -> Self {
+        Self::editable(device, label, w, h, depth.format())
     }
 
     pub fn bytes(&self) -> u64 {
-        let px = if self.format == SEL_FORMAT { 1 } else { 4 };
-        self.w as u64 * self.h as u64 * px
+        self.w as u64 * self.h as u64 * self.format.block_copy_size(None).unwrap_or(4) as u64
     }
 }
 
@@ -121,6 +114,46 @@ impl UniformArena {
     }
 }
 
+/// The pipelines that draw into layers and composites of one bit depth.
+pub struct LayerPipes {
+    pub comp: wgpu::RenderPipeline,
+    pub filter: wgpu::RenderPipeline,
+    pub xform: wgpu::RenderPipeline,
+    pub smudge: wgpu::RenderPipeline,
+    pub gradient: wgpu::RenderPipeline,
+}
+
+/// What their shaders read.
+pub struct LayerLayouts {
+    comp_u: wgpu::BindGroupLayout,
+    pub comp_t: wgpu::BindGroupLayout,
+    pub filter: wgpu::BindGroupLayout,
+    pub pair: wgpu::BindGroupLayout,
+}
+
+impl LayerPipes {
+    fn new(device: &wgpu::Device, l: &LayerLayouts, comp: &wgpu::ShaderModule, depth: Depth) -> Self {
+        let make = |label: &str, source: &str, layout, knows: bool| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
+            layer_pipeline(device, label, &module, &[Some(layout)], depth, knows)
+        };
+        Self {
+            comp: layer_pipeline(device, "composite", comp, &[Some(&l.comp_u), Some(&l.comp_t)], depth, true),
+            filter: make("filter", include_str!("shaders/filter.wgsl"), &l.filter, true),
+            xform: make("transform", include_str!("shaders/xform.wgsl"), &l.pair, false),
+            smudge: make("smudge", include_str!("shaders/smudge.wgsl"), &l.pair, false),
+            gradient: make("gradient", include_str!("shaders/gradient.wgsl"), &l.pair, true),
+        }
+    }
+}
+
+fn comp_module(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("composite"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
+    })
+}
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -137,9 +170,9 @@ pub struct Gpu {
     /// Pipelines for brush dynamics, made the first time a brush uses them.
     pub dynamics: std::cell::OnceCell<crate::dynamics::DynGpu>,
     /// Clone stamp and healing brush pipeline, made the first time one paints.
-    pub clone_gpu: std::cell::OnceCell<crate::clone::CloneGpu>,
+    pub clone_gpu: [OnceCell<crate::clone::CloneGpu>; 3],
     /// Dodge, burn and sponge pipeline, made the first time one paints.
-    pub tone_gpu: std::cell::OnceCell<crate::tone::ToneGpu>,
+    pub tone_gpu: [OnceCell<crate::tone::ToneGpu>; 3],
     /// Second tip of dual brushes, made the first time one paints.
     pub dual_gpu: std::cell::OnceCell<crate::dual::DualGpu>,
     /// Histogram panel, made the first time it shows.
@@ -152,22 +185,18 @@ pub struct Gpu {
     pub tip_tex: Tex,
     pub paper_tex: Tex,
 
-    pub comp_tlayout: wgpu::BindGroupLayout,
-    pub comp_pipeline: wgpu::RenderPipeline,
-    /// The same pass writing one channel: bakes strokes into a layer mask.
+    pub layouts: LayerLayouts,
+    /// By bit depth; those above 8 bit are made with the first such document.
+    layer_pipes: [OnceCell<LayerPipes>; 3],
+    /// Bit depths this graphics card can work with.
+    offered: [bool; 3],
+    /// The composite pass writing one channel: bakes strokes into a layer mask.
     pub comp_pipeline_r8: wgpu::RenderPipeline,
     pub comp_ubind: wgpu::BindGroup,
 
     pub view_layout: wgpu::BindGroupLayout,
     pub view_pipeline: wgpu::RenderPipeline,
     pub thumb_pipeline: wgpu::RenderPipeline,
-
-    pub filter_layout: wgpu::BindGroupLayout,
-    pub filter_pipeline: wgpu::RenderPipeline,
-    pub pair_layout: wgpu::BindGroupLayout,
-    pub xform_pipeline: wgpu::RenderPipeline,
-    pub smudge_pipeline: wgpu::RenderPipeline,
-    pub gradient_pipeline: wgpu::RenderPipeline,
 
     /// 1x1 white texture standing in for "no selection".
     pub white: Tex,
@@ -219,6 +248,26 @@ pub(crate) fn fullscreen_pipeline_at(
     blend: Option<wgpu::BlendState>,
     entry: &str,
 ) -> wgpu::RenderPipeline {
+    pipeline_with(device, label, module, layouts, format, blend, entry, &[])
+}
+
+/// A pipeline that draws into layers of `depth`. `knows`: the shader has a constant for it.
+pub(crate) fn layer_pipeline(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layouts: &[Option<&wgpu::BindGroupLayout>], depth: Depth, knows: bool) -> wgpu::RenderPipeline {
+    let at = [("DEPTH", depth as u32 as f64)];
+    pipeline_with(device, label, module, layouts, depth.format(), None, "fs_main", if knows { &at } else { &[] })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pipeline_with(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: layouts,
@@ -236,7 +285,7 @@ pub(crate) fn fullscreen_pipeline_at(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         primitive: wgpu::PrimitiveState::default(),
@@ -325,6 +374,8 @@ pub mod cflag {
     /// Layer styles: colours what is below and keeps its coverage; `below_tex` is as
     /// small as the target.
     pub const ATOP: u32 = 32768;
+    /// With `OUT_LAYER`: cuts colours above full off (a float layer on its way down).
+    pub const CUT: u32 = 65536;
 }
 
 #[repr(C)]
@@ -409,7 +460,7 @@ impl Gpu {
     pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pair"),
-            layout: &self.pair_layout,
+            layout: &self.layouts.pair,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -470,8 +521,18 @@ impl Gpu {
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let limits = adapter.limits();
+        // More than 8 bit a channel, where the card can. Asking costs nothing by itself.
+        let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE;
+        let deep = deep & adapter.features();
+        let offered = Depth::ALL.map(|d| {
+            use wgpu::TextureUsages as U;
+            let f = adapter.get_texture_format_features(d.format());
+            let all = U::TEXTURE_BINDING | U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST;
+            d == Depth::U8 || (deep.contains(d.format().required_features()) && deep.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE) && f.allowed_usages.contains(all) && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE))
+        });
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("fude"),
+            required_features: deep,
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: limits.max_texture_dimension_2d,
                 ..wgpu::Limits::downlevel_defaults()
@@ -597,10 +658,7 @@ impl Gpu {
         });
 
         // Composite
-        let comp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("composite"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
-        });
+        let comp_module = comp_module(&device);
         let comp_ulayout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("composite uniforms"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT, true)],
@@ -609,14 +667,6 @@ impl Gpu {
             label: Some("composite textures"),
             entries: &[tex_entry(0, false), tex_entry(1, false), tex_entry(2, false), tex_entry(3, false), tex_entry(4, false), tex_entry(5, false), tex_entry(6, false)],
         });
-        let comp_pipeline = fullscreen_pipeline(
-            &device,
-            "composite",
-            &comp_module,
-            &[Some(&comp_ulayout), Some(&comp_tlayout)],
-            LAYER_FORMAT,
-            None,
-        );
         let comp_pipeline_r8 = fullscreen_pipeline(
             &device,
             "composite r8",
@@ -662,10 +712,6 @@ impl Gpu {
             fullscreen_pipeline(&device, "thumb", &view_module, &[Some(&view_layout)], THUMB_FORMAT, None);
 
         // Filters
-        let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("filter"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/filter.wgsl").into()),
-        });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("filter"),
             entries: &[
@@ -677,32 +723,14 @@ impl Gpu {
                 tex_entry(4, false),
             ],
         });
-        let filter_pipeline =
-            fullscreen_pipeline(&device, "filter", &filter_module, &[Some(&filter_layout)], LAYER_FORMAT, None);
 
         // Free transform and smudge: one uniform and two textures each.
         let pair_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("uniform + two textures"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT, true), tex_entry(1, false), tex_entry(2, false)],
         });
-        let xform_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("transform"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/xform.wgsl").into()),
-        });
-        let xform_pipeline =
-            fullscreen_pipeline(&device, "transform", &xform_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
-        let smudge_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("smudge"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/smudge.wgsl").into()),
-        });
-        let smudge_pipeline =
-            fullscreen_pipeline(&device, "smudge", &smudge_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
-        let gradient_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("gradient"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gradient.wgsl").into()),
-        });
-        let gradient_pipeline =
-            fullscreen_pipeline(&device, "gradient", &gradient_module, &[Some(&pair_layout)], LAYER_FORMAT, None);
+        let layouts = LayerLayouts { comp_u: comp_ulayout, comp_t: comp_tlayout, filter: filter_layout, pair: pair_layout };
+        let layer_pipes = [OnceCell::from(LayerPipes::new(&device, &layouts, &comp_module, Depth::U8)), OnceCell::new(), OnceCell::new()];
 
         let white = Tex::new(
             &device,
@@ -731,8 +759,8 @@ impl Gpu {
             stamp_pipeline,
             stamp_layout,
             dynamics: std::cell::OnceCell::new(),
-            clone_gpu: std::cell::OnceCell::new(),
-            tone_gpu: std::cell::OnceCell::new(),
+            clone_gpu: Default::default(),
+            tone_gpu: Default::default(),
             dual_gpu: std::cell::OnceCell::new(),
             hist_gpu: std::cell::OnceCell::new(),
             style_gpu: std::cell::OnceCell::new(),
@@ -740,21 +768,26 @@ impl Gpu {
             stamp_bind,
             tip_tex,
             paper_tex,
-            comp_tlayout,
-            comp_pipeline,
+            layouts,
+            layer_pipes,
+            offered,
             comp_pipeline_r8,
             comp_ubind,
             view_layout,
             view_pipeline,
             thumb_pipeline,
-            filter_layout,
-            filter_pipeline,
-            pair_layout,
-            xform_pipeline,
-            smudge_pipeline,
-            gradient_pipeline,
             white,
         })
+    }
+
+    /// Whether this graphics card can work at a bit depth.
+    pub fn offers(&self, d: Depth) -> bool {
+        self.offered[d as usize]
+    }
+
+    /// The pipelines that draw into layers of `d`.
+    pub fn pipes(&self, d: Depth) -> &LayerPipes {
+        self.layer_pipes[d as usize].get_or_init(|| LayerPipes::new(&self.device, &self.layouts, &comp_module(&self.device), d))
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -795,9 +828,18 @@ impl Gpu {
         })
     }
 
-    /// Reads a region of an RGBA8 texture back to the CPU (blocking, tightly packed rows).
+    /// Reads a region of a colour texture back to the CPU as RGBA8 (blocking, tightly
+    /// packed rows), whatever its bit depth is.
     pub fn read_rgba(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
-        self.read_bytes(tex, x, y, w, h, 4)
+        match Depth::of(tex.format()) {
+            Depth::U8 => self.read_bytes(tex, x, y, w, h, 4),
+            d => self.read_rows(tex, [x, y, w, h], d.bytes() as u32, 4, |row, out| d.cast(row, Depth::U8, out)),
+        }
+    }
+
+    /// Reads a region of a layer or composite as it is, in the bytes of its `Depth`.
+    pub fn read_raw(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+        self.read_bytes(tex, x, y, w, h, Depth::of(tex.format()).bytes() as u32)
     }
 
     /// Same for a one byte per pixel texture (layer masks).
@@ -806,53 +848,82 @@ impl Gpu {
     }
 
     fn read_bytes(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, bpp: u32) -> Vec<u8> {
+        self.read_rows(tex, [x, y, w, h], bpp, bpp, |row, out| out.extend_from_slice(row))
+    }
+
+    /// `f` appends each row to the result, `out_bpp` bytes a pixel.
+    fn read_rows(&self, tex: &wgpu::Texture, [x, y, w, h]: [u32; 4], bpp: u32, out_bpp: u32, f: impl Fn(&[u8], &mut Vec<u8>)) -> Vec<u8> {
         let row = w * bpp;
+        let size = w as usize * h as usize * out_bpp as usize;
         let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        // Big pictures of more than 8 bits do not fit into one buffer: band after band.
+        let band = ((self.device.limits().max_buffer_size / padded.max(1) as u64) as u32).clamp(1, h.max(1));
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: padded as u64 * h as u64,
+            size: padded as u64 * band as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut enc = self.encoder("readback");
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(h),
+        let mut out = Vec::with_capacity(size);
+        for top in (0..h).step_by(band as usize) {
+            let rows = band.min(h - top);
+            let mut enc = self.encoder("readback");
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y: y + top, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        self.queue.submit(std::iter::once(enc.finish()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-        let mut out = Vec::with_capacity((row * h) as usize);
-        if let Ok(Ok(())) = rx.recv() {
-            if let Ok(mapped) = buffer.slice(..).get_mapped_range() {
-                for r in 0..h as usize {
-                    let s = r * padded as usize;
-                    out.extend_from_slice(&mapped[s..s + row as usize]);
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(rows),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+            );
+            self.queue.submit(std::iter::once(enc.finish()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            if let Ok(Ok(())) = rx.recv() {
+                if let Ok(mapped) = buffer.slice(..).get_mapped_range() {
+                    for r in 0..rows as usize {
+                        let s = r * padded as usize;
+                        f(&mapped[s..s + row as usize], &mut out);
+                    }
                 }
             }
+            buffer.unmap();
         }
-        buffer.unmap();
-        out.resize((row * h) as usize, 0);
+        out.resize(size, 0);
         out
     }
 
+    /// Writes pixels that are already in the bytes of the texture's `Depth`.
+    pub fn write_raw(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
+        self.write_bytes(tex, x, y, w, h, data, Depth::of(tex.format()).bytes() as u32);
+    }
+
+    /// Writes `bpp` bytes a pixel. RGBA8 (4) is converted for a texture of another depth.
     pub fn write_rgba(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, data: &[u8], bpp: u32) {
+        match Depth::of(tex.format()) {
+            d if bpp == 4 && d != Depth::U8 => {
+                let mut deep = Vec::new();
+                Depth::U8.cast(data, d, &mut deep);
+                self.write_raw(tex, x, y, w, h, &deep);
+            }
+            _ => self.write_bytes(tex, x, y, w, h, data, bpp),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_bytes(&self, tex: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, data: &[u8], bpp: u32) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,

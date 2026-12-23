@@ -248,7 +248,7 @@ pub(crate) fn cel_tex(gpu: &Gpu, c: &Cel, buf: &mut Vec<u8>, f: impl FnOnce(&mut
     c.unpack(buf);
     buf.resize((w * h * 4) as usize, 0);
     f(buf);
-    let tex = Tex::layer(&gpu.device, "drawing", w, h);
+    let tex = Tex::layer(&gpu.device, "drawing", w, h, crate::depth::Depth::U8);
     gpu.write_rgba(&tex.texture, 0, 0, w, h, buf, 4);
     tex
 }
@@ -459,6 +459,9 @@ impl Canvas {
         };
         let id = self.layers[i].id;
         let still = self.layers[i].track.is_none();
+        if still && self.depth != crate::depth::Depth::U8 {
+            return Err("Animation works in 8 bit. Convert the picture first (Image > Bit depth)");
+        }
         if still && !matches!(cmd, Cmd::Animate | Cmd::New | Cmd::Duplicate) {
             return Err(NOT_ANIMATED);
         }

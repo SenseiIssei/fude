@@ -9,6 +9,9 @@ struct F {
     dir: u32,
 };
 
+// Bits per channel of the target: 0 for 8, 1 for 16, 2 for 32 bit float.
+override DEPTH: u32 = 0u;
+
 const HAS_SEL: u32 = 1u;
 
 @group(0) @binding(0) var<uniform> f: F;
@@ -71,6 +74,16 @@ fn hsl2rgb(h: vec3<f32>) -> vec3<f32> {
     if (h.z < 0.5) { q = h.z * (1.0 + h.y); } else { q = h.z + h.y - h.z * h.y; }
     let p = 2.0 * h.z - q;
     return vec3(hue2rgb(p, q, h.x + 1.0 / 3.0), hue2rgb(p, q, h.x), hue2rgb(p, q, h.x - 1.0 / 3.0));
+}
+
+// The table at 0..1; a finer layer reads between two of its entries.
+fn look(v: f32) -> vec3<f32> {
+    if (DEPTH > 0u) {
+        let at = clamp(v, 0.0, 1.0) * 255.0;
+        let i = min(i32(at), 254);
+        return mix(textureLoad(lut, vec2(i, 0), 0), textureLoad(lut, vec2(i + 1, 0), 0), at - f32(i)).rgb;
+    }
+    return textureLoad(lut, vec2(i32(round(v * 255.0)), 0), 0).rgb;
 }
 
 fn nhash(q: vec2<f32>) -> f32 {
@@ -157,9 +170,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 9u: { // one table lookup per channel; params.x puts the brightness back
             if (c.a > 0.0) {
-                let i = vec3<i32>(round(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)) * 255.0));
-                var rgb = vec3(textureLoad(lut, vec2(i.r, 0), 0).r, textureLoad(lut, vec2(i.g, 0), 0).g, textureLoad(lut, vec2(i.b, 0), 0).b);
-                if (f.params.x > 0.5) { rgb = set_lum(rgb, lum(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)))); }
+                let v = clamp(c.rgb / c.a, vec3(0.0), vec3(1.0));
+                var rgb = vec3(look(v.r).r, look(v.g).g, look(v.b).b);
+                if (f.params.x > 0.5) { rgb = set_lum(rgb, lum(v)); }
                 out = vec4(rgb * c.a, c.a);
             }
         }
@@ -209,7 +222,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         case 14u: { // gradient map: brightness picks a colour from the table
             if (c.a > 0.0) {
                 let y = dot(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)), vec3(0.299, 0.587, 0.114));
-                let rgb = textureLoad(lut, vec2(i32(round(y * 255.0)), 0), 0).rgb;
+                let rgb = look(y);
                 out = vec4(rgb * c.a, c.a);
             }
         }

@@ -1,0 +1,442 @@
+//! Self test: documents with 16 and 32 bits per channel. What 8 bit cannot hold is
+//! compared with the plain formula or with LittleCMS, everything else with the same work
+//! done in 8 bit.
+
+use std::path::Path;
+use std::time::Instant;
+
+use crate::app::{Action, App, Dialog, Tool};
+use crate::brush::Brush;
+use crate::color::Cmd;
+use crate::depth::Depth;
+use crate::icc::{self, Intent};
+
+type Check<'a> = &'a mut dyn FnMut(&mut String, bool, &str);
+
+const DEEP: [Depth; 2] = [Depth::U16, Depth::F32];
+
+/// Pixels of a depth from numbers per pixel.
+fn pixels(d: Depth, n: u32, f: impl Fn(u32) -> [f32; 4]) -> Vec<u8> {
+    let mut px = vec![0u8; n as usize * d.bytes()];
+    for (i, p) in px.chunks_exact_mut(d.bytes()).enumerate() {
+        d.put(p, f(i as u32));
+    }
+    px
+}
+
+/// Largest difference of two pictures' channels, in full scale.
+fn off(d: Depth, a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 9.0;
+    }
+    let n = d.bytes();
+    a.chunks_exact(n).zip(b.chunks_exact(n)).flat_map(|(a, b)| {
+        let (a, b) = (d.get(a), d.get(b));
+        [0, 1, 2, 3].map(|k| (a[k] - b[k]).abs())
+    }).fold(0.0, f32::max)
+}
+
+/// How many different red values a row of pixels has.
+fn steps(d: Depth, px: &[u8]) -> usize {
+    let mut v: Vec<u32> = px.chunks_exact(d.bytes()).map(|p| d.get(p)[0].to_bits()).collect();
+    v.sort_unstable();
+    v.dedup();
+    v.len()
+}
+
+impl App {
+    fn deep_doc(&mut self, w: u32, h: u32, d: Depth) {
+        self.new_document_in(w, h, None, d);
+        self.test_frame();
+        self.canvas.active = 0;
+    }
+
+    pub(super) fn depth_checks(&mut self, dir: &Path, r: &mut String, mut check: &mut impl FnMut(&mut String, bool, &str)) {
+        let have: Vec<Depth> = DEEP.into_iter().filter(|&d| self.gpu.offers(d)).collect();
+        check(r, true, &format!("this graphics card offers {}", have.iter().map(|d| d.name()).collect::<Vec<_>>().join(" and ")));
+        for &d in &have {
+            self.fine_steps(d, r, &mut check);
+            self.deep_files(d, dir, r, &mut check);
+            self.deep_colour(d, r, &mut check);
+            self.same_as_8_bit(d, r, &mut check);
+        }
+        if have.len() == 2 {
+            self.depth_ui_checks(dir, r, &mut check);
+        }
+        if have.contains(&Depth::F32) {
+            self.beyond_white(dir, r, &mut check);
+        }
+        self.new_document(64, 64, None);
+    }
+
+    /// Steps that 8 bit has no numbers for survive painting, many layers and corrections.
+    fn fine_steps(&mut self, d: Depth, r: &mut String, check: Check) {
+        let one = if d == Depth::U16 { 1.0 / 65535.0 } else { 1e-6 };
+        self.deep_doc(256, 64, d);
+        let c = [0.5012f32, 0.2503, 0.7504];
+        self.fill_rect([0.0, 0.0], [256.0, 64.0], c);
+        let got = self.canvas.pick(&mut self.gpu, 100, 30, false).unwrap_or_default();
+        let fill = (0..3).all(|k| (got[k] - c[k]).abs() <= one);
+
+        // Thirty glazes of 3%, against the formula.
+        for _ in 0..30 {
+            self.actions.push(Action::NewLayer);
+            self.test_frame();
+            let a = self.canvas.active;
+            self.canvas.layers[a].opacity = 0.03;
+            self.fill_rect([0.0, 0.0], [256.0, 64.0], [0.9, 0.1, 0.4]);
+        }
+        let got = self.canvas.pick(&mut self.gpu, 100, 30, true).unwrap_or_default();
+        let keep = 0.97f64.powi(30);
+        let want = [0, 1, 2].map(|k| (c[k] as f64 * keep + [0.9, 0.1, 0.4][k] * (1.0 - keep)) as f32);
+        let worst = (0..3).map(|k| (got[k] - want[k]).abs()).fold(0.0, f32::max);
+        check(
+            r,
+            fill && worst < if d == Depth::U16 { 2e-4 } else { 1e-5 },
+            &format!("{}: a fill keeps its exact colour, thirty layers of 3% are {worst:.6} from the formula (8 bit steps are 0.0039)", d.name()),
+        );
+
+        // A dark, narrow ramp stretched to the full range.
+        self.deep_doc(256, 64, d);
+        let ramp = |i: u32| (102.0 + (i % 256) as f32 / 255.0 * 5.0) / 255.0;
+        let px = pixels(d, 256 * 64, |i| [ramp(i), ramp(i), ramp(i), 1.0]);
+        self.canvas.upload_layer(&self.gpu, 0, &px);
+        self.canvas.mark_all_dirty();
+        let exact = off(d, &self.canvas.read_raw(&self.gpu, 0), &px) == 0.0 && off(d, &self.canvas.read_composite_raw(&mut self.gpu), &px) <= one;
+        self.dialog = Dialog::Levels { hist: vec![0; 256], v: [102.0, 107.0, 1.0, 0.0, 255.0] };
+        self.update_filter_preview();
+        self.canvas.apply_preview(&mut self.gpu, "Levels");
+        self.dialog = Dialog::None;
+        let row = &self.canvas.read_raw(&self.gpu, 0)[..256 * d.bytes()];
+        let n = steps(d, row);
+        let worst = row.chunks_exact(d.bytes()).enumerate().map(|(i, p)| (d.get(p)[0] - i as f32 / 255.0).abs()).fold(0.0, f32::max);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let back = off(d, &self.canvas.read_raw(&self.gpu, 0), &px) == 0.0;
+        check(
+            r,
+            exact && back && n >= 250 && worst < 0.0005,
+            &format!("{}: levels stretch a ramp of 2% to the full range with {n} of 256 steps ({worst:.6} from the formula at most), undo is exact", d.name()),
+        );
+    }
+
+    /// .fude, PSD and PNG keep what the document has.
+    fn deep_files(&mut self, d: Depth, dir: &Path, r: &mut String, check: Check) {
+        let (w, h) = (300u32, 200u32);
+        // See-through at the left, all channels different.
+        let px = pixels(d, w * h, |i| {
+            let (x, y) = ((i % w) as f32 / (w - 1) as f32, (i / w) as f32 / (h - 1) as f32);
+            let a = (x * 3.0).min(1.0);
+            [x * a, y * a, (0.3 + 0.01 * x) * a, a]
+        });
+        let top = pixels(d, w * h, |i| if i % 7 == 0 { [0.25, 0.0, 0.125, 0.5] } else { [0.0; 4] });
+        for ext in ["fude", "psd", "png"] {
+            self.deep_doc(w, h, d);
+            self.canvas.profile = icc::builtin(1);
+            self.canvas.upload_layer(&self.gpu, 0, &px);
+            self.canvas.mark_all_dirty();
+            if ext != "png" {
+                self.canvas.add_layer_with_pixels(&self.gpu, "top", w, h, &top);
+                self.canvas.put_mask_raw(&self.gpu, 0, &(0..w * h).map(|i| (i % 251) as u8).collect::<Vec<_>>(), false);
+            }
+            let path = dir.join(format!("deep-{}.{ext}", d.bits()));
+            let _ = std::fs::remove_file(&path);
+            let t0 = Instant::now();
+            let done = if ext == "fude" {
+                crate::io::save_fude(&path, &self.collect_doc()).map_or_else(|e| e, |_| "Exported".into())
+            } else {
+                self.export(path.clone(), ext);
+                self.save_rx.recv_timeout(std::time::Duration::from_secs(20)).map(|m| m.message).unwrap_or_default()
+            };
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            let mask = self.canvas.read_mask(&self.gpu, 0);
+            self.new_document(16, 16, None);
+            self.open_path(path.clone());
+            self.test_frame();
+            // A float picture becomes a PNG with 16 bits.
+            let want = if ext == "png" { Depth::U16 } else { d };
+            let ok = self.canvas.depth == want && self.canvas.profile == icc::builtin(1);
+            let same = off(want, &self.canvas.read_raw(&self.gpu, 0), &d.converted(px.clone(), want));
+            let all = ext == "png" || {
+                let l = &self.canvas.layers;
+                l.len() == 2 && l[1].name == "top" && !l[0].mask_on && self.canvas.read_mask(&self.gpu, 0) == mask && off(d, &self.canvas.read_raw(&self.gpu, 1), &top) < 2.0 / 65535.0
+            };
+            // Without a round trip through light nothing is lost but the last bit where
+            // the colour is divided by the transparency.
+            let tol = if ext == "fude" { 0.0 } else if d == Depth::F32 && ext == "psd" { 2e-5 } else { 1.6 / 65535.0 };
+            let kb = std::fs::metadata(&path).map_or(0, |m| m.len() / 1024);
+            check(
+                r,
+                done.starts_with("Exported") && ok && all && same <= tol,
+                &format!("{}: .{ext} there and back is {same:.7} off at most, {} again ({kb} KB, {ms:.0} ms, {done})", d.name(), self.canvas.depth.name()),
+            );
+        }
+    }
+
+    /// Converting profiles, the clipboard and placed pictures at full precision.
+    fn deep_colour(&mut self, d: Depth, r: &mut String, check: Check) {
+        const C: [f32; 3] = [0.5012, 0.2503, 0.7504];
+        // LittleCMS in floating point: sRGB to Display P3 and to Adobe RGB.
+        const WANT: [[f32; 3]; 2] = [[0.4685, 0.2634, 0.7246], [0.4448, 0.2584, 0.7322]];
+        let near = |a: [f32; 4], b: [f32; 3], t: f32| (0..3).all(|k| (a[k] - b[k]).abs() <= t);
+        let mut got = [[0.0; 4]; 2];
+        for k in 0..2 {
+            self.deep_doc(64, 64, d);
+            self.fill_rect([0.0, 0.0], [64.0, 64.0], C);
+            self.set_profile(icc::builtin(k + 1), Some((Intent::Relative, true)));
+            self.test_frame();
+            got[k] = self.canvas.pick(&mut self.gpu, 30, 30, false).unwrap_or_default();
+        }
+        let conv = near(got[0], WANT[0], 1.5e-4) && near(got[1], WANT[1], 1.5e-4);
+        // The clipboard holds 8 bit, a paste in fude still brings back every step.
+        self.deep_doc(64, 64, d);
+        self.fill_rect([10.0, 10.0], [50.0, 50.0], C);
+        self.actions.push(Action::Copy);
+        self.actions.push(Action::Paste);
+        self.test_frame();
+        let fine = self.canvas.pick(&mut self.gpu, 30, 30, false).unwrap_or_default();
+        let pasted = self.canvas.layers.len() == 2 && near(fine, C, 2e-5);
+        if let Some(c) = &mut self.test_clipboard {
+            c.2.fill(255);
+        }
+        self.actions.push(Action::Paste);
+        self.test_frame();
+        let other = near(self.canvas.pick(&mut self.gpu, 30, 30, false).unwrap_or_default(), [1.0; 3], 0.0);
+        check(
+            r,
+            conv && pasted && other,
+            &format!("{}: converting to Display P3 and Adobe RGB matches LittleCMS within 0.00015 ({:?}, {:?}), copy and paste keep {C:?} as {:?}, a new clipboard picture wins", d.name(), &got[0][..3], &got[1][..3], &fine[..3]),
+        );
+    }
+
+    /// Every tool that has its own pipeline, once in 8 bit and once deep.
+    fn same_as_8_bit(&mut self, d: Depth, r: &mut String, check: Check) {
+        let old = (self.brush.clone(), self.tool, self.color, self.bg);
+        let mut shots: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
+        let mut names = Vec::new();
+        for (k, depth) in [Depth::U8, d].into_iter().enumerate() {
+            names.clear();
+            self.new_document_in(320, 240, Some([0.9, 0.85, 0.7]), depth);
+            self.test_frame();
+            self.brush = Brush { size: 30.0, hardness: 0.4, flow: 0.7, opacity: 0.8, spacing: 0.08, smoothing: 0.0, ..Brush::base("Test") };
+            self.tool = Tool::Brush;
+            let mut snap = |a: &mut App, name: &'static str| {
+                a.test_frame();
+                names.push(name);
+                shots[k].push(a.canvas.read_composite(&mut a.gpu));
+            };
+            self.set_color([0.7, 0.2, 0.15]);
+            self.pressure_line([30.0, 40.0], [280.0, 60.0], 0.7);
+            snap(self, "brush");
+            self.brush.smudge = true;
+            self.brush.paint_load = 0.3;
+            self.pressure_line([60.0, 20.0], [70.0, 200.0], 0.8);
+            self.brush.smudge = false;
+            snap(self, "smudge");
+            self.tool = Tool::Eraser;
+            self.pressure_line([200.0, 10.0], [210.0, 100.0], 0.5);
+            snap(self, "eraser");
+            self.tool = Tool::Gradient;
+            (self.grad_radial, self.grad_clear, self.grad_opacity) = (false, true, 0.6);
+            self.pressure_line([40.0, 230.0], [40.0, 120.0], 1.0);
+            snap(self, "gradient");
+            for (tool, y) in [(Tool::Clone, 150.0), (Tool::Heal, 190.0)] {
+                self.tool = tool;
+                self.alt_click([100.0, 50.0]);
+                self.pressure_line([150.0, y], [260.0, y], 1.0);
+            }
+            snap(self, "clone and heal");
+            self.tool = Tool::Tone;
+            self.pressure_line([100.0, 60.0], [250.0, 70.0], 0.9);
+            snap(self, "dodge");
+            // From here on both start from the same picture, so what 8 bit rounded before
+            // is not taken for a difference.
+            let same: Vec<u8> = (0..320 * 240u32)
+                .flat_map(|i| {
+                    let (x, y) = ((i % 320) as f32, (i / 320) as f32);
+                    let a = 255.0 * (1.0 - (x - 160.0).abs() / 200.0);
+                    [(x * 0.07).sin() * 0.5 + 0.5, (y * 0.05).cos() * 0.5 + 0.5, (x + y) / 560.0, 1.0].map(|v| (v * a) as u8)
+                })
+                .collect();
+            let a = self.canvas.active;
+            self.canvas.upload_layer(&self.gpu, a, &Depth::U8.converted(same, depth));
+            use crate::canvas::Filter as F;
+            for (name, f) in [
+                ("blur", F::Blur { radius: 6 }),
+                ("sharpen", F::Sharpen { amount: 0.8 }),
+                ("unsharp mask", F::Unsharp { radius: 4, amount: 0.7, threshold: 0.02 }),
+                ("motion blur", F::MotionBlur { angle: 30.0, distance: 12.0 }),
+                ("hue and saturation", F::HueSat { hue: 40.0, sat: 0.2, light: 0.05 }),
+                ("contrast", F::BrightContrast { bright: 0.1, contrast: 0.2 }),
+                ("invert", F::Invert),
+                ("pixelate", F::Pixelate { size: 8.0 }),
+            ] {
+                self.canvas.preview_filter(&mut self.gpu, f);
+                self.canvas.apply_preview(&mut self.gpu, "Filter");
+                snap(self, name);
+                // The next one starts from the same picture, not from this one's rounding.
+                self.actions.push(Action::Undo);
+                self.test_frame();
+            }
+            self.actions.push(Action::Transform);
+            self.test_frame();
+            if let Some(x) = &mut self.canvas.xform {
+                (x.sx, x.sy, x.center[0]) = (0.8, 0.7, x.center[0] + 10.0);
+            }
+            self.actions.push(Action::TransformApply);
+            snap(self, "transform");
+            // Every blend mode, over what is there.
+            self.actions.push(Action::NewLayer);
+            self.test_frame();
+            self.fill_rect([20.0, 20.0], [300.0, 220.0], [0.35, 0.6, 0.8]);
+            let a = self.canvas.active;
+            self.canvas.layers[a].opacity = 0.7;
+            for (i, name) in crate::canvas::BLEND_NAMES.iter().enumerate() {
+                self.canvas.layers[a].blend = i as u32;
+                self.canvas.mark_all_dirty();
+                snap(self, name);
+            }
+            self.canvas.layers[a].blend = 0;
+            let mut st = crate::style::Style::default();
+            st.fx.iter_mut().for_each(|f| f.on = true);
+            self.canvas.apply_style(Some(st), "Layer style");
+            snap(self, "layer style");
+            self.actions.push(Action::Undo);
+            self.test_frame();
+        }
+        let mut worst: Vec<(u8, usize, &str)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let diff = shots[0][i].iter().zip(&shots[1][i]).map(|(a, b)| a.abs_diff(*b));
+                (diff.clone().max().unwrap_or(255), diff.filter(|v| *v > 3).count(), *n)
+            })
+            .collect();
+        worst.sort_by(|a, b| b.cmp(a));
+        // 8 bit rounds after every step; modes that divide or switch at a threshold make
+        // more of that, but only in few places.
+        let far = worst.iter().filter(|w| w.1 > 320 * 240 * 4 / 100).count();
+        check(
+            r,
+            names.len() > 40 && far == 0,
+            &format!("{}: {} tools, filters, blend modes and a layer style look as in 8 bit; farthest (difference, places over 3, what): {:?}", d.name(), names.len(), &worst[..5]),
+        );
+        (self.brush, self.tool, self.color, self.bg) = old;
+    }
+
+    /// The new document dialog, Image > Bit depth, undo, and what is refused.
+    fn depth_ui_checks(&mut self, dir: &Path, r: &mut String, check: Check) {
+        self.new_document_in(400, 300, Some([0.5, 0.25, 0.75]), Depth::U8);
+        self.test_frame();
+        self.canvas.active = 0;
+        let was = self.canvas.read_raw(&self.gpu, 0);
+        let bytes = self.canvas.layers[0].tex.bytes();
+        let menu = |a: &mut App, d: Depth| {
+            a.actions.push(Action::Color(Cmd::Depth(d)));
+            a.test_frame();
+        };
+        menu(self, Depth::U16);
+        let up = self.canvas.depth == Depth::U16 && self.canvas.layers[0].tex.bytes() == 2 * bytes && off(Depth::U16, &self.canvas.read_raw(&self.gpu, 0), &Depth::U8.converted(was.clone(), Depth::U16)) == 0.0;
+        menu(self, Depth::F32);
+        let float = self.canvas.depth == Depth::F32 && self.canvas.layers[0].tex.bytes() == 4 * bytes;
+        self.set_color([0.2, 0.9, 0.1]);
+        self.tool = Tool::Brush;
+        self.pressure_line([50.0, 50.0], [200.0, 60.0], 1.0);
+        let painted = self.canvas.read_raw(&self.gpu, 0);
+        for _ in 0..3 {
+            self.actions.push(Action::Undo);
+        }
+        self.test_frame();
+        let undone = self.canvas.depth == Depth::U8 && self.canvas.read_raw(&self.gpu, 0) == was;
+        for _ in 0..3 {
+            self.actions.push(Action::Redo);
+        }
+        self.test_frame();
+        let redone = self.canvas.depth == Depth::F32 && self.canvas.read_raw(&self.gpu, 0) == painted;
+        menu(self, Depth::U8);
+        let down = self.canvas.depth == Depth::U8 && off(Depth::U8, &self.canvas.read_raw(&self.gpu, 0), &Depth::F32.converted(painted, Depth::U8)) < 1.01 / 255.0;
+        check(
+            r,
+            up && float && undone && redone && down,
+            &format!("Image, Bit depth: 8 to 16 to 32 bit, a stroke, three undos and redos, and back to 8 bit ({up} {float} {undone} {redone} {down})"),
+        );
+
+        // Animation stays at 8 bit, both ways round.
+        menu(self, Depth::U16);
+        let no = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_err() && !self.canvas.animated();
+        menu(self, Depth::U8);
+        let yes = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_ok() && self.canvas.animated();
+        menu(self, Depth::U16);
+        let kept = self.canvas.depth == Depth::U8 && self.status_text().contains("Animation");
+        check(r, no && yes && kept, &format!("animated layers stay at 8 bit, with a word why ({})", self.status_text()));
+
+        // The dialog. Files of 8 bit documents stay readable for older versions.
+        self.new_document_in(64, 64, None, Depth::U8);
+        let _ = crate::io::save_fude(&dir.join("v5.fude"), &self.collect_doc());
+        let version = |n: &str| std::fs::read(dir.join(n)).ok().and_then(|b| b.get(4).copied());
+        let versions = (version("v5.fude"), version("deep-16.fude"), version("deep-32.fude"));
+        self.actions.push(Action::NewConfirmed);
+        self.test_frame();
+        let std = matches!(&self.dialog, Dialog::NewDoc { depth: Depth::U8, .. });
+        if let Dialog::NewDoc { w, h, depth, .. } = &mut self.dialog {
+            (*w, *h, *depth) = (200, 100, Depth::U16);
+        }
+        self.test_frame();
+        let _ = self.shot(&dir.join("new-16-bit.png"));
+        self.test_events.push(crate::ui::key_event(egui::Key::Enter));
+        self.test_frame();
+        self.test_frame();
+        check(
+            r,
+            std && versions == (Some(5), Some(6), Some(6)) && self.canvas.depth == Depth::U16 && (self.canvas.w, self.canvas.h) == (200, 100),
+            &format!("the new canvas dialog starts at 8 bit and makes a 16 bit document; .fude versions for 8, 16 and 32 bit {versions:?}"),
+        );
+    }
+
+    /// Float colours brighter than white.
+    fn beyond_white(&mut self, dir: &Path, r: &mut String, check: Check) {
+        let d = Depth::F32;
+        self.deep_doc(64, 64, d);
+        let px = pixels(d, 64 * 64, |i| [2.0, 1.5, 0.5, 1.0].map(|v| if i % 64 < 32 { v } else { v * 0.5 }));
+        self.canvas.upload_layer(&self.gpu, 0, &px);
+        self.canvas.mark_all_dirty();
+        let at = |a: &mut App, x: usize| {
+            let d = a.canvas.depth;
+            d.get(&a.canvas.read_composite_raw(&mut a.gpu)[(30 * 64 + x) * d.bytes()..])
+        };
+        let shown = at(self, 10);
+        // A stroke next to it, an undo, a transform and a blur leave the light alone.
+        self.tool = Tool::Brush;
+        self.pressure_line([50.0, 10.0], [55.0, 20.0], 1.0);
+        self.actions.push(Action::Undo);
+        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Blur { radius: 2 });
+        self.canvas.apply_preview(&mut self.gpu, "Gaussian blur");
+        self.test_frame();
+        let blurred = at(self, 10);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        // LittleCMS goes on past white the same way.
+        self.set_profile(icc::builtin(1), Some((Intent::Relative, true)));
+        self.test_frame();
+        let p3 = at(self, 10);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let near = |a: [f32; 4], b: [f32; 3], t: f32| (0..3).all(|k| (a[k] - b[k]).abs() <= t);
+        const C: [f32; 3] = [2.0, 1.5, 0.5];
+        let path = dir.join("hdr.psd");
+        let _ = std::fs::remove_file(&path);
+        self.export(path.clone(), "psd");
+        let _ = self.save_rx.recv_timeout(std::time::Duration::from_secs(20));
+        self.open_path(path);
+        self.test_frame();
+        let file = at(self, 10);
+        self.actions.push(Action::Color(Cmd::Depth(Depth::U8)));
+        self.test_frame();
+        let cut = at(self, 10);
+        check(
+            r,
+            near(shown, C, 1e-6) && near(blurred, C, 1e-5) && near(p3, [1.924, 1.5202, 0.7106], 2e-3) && near(file, C, 1e-4) && near(cut, [1.0, 1.0, 0.5], 0.51 / 255.0),
+            &format!("32 bit keeps colours beyond white: {shown:?}, blurred {blurred:?}, in Display P3 {p3:?} (LittleCMS [1.924, 1.5202, 0.7106]), from a PSD {file:?}, in 8 bit {cut:?}"),
+        );
+    }
+}

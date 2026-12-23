@@ -4,7 +4,8 @@
 //! the spot (the difference of the blurred surroundings). The pipeline is made the first
 //! time one of them paints.
 
-use crate::gpu::{self, Gpu, SmudgeUniform, LAYER_FORMAT};
+use crate::depth::Depth;
+use crate::gpu::{self, Gpu, SmudgeUniform};
 
 /// Where a clone stroke copies from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,7 +24,7 @@ pub struct CloneGpu {
 }
 
 impl CloneGpu {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, depth: Depth) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("clone"),
@@ -38,16 +39,16 @@ impl CloneGpu {
                 gpu::tex_entry(3, false),
             ],
         });
-        let pipeline = gpu::fullscreen_pipeline(device, "clone", &module, &[Some(&layout)], LAYER_FORMAT, None);
+        let pipeline = gpu::layer_pipeline(device, "clone", &module, &[Some(&layout)], depth, true);
         Self { layout, pipeline }
     }
 }
 
 /// One dab: `tmp` holds the spot's surroundings, `orig` the layer before the stroke.
 #[allow(clippy::too_many_arguments)]
-pub fn dab(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, tmp: &wgpu::TextureView, sel: Option<&wgpu::TextureView>, orig: &wgpu::TextureView, u: &SmudgeUniform, scissor: [u32; 4]) {
+pub fn dab(gpu: &mut Gpu, depth: Depth, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, tmp: &wgpu::TextureView, sel: Option<&wgpu::TextureView>, orig: &wgpu::TextureView, u: &SmudgeUniform, scissor: [u32; 4]) {
     let off = gpu.arena.push(u);
-    let cg = gpu.clone_gpu.get_or_init(|| CloneGpu::new(gpu));
+    let cg = gpu.clone_gpu[depth as usize].get_or_init(|| CloneGpu::new(gpu, depth));
     let sel = sel.unwrap_or(&gpu.white.view);
     let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("clone"),

@@ -114,6 +114,14 @@
   View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
+- 16 bit and 32 bit float per channel, chosen in the New dialog (which says how much video
+  memory a layer takes) or with Image, Bit depth as one undo step. New pictures stay at 8 bit,
+  which costs nothing extra. Brushes, gradients, filters, corrections, blend modes and layer
+  styles work at the depth of the picture, and 32 bit keeps colours brighter than white
+  (corrections and blend modes other than Normal cut them off at white). TIFF, OpenRaster and
+  Krita files open in 8 bit. PNG
+  opens and exports with 16 bits, PSD with 16 and 32, .fude keeps every bit. JPEG, WebP, TIFF
+  and OpenRaster exports are 8 bit. Animation works in 8 bit only.
 - CMYK: File, Export for print (CMYK) writes the flat picture as TIFF or PSD in the inks of
   a printer profile, which is stored in the file. CMYK files in both formats open through
   their own profile and become sRGB; PSD files keep their layers. The document stays RGB.

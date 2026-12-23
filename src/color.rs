@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::{Action, App, Dialog};
-use crate::canvas::{alpha_bounds, Canvas, Op};
+use crate::canvas::{Canvas, Op};
 use crate::cmyk::Press;
 use crate::display::Proof;
 use crate::gpu::Gpu;
 use crate::icc::{self, DocProfile, Intent, Profile, Space, Transform};
+use crate::depth::Depth;
 use crate::theme::{self, Btn, Tip};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +29,13 @@ pub enum Cmd {
     /// The export for a press: the dialog, and its button.
     Press,
     PressSave,
+    /// Bits per channel of the document.
+    Depth(Depth),
+}
+
+/// Video memory of a layer that is painted all over.
+pub fn layer_mb(w: u32, h: u32, d: Depth) -> u64 {
+    w as u64 * h as u64 * d.bytes() as u64 / (1024 * 1024)
 }
 
 /// What a reader noted about the colours, as the end of a status message.
@@ -59,12 +67,12 @@ impl Canvas {
             if t.is_identity() || !self.layers[i].pixels() {
                 continue;
             }
-            let mut px = self.read_layer(gpu, i);
-            let r = alpha_bounds(&px, self.w);
+            let mut px = self.read_raw(gpu, i);
+            let r = self.depth.bounds(&px, self.w);
             if r.is_empty() {
                 continue;
             }
-            t.premul8(&mut px);
+            t.premul(self.depth, &mut px);
             self.ensure_full(gpu, i);
             let mut enc = gpu.encoder("convert profile");
             ops.push(self.snapshot_of(gpu, &mut enc, i, r, false));
@@ -424,6 +432,7 @@ impl App {
                 }));
             }
             Cmd::ProofSetup => self.open_proof_setup(),
+            Cmd::Depth(d) => self.convert_depth(d),
             Cmd::Press => self.open_press(),
             Cmd::PressSave => self.save_press(),
             Cmd::Proof | Cmd::Gamut => {
@@ -513,6 +522,40 @@ impl App {
         }
     }
 
+    fn convert_depth(&mut self, d: Depth) {
+        if d == self.canvas.depth {
+            self.say(format!("The document already has {}", d.name()));
+            return;
+        }
+        if !self.gpu.offers(d) {
+            self.say(format!("This graphics card has no {} layers", d.name()));
+            return;
+        }
+        match self.canvas.convert_depth(&mut self.gpu, d) {
+            Ok(()) => self.say(format!("Converted to {}, {} MB of video memory per full layer", d.name(), layer_mb(self.canvas.w, self.canvas.h, d))),
+            Err(e) => self.say(e),
+        }
+    }
+
+    /// The choice of bits per channel. What the graphics card lacks is greyed out.
+    pub(crate) fn depth_ui(&self, ui: &mut egui::Ui, depth: &mut Depth) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for d in Depth::ALL {
+                let tip = match d {
+                    Depth::U8 => "For most pictures",
+                    Depth::U16 => "Finer steps, for soft gradients and strong corrections",
+                    Depth::F32 => "Finest steps and colours brighter than white",
+                };
+                let r = ui.add_enabled(self.gpu.offers(d), egui::Button::selectable(*depth == d, d.name()));
+                if r.clicked() {
+                    *depth = d;
+                }
+                r.tip(tip).on_disabled_hover_text("This graphics card does not have it");
+            }
+        });
+    }
+
     /// Assigns `p`, or converts to it with an intent and black point compensation.
     pub(crate) fn set_profile(&mut self, p: DocProfile, convert: Option<(Intent, bool)>) {
         if p == self.canvas.profile {
@@ -537,6 +580,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use crate::depth::Depth;
     use crate::icc::{self, Embedded};
     use crate::io;
 
@@ -567,7 +611,7 @@ mod tests {
         let gray = icc::tests::gray(2.2);
         let mut px = [128u8, 128, 128, 255];
         let e = Embedded::read(Some(gray.clone()), true);
-        e.apply(&mut px);
+        e.apply(Depth::U8, &mut px);
         assert!(e.profile.is_none() && e.note.is_none());
         // 128 at gamma 2.2 is 0.2195 of the light, sRGB's 128.95.
         assert_eq!(px, [129, 129, 129, 255]);

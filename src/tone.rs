@@ -7,7 +7,8 @@ use egui::Ui;
 
 use crate::app::{App, Tool};
 use crate::canvas::{Canvas, IRect, StrokeStyle};
-use crate::gpu::{self, Gpu, LAYER_FORMAT};
+use crate::depth::Depth;
+use crate::gpu::{self, Gpu};
 use crate::ui::pct_slider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +98,7 @@ pub struct ToneGpu {
 }
 
 impl ToneGpu {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, depth: Depth) -> Self {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tone"),
@@ -112,7 +113,7 @@ impl ToneGpu {
                 gpu::tex_entry(3, false),
             ],
         });
-        let pipeline = gpu::fullscreen_pipeline(device, "tone", &module, &[Some(&layout)], LAYER_FORMAT, None);
+        let pipeline = gpu::layer_pipeline(device, "tone", &module, &[Some(&layout)], depth, false);
         Self { layout, pipeline }
     }
 }
@@ -124,8 +125,8 @@ pub(crate) struct ToneStroke {
 }
 
 impl ToneStroke {
-    fn new(gpu: &Gpu, t: Tone, orig: &wgpu::TextureView, mask: &wgpu::TextureView, sel: &wgpu::TextureView) -> Self {
-        let tg = gpu.tone_gpu.get_or_init(|| ToneGpu::new(gpu));
+    fn new(gpu: &Gpu, depth: Depth, t: Tone, orig: &wgpu::TextureView, mask: &wgpu::TextureView, sel: &wgpu::TextureView) -> Self {
+        let tg = gpu.tone_gpu[depth as usize].get_or_init(|| ToneGpu::new(gpu, depth));
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tone"),
             size: std::mem::size_of::<ToneUniform>() as u64,
@@ -149,8 +150,8 @@ impl ToneStroke {
 
     /// Works the layer out inside `r` (already inside the document) from the copy taken
     /// at the start and the coverage so far.
-    pub fn draw(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, layer: &wgpu::TextureView, r: IRect) {
-        let Some(tg) = gpu.tone_gpu.get().filter(|_| !r.is_empty()) else { return };
+    pub fn draw(&self, gpu: &Gpu, depth: Depth, enc: &mut wgpu::CommandEncoder, layer: &wgpu::TextureView, r: IRect) {
+        let Some(tg) = gpu.tone_gpu[depth as usize].get().filter(|_| !r.is_empty()) else { return };
         let mut pass = gpu::load_pass(enc, layer, "tone");
         pass.set_pipeline(&tg.pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
@@ -168,11 +169,11 @@ impl Canvas {
         }
         self.stroke_prep(gpu, &style);
         let wants = crate::dynamics::Wants { colors: None, ..style.extra };
-        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants);
+        let extra = crate::dynamics::StrokeExtra::for_stroke(gpu, self.w, self.h, wants, self.depth);
         let sel = self.sel.as_ref().map_or(&gpu.white.view, |s| &s.tex.view);
         let Some(st) = self.stroke.as_mut() else { return false };
         if let Some(sm) = st.smudge.as_mut() {
-            sm.tone = Some(ToneStroke::new(gpu, t, &sm.orig.view, &self.mask.view, sel));
+            sm.tone = Some(ToneStroke::new(gpu, self.depth, t, &sm.orig.view, &self.mask.view, sel));
         }
         st.extra = extra;
         st.dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);

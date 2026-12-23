@@ -242,7 +242,10 @@ impl App {
         for name in ["style.fude", "style.psd"] {
             let path = dir.join(name);
             let doc = self.collect_doc();
-            let saved = if name.ends_with("psd") { crate::io::export_psd(&path, &doc, look.clone()) } else { crate::io::save_fude(&path, &doc) };
+            let saved = if name.ends_with("psd") { {
+                let merged = self.canvas.read_composite_raw(&mut self.gpu);
+                crate::io::export_psd(&path, &doc, merged)
+            } } else { crate::io::save_fude(&path, &doc) };
             drop(doc);
             self.open_path(path);
             self.test_frame();

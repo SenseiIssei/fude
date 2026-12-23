@@ -631,7 +631,7 @@ pub fn load_with_profile(path: &Path) -> Result<(u32, u32, Vec<u8>, Option<Vec<u
         }
     })?;
     if let Some(ink) = ink {
-        ink.to_rgb(&mut out, 255);
+        ink.to_rgb(crate::depth::Depth::U8, &mut out, 1.0);
         if alpha != Alpha::None {
             out.chunks_exact_mut(4).zip(&clear).for_each(|(p, a)| p[3] = *a);
             crate::io::premultiply(&mut out);

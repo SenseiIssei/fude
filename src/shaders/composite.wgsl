@@ -13,9 +13,13 @@ struct U {
     // Document position of the clipping base's texture.
     clip_off: vec2<i32>,
     // x: how an adjustment layer (ADJUST) uses its table: 0 per channel, 1 by
-    // brightness, 2 hue / saturation / lightness from color.yzw.
+    // brightness, 2 hue / saturation / lightness from color.yzw. y: 1 when the table
+    // has steps that must not be smoothed (posterize).
     pad: vec2<i32>,
 };
+
+// Bits per channel of the target: 0 for 8, 1 for 16, 2 for 32 bit float.
+override DEPTH: u32 = 0u;
 
 const HAS_BELOW: u32 = 1u;
 const STROKE: u32 = 2u;
@@ -37,6 +41,8 @@ const BAKE: u32 = 8192u;
 const COVER: u32 = 16384u;
 // Colours what is below and keeps its coverage; below_tex starts at u.origin.
 const ATOP: u32 = 32768u;
+// With OUT_LAYER: cuts colours above full off (a float layer on its way down).
+const CUT: u32 = 65536u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -199,6 +205,12 @@ fn hsl2rgb(h: vec3<f32>) -> vec3<f32> {
 }
 
 fn lut(v: f32) -> vec4<f32> {
+    if (DEPTH > 0u && u.pad.y == 0) {
+        // Finer than the table: between two of its entries.
+        let at = clamp(v, 0.0, 1.0) * 255.0;
+        let i = min(i32(at), 254);
+        return mix(textureLoad(layer_tex, vec2(i, 0), 0), textureLoad(layer_tex, vec2(i + 1, 0), 0), at - f32(i));
+    }
     return textureLoad(layer_tex, vec2(i32(clamp(v, 0.0, 1.0) * 255.0 + 0.5), 0), 0);
 }
 
@@ -226,9 +238,16 @@ fn adjusted(c: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// Float layers keep what is brighter than white; the formulas below only take 0..1.
 fn unpremul(c: vec4<f32>) -> vec3<f32> {
     if (c.a <= 0.0) { return vec3(0.0); }
+    if (DEPTH == 2u) { return c.rgb / c.a; }
     return clamp(c.rgb / c.a, vec3(0.0), vec3(1.0));
+}
+
+fn unit(c: vec3<f32>) -> vec3<f32> {
+    if (DEPTH == 2u) { return clamp(c, vec3(0.0), vec3(1.0)); }
+    return c;
 }
 
 @fragment
@@ -304,6 +323,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if ((u.flags & STROKE_MASK) != 0u) {
             return vec4(mv, 0.0, 0.0, 1.0);
         }
+        if ((u.flags & CUT) != 0u) {
+            let a = clamp(l.a, 0.0, 1.0);
+            return vec4(clamp(l.rgb, vec3(0.0), vec3(a)), a);
+        }
         return l;
     }
     if ((u.flags & BAKE) != 0u) {
@@ -327,9 +350,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cb = unpremul(below);
         var cs = u.color.rgb;
-        if (adjust) { cs = adjusted(cb); }
+        if (adjust) { cs = adjusted(unit(cb)); }
         if (u.mode != 0u && u.mode != 26u) {
-            cs = blend_rgb(u.mode, cb, cs);
+            cs = blend_rgb(u.mode, unit(cb), unit(cs));
         }
         return vec4(mix(cb, cs, k) * below.a, below.a);
     }
@@ -344,7 +367,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var cr = cs;
     if (u.mode != 0u && u.mode != 26u && ab > 0.0) {
         let cb = unpremul(below);
-        let bl = blend_rgb(u.mode, cb, cs);
+        let bl = blend_rgb(u.mode, unit(cb), unit(cs));
         cr = (1.0 - ab) * cs + ab * bl;
     }
     let co = as_ * cr + below.rgb * (1.0 - as_);

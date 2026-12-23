@@ -288,7 +288,7 @@ impl crate::canvas::Canvas {
         let off = gpu.arena.push(&u);
         let bind = self.comp_bind(gpu, &gpu.white.view, self.shown(layer), None, lmask.map(|m| &m.view));
         let mut pass = gpu::load_pass(enc, target, "style source");
-        pass.set_pipeline(&gpu.comp_pipeline);
+        pass.set_pipeline(&gpu.pipes(self.depth).comp);
         pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
         pass.set_bind_group(1, &bind, &[]);
         pass.set_scissor_rect((r.x0 - win.x0) as u32, (r.y0 - win.y0) as u32, r.w(), r.h());
@@ -308,7 +308,7 @@ impl crate::canvas::Canvas {
         }
         let win = window(tile, shift, f.size.ceil() as i32 + 3 + if c > 1 { 2 * c } else { 0 });
         let side = win.w().max(win.h()).next_multiple_of(128);
-        grow_tex(gpu, &mut tmp.src, side, gpu::LAYER_FORMAT, "style source");
+        grow_tex(gpu, &mut tmp.src, side, self.depth.format(), "style source");
         let Some(src) = &tmp.src else { return };
         self.style_source(gpu, enc, layer, win, &src.view);
         let (w, h) = (win.w() as i32, win.h() as i32);
@@ -352,7 +352,7 @@ impl crate::canvas::Canvas {
 
     /// The layer's paint with its overlay and inner effects, for one tile of `front`.
     fn style_front(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, set: &Style, tile: IRect, front: &Placed) {
-        grow_pair(gpu, &mut tmp.tile, TILE as u32, gpu::LAYER_FORMAT, "style tile");
+        grow_pair(gpu, &mut tmp.tile, TILE as u32, self.depth.format(), "style tile");
         grow_tex(gpu, &mut tmp.cover, TILE as u32, gpu::SEL_FORMAT, "style cover");
         // Taken out so the coverage passes can use the rest of the working textures.
         let (Some(pair), Some(cover)) = (tmp.tile.take(), tmp.cover.take()) else { return };
@@ -384,7 +384,7 @@ impl crate::canvas::Canvas {
             let off = gpu.arena.push(&u);
             let bind = self.comp_bind(gpu, &pair[cur].view, &cover.view, None, None);
             let mut pass = gpu::load_pass(enc, &pair[1 - cur].view, "style inner");
-            pass.set_pipeline(&gpu.comp_pipeline);
+            pass.set_pipeline(&gpu.pipes(self.depth).comp);
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.set_scissor_rect(0, 0, tile.w(), tile.h());
@@ -458,7 +458,7 @@ impl crate::canvas::Canvas {
                     _ if live => self.full(),
                     Some(h) => h,
                     None if !self.is_full(i) => whole,
-                    None => crate::canvas::alpha_bounds(&gpu.read_rgba(&l.tex.texture, 0, 0, self.w, self.h), self.w),
+                    None => self.depth.bounds(&gpu.read_raw(&l.tex.texture, 0, 0, self.w, self.h), self.w),
                 };
                 Box::new(Baked { key, set: st.set.clone(), content, loose: live, behind: [None, None, None], front: None })
             }
@@ -512,7 +512,7 @@ impl crate::canvas::Canvas {
                 if redo {
                     b.front = None;
                 }
-                fit(gpu, enc, &mut b.front, b.content, gpu::LAYER_FORMAT, "styled layer");
+                fit(gpu, enc, &mut b.front, b.content, self.depth.format(), "styled layer");
                 if let Some(p) = &b.front {
                     let mut part = changed.unwrap_or(IRect::EMPTY);
                     if !redo {
@@ -567,9 +567,9 @@ impl crate::canvas::Canvas {
         }
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
         let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
-        let px = gpu.read_rgba(&self.layers[i].tex.texture, 0, 0, self.layers[i].tex.w, self.layers[i].tex.h);
+        let px = gpu.read_raw(&self.layers[i].tex.texture, 0, 0, self.layers[i].tex.w, self.layers[i].tex.h);
         let l = &mut self.layers[i];
-        let r = grown(crate::canvas::alpha_bounds(&px, l.tex.w), 0, l.origin);
+        let r = grown(self.depth.bounds(&px, l.tex.w), 0, l.origin);
         drop(px);
         let Some(st) = &mut l.style else { return true };
         let Some(b) = &mut st.baked else { return true };
