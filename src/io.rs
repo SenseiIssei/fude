@@ -26,6 +26,8 @@ pub struct LayerData {
     pub mask_on: bool,
     /// An adjustment layer's settings: no pixels then (`rgba` is empty).
     pub adjust: Option<crate::adjust::Adjust>,
+    /// Layer style and what else a layer carries.
+    pub extra: crate::extras::Extras,
 }
 
 pub struct DocData {
@@ -41,7 +43,8 @@ const MAGIC: &[u8; 4] = b"FUDE";
 /// 3 added layer masks: after each pixel layer a flag byte (mask on) and a grey PNG
 /// (length 0 when the layer has no mask).
 /// 4 added adjustment layers: flag bit 4, then their settings where the PNG would be.
-const VERSION: u32 = 4;
+/// 5 added a list of tagged blocks at the end of each layer (extras.rs), its length first.
+const VERSION: u32 = 5;
 const NO_PARENT: u32 = u32::MAX;
 
 pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
@@ -114,8 +117,11 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
+        let extra = l.extra.encode();
         if l.group {
             out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+            out.extend_from_slice(&extra);
             continue;
         }
         if let Some(a) = &l.adjust {
@@ -137,6 +143,8 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
             }
             None => out.extend_from_slice(&0u32.to_le_bytes()),
         }
+        out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+        out.extend_from_slice(&extra);
     }
     out.extend_from_slice(ext);
     write_atomic(path, &out)
@@ -230,7 +238,16 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
                 mask = Some(img.into_raw());
             }
         }
+        let mut extra = crate::extras::Extras::default();
+        if version >= 5 {
+            let len = rd_u32(&mut c)? as usize;
+            let start = c.position() as usize;
+            let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
+            extra = crate::extras::Extras::decode(&bytes[start..end]);
+            c.set_position(end as u64);
+        }
         layers.push(LayerData {
+            extra,
             mask,
             mask_on,
             adjust,
@@ -482,7 +499,8 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         }
         // Section divider ("lsct"): 1 open group, 2 closed group, 3 end of a group.
         let lsct: Vec<u8> = match section {
-            None => Vec::new(),
+            // Its layer style goes in the same place.
+            None => crate::stylepsd::block(l.and_then(|l| l.extra.style.as_ref())),
             Some(kind) => {
                 let mut s = Vec::with_capacity(24);
                 s.extend_from_slice(b"8BIMlsct");
@@ -611,7 +629,7 @@ impl<'a> Rd<'a> {
     }
 }
 
-fn blend_from_key(k: &[u8; 4]) -> u32 {
+pub(crate) fn blend_from_key(k: &[u8; 4]) -> u32 {
     PSD_KEYS.iter().position(|p| *p == k).unwrap_or(0) as u32
 }
 
@@ -634,6 +652,7 @@ struct PsdRecord {
     lspf: Option<u32>,
     mask: Option<PsdMask>,
     adjust: Option<crate::psd_adjust::Found>,
+    extra: crate::extras::Extras,
 }
 
 /// Where a layer's mask lies, its value around that, and whether it is switched off.
@@ -700,6 +719,7 @@ fn parse_psd_record(r: &mut Rd, gray: bool) -> Result<PsdRecord, String> {
         Err(_) => raw.iter().map(|&b| b as char).collect(),
     };
     let (mut section, mut section_blend, mut lspf, mut adjust) = (0, None, None, None);
+    let (mut extra, mut fx_rank) = (crate::extras::Extras::default(), 0);
     while x.left() >= 12 {
         let sig = x.take(4)?;
         if sig != b"8BIM" && sig != b"8B64" {
@@ -730,13 +750,15 @@ fn parse_psd_record(r: &mut Rd, gray: bool) -> Result<PsdRecord, String> {
             _ => {
                 if let Some(a) = crate::psd_adjust::decode(&key, d, gray, adjust.as_ref()) {
                     adjust = Some(a);
+                } else {
+                    crate::stylepsd::take_block(&key, d, &mut fx_rank, &mut extra);
                 }
             }
         }
         x.skip_block_pad();
     }
     let [top, left, bottom, right] = rect;
-    Ok(PsdRecord { top, left, bottom, right, chans, blend, opacity, clipping, flags, name, section, section_blend, lspf, mask, adjust })
+    Ok(PsdRecord { top, left, bottom, right, chans, blend, opacity, clipping, flags, name, section, section_blend, lspf, mask, adjust, extra })
 }
 
 /// Where a channel plane lands on the canvas.
@@ -996,6 +1018,11 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
                 open: rec.section == 1,
                 parent: None,
                 rgba: Vec::new(),
+                extra: crate::extras::Extras {
+                    // Effects on a whole group are not there yet.
+                    lost: if rec.extra.style.is_some() { vec!["styles on groups"] } else { Vec::new() },
+                    ..Default::default()
+                },
             });
             if let Some(top) = open.last_mut() {
                 top.push(idx);
@@ -1068,6 +1095,7 @@ fn read_psd_layers(li: &[u8], gray: bool, bpc: usize, w: usize, h: usize, layers
             open: true,
             parent: None,
             rgba,
+            extra: rec.extra.clone(),
         });
         if let Some(top) = open.last_mut() {
             top.push(idx);
@@ -1146,6 +1174,7 @@ fn read_psd_merged(data: &[u8], nch: usize, gray: bool, alpha: bool, bpc: usize,
         open: true,
         parent: None,
         rgba,
+        extra: Default::default(),
     })
 }
 
@@ -1191,7 +1220,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let cm = r.u32()? as usize;
     r.take(cm)?;
     let res = r.u32()? as usize;
-    r.take(res)?;
+    let res = r.take(res)?;
     let lm_len = r.u32()? as usize;
     let lm = r.take(lm_len)?;
 
@@ -1201,6 +1230,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
         Some(li) => read_psd_layers(li, gray, bpc, w, h, &mut layers, &mut notes)?,
         None => false,
     };
+    crate::stylepsd::settle_light(&mut layers, res);
     if !layers.iter().any(|l| !l.group) {
         layers.push(read_psd_merged(&b[r.p..], nch, gray, merged_alpha, bpc, w, h)?);
     }
@@ -1244,11 +1274,11 @@ mod tests {
     use super::*;
 
     fn layer(name: &str, opacity: f32, blend: u32, visible: bool, clip: bool, parent: Option<usize>, rgba: Vec<u8>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true, adjust: None }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip, group: false, open: true, parent, rgba, mask: None, mask_on: true, adjust: None, extra: Default::default() }
     }
 
     fn group(name: &str, opacity: f32, blend: u32, visible: bool, open: bool, parent: Option<usize>) -> LayerData {
-        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true, adjust: None }
+        LayerData { name: name.into(), opacity, blend, visible, lock_alpha: false, clip: false, group: true, open, parent, rgba: Vec::new(), mask: None, mask_on: true, adjust: None, extra: Default::default() }
     }
 
     /// Straight colour pattern with alpha 0, partial and full, returned premultiplied.

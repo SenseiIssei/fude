@@ -464,7 +464,7 @@ fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl F
 /// A dialog that leaves the picture usable behind it (filters, preferences). Returns
 /// whether its close button was clicked, and what `body` returned.
 #[allow(clippy::too_many_arguments)]
-fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
+pub(crate) fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
     let mut out = None;
     let mut closed = false;
     let mut body = Some(body);
@@ -495,7 +495,7 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn c32(c: [f32; 3]) -> Color32 {
+pub(crate) fn c32(c: [f32; 3]) -> Color32 {
     Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
@@ -881,7 +881,7 @@ impl App {
 
     /// A menu entry. Its shortcut comes from the keymap when the action has a command
     /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
-    fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
+    pub(crate) fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
         let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
         // Segoe UI has no check mark glyph: a ticked entry gets one drawn in its margin.
         let (ticked, text) = match label.strip_prefix(TICK) {
@@ -998,6 +998,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -2450,6 +2451,9 @@ ui.add_space(4.0);
                     if lock {
                         info.push("locked alpha".into());
                     }
+                    if let Some(s) = &self.canvas.layers[i].style {
+                        info.push(if s.set.on { "fx" } else { "fx off" }.into());
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2467,6 +2471,9 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].pixels() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::StyleDialog);
                     } else {
                         self.ui.rename = Some((id, name.clone()));
                     }
@@ -3384,6 +3391,7 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));

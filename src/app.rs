@@ -287,6 +287,8 @@ pub enum Dialog {
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// The liquify window; its state lives in `App::liquify`.
     Liquify,
+    /// The layer style window: the settings shown and the effect picked.
+    Style { set: Box<crate::style::Style>, sel: usize },
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
     /// being dragged.
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
@@ -334,6 +336,13 @@ pub enum Action {
     NewAdjust(u8),
     /// Opens the settings of the active adjustment layer.
     EditAdjust,
+    /// Layer styles (styleui.rs).
+    StyleDialog,
+    CopyStyle,
+    PasteStyle,
+    ClearStyle,
+    ToggleStyle,
+    RasterizeStyle,
     CurvesDialog,
     ToggleClip,
     /// Blend mode of the active layer, by index, and one step on or back in the menu.
@@ -523,6 +532,9 @@ pub struct App {
     /// While an adjustment layer's settings dialog is open: its id and the settings
     /// before, for cancel and for the history step.
     pub adj_old: Option<(u64, crate::adjust::Adjust)>,
+    /// The same for the layer style window, and the style copied last.
+    pub style_old: Option<(u64, Option<crate::style::Style>)>,
+    pub style_clip: Option<Box<crate::style::Style>>,
     /// While the liquify window is open.
     pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
@@ -854,6 +866,8 @@ impl App {
             alt_tap: false,
             dialog,
             adj_old: None,
+            style_old: None,
+            style_clip: None,
             liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -2756,6 +2770,11 @@ impl App {
             self.filter_done(Some("Adjustment settings"));
             self.dialog = Dialog::None;
         }
+        if self.style_old.is_some()
+            && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView)
+        {
+            self.style_done(true);
+        }
         // Quick mask: the film is the only thing being edited; filters would change the
         // layer behind it, limited by a selection that is half visible.
         if self.canvas.qm_on && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate) {
@@ -3032,6 +3051,7 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
                 self.dialog = Dialog::Levels { v: [0.0, 255.0, 1.0, 0.0, 255.0], hist };
@@ -3568,6 +3588,9 @@ impl App {
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
+        if self.style_old.take().is_some() {
+            self.dialog = Dialog::None;
+        }
         self.goal = None;
         self.palette = None;
         self.drag = Drag::None;
@@ -3695,6 +3718,7 @@ impl App {
             layer.lock_alpha = l.lock_alpha;
             layer.clip = l.clip;
             layer.open = l.open;
+            layer.style = l.extra.style.clone().filter(|_| !l.group).map(crate::stylegpu::Styled::new);
         }
         // Parents are stored as positions in the file; the canvas links by id.
         for (i, l) in doc.layers.iter().enumerate() {
@@ -3732,7 +3756,8 @@ impl App {
             match io::load_psd(&p) {
                 Ok((doc, notes)) => {
                     let n = doc.layers.len();
-                    let left = notes.text().map(|t| format!(". Left out: {t}")).unwrap_or_default();
+                    let left = [notes.text(), crate::extras::lost(&doc.layers)].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                    let left = if left.is_empty() { left } else { format!(". Left out: {left}") };
                     self.load_doc(doc);
                     // Saving goes to a .fude file next to it, never over the PSD.
                     self.path = None;
@@ -3860,6 +3885,7 @@ impl App {
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
                     adjust: l.adjust.as_deref().cloned(),
+                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), ..Default::default() },
                 }
             })
             .collect();
@@ -3904,7 +3930,10 @@ impl App {
     fn export(&mut self, path: PathBuf, ext: &str) {
         let (w, h) = (self.canvas.w, self.canvas.h);
         let merged = self.canvas.read_composite(&mut self.gpu);
-        let doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
+        let mut doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
+        if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
+            self.bake_for_ora(d);
+        }
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let ext = ext.to_string();
@@ -3948,7 +3977,7 @@ impl App {
     /// Shrinks idle layers to their paint, one per wake-up, once nothing has happened for
     /// a moment. Returns when to look again, None when there is nothing left to shrink.
     pub fn compact_due(&mut self) -> Option<Instant> {
-        if self.home || !self.canvas.shrink_pending() {
+        if self.home || !(self.canvas.shrink_pending() || self.canvas.style_idle_due()) {
             return None;
         }
         let at = self.last_busy + Duration::from_millis(1500);
@@ -3959,8 +3988,10 @@ impl App {
         if !matches!(self.drag, Drag::None) || !matches!(self.dialog, Dialog::None) || self.saving {
             return Some(now + Duration::from_millis(500));
         }
-        self.canvas.compact_idle(&self.gpu);
-        self.canvas.shrink_pending().then(|| now + Duration::from_millis(30))
+        if !self.canvas.style_idle(&mut self.gpu) {
+            self.canvas.compact_idle(&self.gpu);
+        }
+        (self.canvas.shrink_pending() || self.canvas.style_idle_due()).then(|| now + Duration::from_millis(30))
     }
 
     /// Writes a recovery copy every few minutes while there are unsaved changes.

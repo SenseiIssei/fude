@@ -14,6 +14,7 @@ mod demo;
 mod files;
 mod brushes;
 mod parity;
+mod styles;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -232,6 +233,9 @@ impl App {
         }
         if part(3) {
             self.brush_tools(dir, &mut r, &mut check);
+        }
+        if part(4) {
+            self.layer_styles(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);

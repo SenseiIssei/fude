@@ -13,6 +13,7 @@ mod tiff;
 mod zip;
 mod dual;
 mod dynamics;
+mod extras;
 mod app;
 mod brush;
 mod canvas;
@@ -38,6 +39,10 @@ mod reference;
 mod selftest;
 mod settings;
 mod stabilizer;
+mod style;
+mod stylegpu;
+mod stylepsd;
+mod styleui;
 mod ui;
 
 use std::sync::Arc;

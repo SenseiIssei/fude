@@ -52,6 +52,12 @@
 - Shortcuts for the blend modes: Shift+Alt with Photoshop's letters (M is multiply, S is
   screen), Shift+Plus and Shift+Minus for the next and previous one. The Krita set steps with
   Shift+Alt+Plus and Minus, as Krita does. Every mode is in the command palette too.
+- Layer styles (Layer menu, or double click a layer in the panel): stroke, drop shadow, outer
+  and inner glow, inner shadow and colour overlay. They follow the paint while you draw, the
+  pixels stay as they are, and they can be hidden, copied to another layer, cleared or
+  turned into pixels. Photoshop files keep them in both directions; bevel, satin and
+  gradient or pattern effects are named when a file is opened. Only layers with a style take
+  memory for it, and only as much as their paint and the effect cover.
 
 ### Files
 
