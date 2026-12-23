@@ -276,6 +276,7 @@ pub enum Dialog {
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
     SelModify { kind: u8, r: f32 },
+    ColourRange(Box<crate::colour_range::State>),
     /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
     CanvasSize { w: u32, h: u32, anchor: usize },
     Recovery,
@@ -344,6 +345,7 @@ pub enum Action {
     CropToSelection,
     /// Opens the grow (0), shrink (1) or feather (2) dialog.
     SelModifyDialog(u8),
+    ColourRange,
     ModifySel { r: f32, soft: bool },
     Transform,
     TransformApply,
@@ -1487,6 +1489,13 @@ impl App {
         let ppp = self.ppp();
         self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
+        // The colour range window samples where the picture is pressed.
+        if matches!(self.dialog, Dialog::ColourRange(_)) {
+            if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+                self.colour_range_click(self.view.screen_to_doc(p.pos, self.doc_size()));
+            }
+            return;
+        }
         // The liquify window takes plain presses on the canvas.
         if self.liquify.is_some() {
             if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
@@ -2817,6 +2826,7 @@ impl App {
                     self.say("Nothing is selected");
                 }
             }
+            Action::ColourRange => self.open_colour_range(),
             Action::ModifySel { r, soft } => self.modify_selection(r, soft),
             Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
                 Some(r) if !r.is_empty() => {

@@ -464,7 +464,7 @@ fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl F
 /// A dialog that leaves the picture usable behind it (filters, preferences). Returns
 /// whether its close button was clicked, and what `body` returned.
 #[allow(clippy::too_many_arguments)]
-fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
+pub(crate) fn tool_dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, anchor: Align2, offset: egui::Vec2, closable: bool, body: impl FnOnce(&mut Ui) -> R) -> (bool, Option<R>) {
     let mut out = None;
     let mut closed = false;
     let mut body = Some(body);
@@ -1031,6 +1031,7 @@ impl App {
             let qm = if self.canvas.qm_on { format!("{TICK}Quick mask") } else { "    Quick mask".to_string() };
             self.item(ui, &qm, "Q", Action::QuickMask);
             self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
+            self.item(ui, "Colour range...", "", Action::ColourRange);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
@@ -3410,6 +3411,7 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::ColourRange(s) => keep = self.colour_range_window(ctx, s),
             Dialog::SelModify { kind, r } => {
                 let (title, what) = match kind {
                     0 => ("Grow selection", "Grow by"),

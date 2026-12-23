@@ -19,6 +19,7 @@ impl App {
         self.dual_brush(dir, r, check);
         self.texture_modes(r, check);
         self.abr_presets(dir, r, check);
+        self.colour_range(dir, r, check);
     }
 
     /// A fresh document with one transparent layer on white.
@@ -324,5 +325,96 @@ impl App {
         }
         self.brushes.truncate(before);
         (self.brush, self.brush_idx, self.tool, self.color) = old;
+    }
+
+    /// Colour range: samples from the picture, tolerance, tones, joining a selection, and
+    /// one history step for each result.
+    fn colour_range(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::app::Dialog;
+        use crate::colour_range::{Pick, Range, What};
+        use crate::raster::SelMode;
+        let old = (self.brush.clone(), self.tool, self.color, self.wand_merged);
+        self.tool = Tool::Brush;
+        self.wand_merged = true;
+        self.bands();
+        self.fill_rect([200.0, 0.0], [300.0, 300.0], [0.9, 0.1, 0.1]);
+        self.fill_rect([260.0, 0.0], [300.0, 300.0], [0.8, 0.1, 0.1]);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        let share = |app: &App, x0: usize, x1: usize, y0: usize, y1: usize| {
+            app.canvas.sel.as_ref().map_or(-1, |s| {
+                let sum: u64 = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| s.mask[y * 300 + x] as u64).sum();
+                (sum / ((x1 - x0) * (y1 - y0)) as u64) as i32
+            })
+        };
+        self.run_command(crate::keys::Target::Act(Action::ColourRange));
+        self.test_frame();
+        let opened = matches!(self.dialog, Dialog::ColourRange(_));
+        // A click on the red, another with "Add" on the grey in the middle.
+        self.pointer_down(self.pen([230.0, 150.0], 1.0));
+        self.pointer_up(self.pen([230.0, 150.0], 1.0));
+        if let Dialog::ColourRange(s) = &mut self.dialog {
+            s.pick = Pick::Add;
+        }
+        self.pointer_down(self.pen([50.0, 150.0], 1.0));
+        self.pointer_up(self.pen([50.0, 150.0], 1.0));
+        self.test_frame();
+        let _ = self.shot(&dir.join("colour_range.png"));
+        let mut range = Range::default();
+        let mut mode = SelMode::Add;
+        if let Dialog::ColourRange(s) = &mut self.dialog {
+            s.range.tolerance = 10;
+            (range, mode) = (s.range.clone(), s.mode);
+        }
+        let undo = self.canvas.undo.len();
+        let made = self.colour_range_select(&range, mode);
+        self.dialog = Dialog::None;
+        self.test_frame();
+        let got = [share(self, 200, 260, 0, 300), share(self, 260, 300, 0, 300), share(self, 0, 200, 100, 200), share(self, 0, 200, 0, 100)];
+        let label = self.canvas.undo.last().map(|e| e.label);
+        let one = self.canvas.undo.len() == undo + 1 && label == Some("Colour range");
+        // Tolerance past the darker red takes it in.
+        range.tolerance = 60;
+        range.add.truncate(1);
+        self.colour_range_select(&range, SelMode::Replace);
+        let wide = share(self, 260, 300, 0, 300);
+        // Only the shadows of what is selected already: none, so the selection stays.
+        self.actions.push(Action::SelectAll);
+        self.test_frame();
+        self.apply_selection(crate::raster::rect_poly([0.0, 0.0], [100.0, 300.0]), SelMode::Replace);
+        let tones: Vec<[i32; 4]> = [What::Shadows, What::Midtones, What::Highlights]
+            .into_iter()
+            .map(|what| {
+                self.colour_range_select(&Range { what, ..Range::default() }, SelMode::Intersect);
+                let v = [share(self, 0, 100, 0, 100), share(self, 0, 100, 100, 200), share(self, 0, 100, 200, 300), share(self, 100, 200, 0, 300)];
+                self.actions.push(Action::Undo);
+                self.test_frame();
+                v
+            })
+            .collect();
+        let back = share(self, 0, 100, 0, 300);
+        let n = self.canvas.undo.len();
+        let mut none = Range::default();
+        none.sample([0, 255, 0], Pick::New);
+        let refused = !self.colour_range_select(&none, SelMode::Replace) && self.canvas.undo.len() == n && share(self, 0, 100, 0, 300) == 255;
+        check(
+            r,
+            opened && made && got == [255, 0, 255, 0] && one && wide == 255 && back == 255 && refused && tones == [[255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 255, 0]],
+            &format!("colour range: two sampled colours ({got:?}), wider tolerance ({wide}), shadows, midtones and highlights inside a selection ({tones:?}), one undo step each, no match keeps the selection ({refused})"),
+        );
+        self.new_document(3000, 2000, Some([0.5, 0.5, 0.5]));
+        self.test_frame();
+        let t0 = Instant::now();
+        self.open_colour_range();
+        let open = t0.elapsed().as_secs_f32() * 1000.0;
+        let t0 = Instant::now();
+        self.colour_range_select(&Range { what: What::Midtones, ..Range::default() }, SelMode::Replace);
+        let select = t0.elapsed().as_secs_f32() * 1000.0;
+        self.dialog = Dialog::None;
+        self.test_frame();
+        check(r, self.canvas.sel.is_some(), &format!("colour range at 3000 x 2000: opens in {open:.0} ms, selects in {select:.0} ms"));
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        (self.brush, self.tool, self.color, self.wand_merged) = old;
     }
 }

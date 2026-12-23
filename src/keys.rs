@@ -143,6 +143,7 @@ pub fn commands() -> Vec<Cmd> {
         c("invert_sel", "Select", "Invert selection", "Ctrl+Shift+I", "=", Act(A::InvertSel)),
         c("quick_mask", "Select", "Quick mask", "Q", "=", Act(A::QuickMask)),
         c("layer_pixels", "Select", "Layer pixels", "", "=", Act(A::SelectLayerPixels)),
+        c("colour_range", "Select", "Colour range", "", "=", Act(A::ColourRange)),
         c("grow", "Select", "Grow selection", "", "=", Act(A::SelModifyDialog(0))),
         c("shrink", "Select", "Shrink selection", "", "=", Act(A::SelModifyDialog(1))),
         c("feather", "Select", "Feather selection", "Shift+F6", "=", Act(A::SelModifyDialog(2))),

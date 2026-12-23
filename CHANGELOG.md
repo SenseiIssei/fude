@@ -34,6 +34,8 @@
   "Dry Paint".
 - Brush textures cut in with one of nine modes, from Multiply to Height, and can be
   inverted. Height lets only the peaks take paint until you press harder.
+- Select by colour range (Select menu): click one or more colours in the picture and set the
+  tolerance, or take the shadows, midtones or highlights, with a preview.
 
 ### Layers
 

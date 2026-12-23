@@ -6,6 +6,7 @@ mod abr;
 mod abr_presets;
 mod adjust;
 mod clone;
+mod colour_range;
 mod ora;
 mod zip;
 mod dual;

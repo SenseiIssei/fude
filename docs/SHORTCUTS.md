@@ -156,6 +156,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Invert selection | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I | Ctrl+Shift+I |
 | Quick mask | Q | - | Q | Q |
 | Layer pixels | Ctrl+click on the thumbnail | - | - | - |
+| Colour range | - | - | - | - |
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
 | Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
