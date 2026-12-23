@@ -94,8 +94,9 @@ impl Depth {
         for s in px.chunks_exact(self.bytes()) {
             let mut v = self.get(s);
             if self == Depth::F32 {
-                v[3] = v[3].clamp(0.0, 1.0);
-                (0..3).for_each(|k| v[k] = v[k].clamp(0.0, v[3]));
+                // Not `clamp`: a value that is not a number has to come out as nothing.
+                v[3] = v[3].max(0.0).min(1.0);
+                (0..3).for_each(|k| v[k] = v[k].max(0.0).min(v[3]));
             }
             to.put(&mut p, v);
             out.extend_from_slice(&p[..to.bytes()]);
@@ -322,6 +323,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_not_a_number_comes_out_as_nothing() {
+        let mut px = Vec::new();
+        for v in [f32::NAN, f32::NAN, f32::NAN, f32::NAN, 0.5, f32::NAN, 9.0, 0.5, 1.0, 0.0, 0.0, f32::INFINITY] {
+            px.extend(v.to_ne_bytes());
+        }
+        assert_eq!(Depth::F32.converted(px, Depth::U8), [0, 0, 0, 0, 128, 0, 128, 128, 255, 0, 0, 255]);
+    }
 
     #[test]
     fn every_8_bit_value_survives_the_trip() {

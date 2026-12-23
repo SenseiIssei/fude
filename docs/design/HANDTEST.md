@@ -66,6 +66,12 @@ What the self test cannot do, because it needs the real window in front, a mouse
 - [ ] A stroke in one pane shows in the other at once.
 - [ ] View, Second view again: one view, the active pane's zoom kept.
 
+## Vulkan on NVIDIA cards
+
+- [ ] Help, About names the card with "(Vulkan)".
+- [ ] Paint fast strokes on the main screen, windowed and with F11: no tearing, no flicker, the line keeps up as with `FUDE_BACKEND=dx12`.
+- [ ] Drag the window to another screen, let the PC sleep and wake: the picture is still there.
+
 ## Idle
 
 - [ ] With fude in the background, moving the mouse over other windows does not show CPU for fude in Task Manager.

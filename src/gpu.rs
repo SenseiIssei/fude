@@ -457,6 +457,50 @@ pub struct GradientUniform {
     pub pad: u32,
 }
 
+const NVIDIA: u32 = 0x10de;
+
+/// Whether Windows knows an NVIDIA card. Asked before any graphics driver is loaded.
+#[cfg(windows)]
+fn has_nvidia() -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    (0..32).any(|i| {
+        let mut d: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+        d.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        let there = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut d, 0) } != 0;
+        there && String::from_utf16_lossy(&d.DeviceID).contains(&format!("VEN_{NVIDIA:X}"))
+    })
+}
+
+#[cfg(not(windows))]
+fn has_nvidia() -> bool {
+    false
+}
+
+/// More than 8 bit a channel, where the card can. Asking costs nothing by itself.
+fn deep_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE;
+    deep & adapter.features()
+}
+
+fn open(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("fude"),
+        required_features: deep_features(adapter),
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+            ..wgpu::Limits::downlevel_defaults()
+        },
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Vulkan is worth it: the NVIDIA card, with the present mode that shows a stroke at once.
+fn good_vulkan(surface: &wgpu::Surface, adapter: &wgpu::Adapter) -> bool {
+    adapter.get_info().vendor == NVIDIA && surface.get_capabilities(adapter).present_modes.contains(&wgpu::PresentMode::Mailbox)
+}
+
 impl Gpu {
     /// Bind group for the transform, smudge and gradient passes (uniform from the arena).
     pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -480,18 +524,20 @@ impl Gpu {
 
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let size = window.inner_size();
-        // DX12 first: it is native on Windows and does not load the Vulkan loader. Then
-        // Vulkan, and last WARP, Windows' software renderer: slow, but the app still opens
-        // on a machine whose driver is broken. FUDE_BACKEND=vulkan or =warp picks one.
+        // On NVIDIA cards Vulkan first: the driver needs about 60 MB less for it. Everywhere
+        // else DX12, then Vulkan (AMD has no mailbox there, so strokes would show later).
+        // Last WARP, Windows' software renderer: slow, but the app still opens on a machine
+        // whose driver is broken. FUDE_BACKEND=dx12, =vulkan or =warp picks one.
         let want = std::env::var("FUDE_BACKEND").unwrap_or_default().to_ascii_lowercase();
         let order: &[(wgpu::Backends, bool)] = match want.as_str() {
             "vulkan" => &[(wgpu::Backends::VULKAN, false)],
             "warp" => &[(wgpu::Backends::DX12, true)],
+            "" if has_nvidia() => &[(wgpu::Backends::VULKAN, false), (wgpu::Backends::DX12, false), (wgpu::Backends::DX12, true)],
             _ => &[(wgpu::Backends::DX12, false), (wgpu::Backends::VULKAN, false), (wgpu::Backends::DX12, true)],
         };
         let mut last = String::from("no graphics backend");
         let mut found = None;
-        for &(backends, software) in order {
+        for (k, &(backends, software)) in order.iter().enumerate() {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
                 flags: wgpu::InstanceFlags::empty(),
@@ -512,37 +558,30 @@ impl Gpu {
                 force_fallback_adapter: software,
                 apply_limit_buckets: false,
             })) {
-                Ok(a) => {
-                    found = Some((surface, a));
-                    break;
-                }
+                // Vulkan ahead of DX12 only when it is as quick and really the NVIDIA card.
+                Ok(a) if k == 0 && order.len() > 1 && backends == wgpu::Backends::VULKAN && !good_vulkan(&surface, &a) => {}
+                // A driver can offer a card and still not open it: then the next one.
+                Ok(a) => match open(&a) {
+                    Ok(d) => {
+                        found = Some((surface, a, d));
+                        break;
+                    }
+                    Err(e) => last = e,
+                },
                 Err(e) => last = format!("no GPU adapter: {e}"),
             }
         }
-        let (surface, adapter) = found.ok_or(last)?;
+        let (surface, adapter, (device, queue)) = found.ok_or(last)?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let limits = adapter.limits();
-        // More than 8 bit a channel, where the card can. Asking costs nothing by itself.
-        let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE;
-        let deep = deep & adapter.features();
+        let deep = deep_features(&adapter);
         let offered = Depth::ALL.map(|d| {
             use wgpu::TextureUsages as U;
             let f = adapter.get_texture_format_features(d.format());
             let all = U::TEXTURE_BINDING | U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST;
             d == Depth::U8 || (deep.contains(d.format().required_features()) && deep.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE) && f.allowed_usages.contains(all) && f.flags.contains(wgpu::TextureFormatFeatureFlags::FILTERABLE))
         });
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fude"),
-            required_features: deep,
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: limits.max_texture_dimension_2d,
-                ..wgpu::Limits::downlevel_defaults()
-            },
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))
-        .map_err(|e| e.to_string())?;
 
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))

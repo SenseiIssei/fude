@@ -73,7 +73,8 @@ fn unit_of(pos: vec2<f32>) -> vec2<f32> {
     let w = u.h2.x * pos.x + u.h2.y * pos.y + u.h2.z;
     let x = u.h0.x * pos.x + u.h0.y * pos.y + u.h0.z;
     let y = u.h1.x * pos.x + u.h1.y * pos.y + u.h1.z;
-    return vec2(x, y) / w;
+    // On the horizon itself w is zero: a point very far away, not one without a place.
+    return vec2(x, y) / select(w, 1e-9, abs(w) < 1e-9);
 }
 
 // Source pixel position (0..size) for a document point.
@@ -86,6 +87,8 @@ fn source(pos: vec2<f32>) -> vec2<f32> {
     if (u.mode == 2u) {
         // Newton steps on the bezier patch, starting from the perspective guess.
         for (var it = 0; it < 12; it = it + 1) {
+            // Steps that run away stay finite.
+            uv = clamp(uv, vec2(-1e3), vec2(1e3));
             let bu = bern(uv.x);
             let bv = bern(uv.y);
             let du = dbern(uv.x);
@@ -109,7 +112,7 @@ fn source(pos: vec2<f32>) -> vec2<f32> {
             if (dot(step, step) < 1e-10) { break; }
         }
     }
-    return uv * u.size;
+    return clamp(uv * u.size, vec2(-1e6), vec2(1e6));
 }
 
 @fragment

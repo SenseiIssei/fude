@@ -324,6 +324,13 @@ mod imp {
             let mon = info.rcMonitor;
             let mut params: NCCALCSIZE_PARAMS = std::mem::zeroed();
             params.rgrc[0] = RECT { left: mon.left - f, top: mon.top - f, right: mon.right + f, bottom: mon.bottom + f };
+            // The rest as Windows sends it: graphics drivers read this message too, and
+            // NVIDIA's Vulkan driver swallows one without a window position.
+            let r = params.rgrc[0];
+            GetWindowRect(h, &mut params.rgrc[1]);
+            params.rgrc[2] = params.rgrc[1];
+            let mut pos = WINDOWPOS { hwnd: h, hwndInsertAfter: std::ptr::null_mut(), x: r.left, y: r.top, cx: r.right - r.left, cy: r.bottom - r.top, flags: SWP_FRAMECHANGED | SWP_NOZORDER };
+            params.lppos = &mut pos;
             TEST_ZOOM.with(|c| c.set(true));
             SendMessageW(h, WM_NCCALCSIZE, 1, &mut params as *mut _ as LPARAM);
             TEST_ZOOM.with(|c| c.set(false));

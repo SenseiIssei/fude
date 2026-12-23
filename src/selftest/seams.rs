@@ -93,6 +93,7 @@ impl App {
         self.seam_edges(dir, r, check);
         self.seam_walk(dir, r, check);
         self.seam_files(dir, r, check);
+        self.seam_horizon(r, check);
         self.seam_aids(r, check);
         self.seam_aids_file(dir, r, check);
         self.seam_memory(dir, r, check);
@@ -1085,6 +1086,39 @@ impl App {
         check(r, ok, &format!("seams: a guide set after a crop survives its undo, the horizon turns with the picture ({undone:?}, {redone:?}, {level}, {turned})"));
         self.act(Action::Perspective(0));
         self.canvas.aids = Default::default();
+    }
+
+    /// Steep perspectives whose horizon runs across the picture: every pixel has a value,
+    /// also where the horizon hits one exactly.
+    fn seam_horizon(&mut self, r: &mut String, check: Check) {
+        let mut bad = Vec::new();
+        for corner in [[330.0, 20.0], [331.0, 23.0], [300.0, 60.0], [260.0, 40.0], [345.0, 80.0], [290.0, 11.0]] {
+            self.page(400, 300);
+            self.act(Action::NewLayer);
+            self.fill_rect([140.0, 110.0], [260.0, 190.0], [0.2, 0.6, 0.9]);
+            self.act(Action::Transform);
+            if self.wait_until(|a| a.canvas.xform.is_some()).is_none() {
+                bad.push(format!("{corner:?}: no transform"));
+                continue;
+            }
+            if let Some(x) = &mut self.canvas.xform {
+                (x.sx, x.sy, x.rot) = (0.1, 0.1, 0.7);
+                x.set_mode(crate::canvas::XMode::Perspective);
+                x.points_mut()[1] = corner;
+            }
+            self.canvas.update_transform();
+            self.test_frame();
+            self.act(Action::TransformApply);
+            self.settled();
+            let (i, d) = (self.canvas.active, self.canvas.depth);
+            let px = self.canvas.read_raw(&self.gpu, i);
+            let none = px.chunks_exact(d.bytes()).filter(|p| !d.get(p).iter().all(|v| v.is_finite())).count();
+            let some = px.chunks_exact(d.bytes()).any(|p| d.get(p)[3] > 0.5);
+            if none > 0 || !some {
+                bad.push(format!("{corner:?}: {none} pixels without a value, picture there {some}"));
+            }
+        }
+        check(r, bad.is_empty(), &format!("seams: steep perspectives give every pixel a value ({bad:?})"));
     }
 
     /// Setting and moving guides, vanishing points and the centre of symmetry with the pen

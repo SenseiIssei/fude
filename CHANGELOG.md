@@ -10,6 +10,12 @@
   and 0.3.0 opens the new ones without them.
 - Moving a guide, a vanishing point or the symmetry centre and switching tile mode now count
   as unsaved changes, so closing asks and the recovery copy has them.
+- Less memory on NVIDIA cards: fude runs on Vulkan there. With nothing open it takes 103 MB
+  instead of 167 MB, with a 2400 x 1500 PSD of 17 layers 420 MB instead of 488 MB (RTX 4080).
+  Strokes show as quickly as before. Other cards stay with DirectX 12, and so does NVIDIA when
+  Vulkan is missing or has no mailbox mode. `FUDE_BACKEND=dx12` switches back.
+- A steep perspective in 32 bit could leave pixels without a value on its horizon, and fude
+  could close when it converted them.
 
 ## 0.3.0 (23 December 2026)
 

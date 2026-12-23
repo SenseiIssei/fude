@@ -281,7 +281,8 @@ fn filled(p: vec2<i32>) -> vec4<f32> {
     var t = q.x;
     switch u.pad.x {
         case 2: { t = length(q); }
-        case 3: { t = fract(atan2(-q.y, q.x) / 6.2831853); }
+        // The centre itself has no angle.
+        case 3: { if (any(q != vec2(0.0))) { t = fract(atan2(-q.y, q.x) / 6.2831853); } }
         case 4: { t = abs(q.x); }
         case 5: { t = abs(q.x) + abs(q.y); }
         default: {}

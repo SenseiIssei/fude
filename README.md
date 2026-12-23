@@ -102,7 +102,7 @@ cargo build --release
 
 The release profile uses fat LTO, one codegen unit and a stripped binary. `fude --selftest <folder>` drives the real app without a pen: it paints, fills, transforms, saves, loads and exports, checks the pixels and writes screenshots and a report. `cargo test` runs the unit tests.
 
-If the graphics driver gives trouble, `FUDE_BACKEND=vulkan` switches to Vulkan and `FUDE_BACKEND=warp` to the slow software renderer.
+If the graphics driver gives trouble, `FUDE_BACKEND=dx12` or `FUDE_BACKEND=vulkan` picks the other way to talk to the card, and `FUDE_BACKEND=warp` the slow software renderer.
 
 The pictures in this README are drawn by `node docs/readme/src/build.mjs <fonts>` as SVG, with the text stored as outlines (fontTools, Klee One and Zen Maru Gothic).
 
