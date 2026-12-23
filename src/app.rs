@@ -2908,8 +2908,26 @@ impl App {
         }
         // Quick mask: the film is the only thing being edited; filters would change the
         // layer behind it, limited by a selection that is half visible.
-        if self.canvas.qm_on && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate) {
-            self.say("Filters and liquify do not work in quick mask. Q goes back");
+        if self.canvas.qm_on
+            && matches!(
+                a,
+                Action::Filter(_)
+                    | Action::Liquify
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::Tint(_)
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Cut
+                    | Action::Transform
+                    | Action::FlipLayerH
+                    | Action::FlipLayerV
+            )
+        {
+            self.say("Quick mask only paints the selection. Q goes back to the layer");
             return;
         }
         // A group has no pixels of its own to change.
