@@ -61,6 +61,9 @@ fn style_body(ui: &mut Ui, set: &mut Style, sel: &mut usize, fg: [f32; 3]) -> Bt
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(130.0);
+            // The boxes of the effects that are off: a rim that shows on the dialog's ground.
+            let rim = if theme::th().light { theme::th().text_dim.gamma_multiply(0.6) } else { egui::Color32::from_rgb(100, 100, 108) };
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, rim);
             // Top to bottom as they lie on the layer.
             for k in (0..style::COUNT).rev() {
                 ui.horizontal(|ui| {
