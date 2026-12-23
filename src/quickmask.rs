@@ -57,10 +57,10 @@ impl Canvas {
         if self.qm_on {
             return;
         }
+        self.qm_on = true;
         if self.sel.is_none() {
-            self.set_selection(gpu, vec![255; (self.w * self.h) as usize], Vec::new());
+            self.sel_none(gpu);
         }
-        self.qm_on = self.sel.is_some();
     }
 
     /// Back to a normal selection with marching ants. All selected means no selection.
@@ -72,10 +72,16 @@ impl Canvas {
             self.cancel_stroke();
         }
         self.qm_on = false;
-        let Some(s) = self.sel.take() else { return };
-        if s.mask.iter().all(|&v| v == 255) {
+        if std::mem::take(&mut self.qm_blank) {
+            self.sel = None;
             return;
         }
+        if self.sel.as_ref().is_some_and(|s| s.mask.iter().all(|&v| v == 255) || s.mask.iter().all(|&v| v == 0)) {
+            // A step of its own: the strokes before it need the painted mask back first.
+            self.deselect(gpu);
+            return;
+        }
+        let Some(s) = self.sel.take() else { return };
         let outlines = crate::raster::mask_outline(&s.mask, self.w, self.h).unwrap_or_default();
         let Selection { tex, mask, .. } = s;
         self.sel = Some(Selection { tex, mask: Vec::new(), bounds: IRect::EMPTY, outlines: Vec::new() });
@@ -128,24 +134,27 @@ impl Canvas {
             pass.set_bind_group(1, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        let undo = Tex::editable(&gpu.device, "undo", r.w(), r.h(), gpu::SEL_FORMAT);
         let (x, y) = (r.x0 as u32, r.y0 as u32);
-        gpu::copy_region(&mut enc, &sel.tex.texture, (x, y), &undo.texture, (0, 0), r.w(), r.h());
+        // The first stroke on a clear film goes back to no selection at all.
+        let op = if self.qm_blank {
+            Op::SelMask { w: self.w, h: self.h, r: IRect::EMPTY, bytes: Vec::new(), outlines: Vec::new(), had: false }
+        } else {
+            let undo = Tex::editable(&gpu.device, "undo", r.w(), r.h(), gpu::SEL_FORMAT);
+            gpu::copy_region(&mut enc, &sel.tex.texture, (x, y), &undo.texture, (0, 0), r.w(), r.h());
+            Op::Sel { x, y, tex: undo }
+        };
         gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &sel.tex.texture, (x, y), r.w(), r.h());
         gpu.submit(enc);
         self.qm_sync(gpu, r);
-        self.push_history(label, vec![Op::Sel { x, y, tex: undo }]);
+        self.qm_blank = false;
+        self.push_history(label, vec![op]);
     }
 
     /// Undo and redo of a quick mask stroke, also after leaving quick mask: then the
-    /// marching ants follow. Leaving quick mask with all selected left no selection, which
-    /// counts as all selected here.
+    /// marching ants follow.
     pub(crate) fn qm_apply(&mut self, gpu: &Gpu, x: u32, y: u32, tex: Tex) -> Option<Op> {
         if x + tex.w > self.w || y + tex.h > self.h {
             return Some(Op::Sel { x, y, tex });
-        }
-        if self.sel.is_none() && !self.qm_on {
-            self.set_selection(gpu, vec![255; (self.w * self.h) as usize], Vec::new());
         }
         let Some(sel) = self.sel.as_ref() else {
             return Some(Op::Sel { x, y, tex });
@@ -159,11 +168,7 @@ impl Canvas {
         if !self.qm_on {
             let (w, h) = (self.w, self.h);
             if let Some(s) = self.sel.as_mut() {
-                if s.mask.iter().all(|&v| v == 255) {
-                    self.sel = None;
-                } else {
-                    s.outlines = crate::raster::mask_outline(&s.mask, w, h).unwrap_or_default();
-                }
+                s.outlines = crate::raster::mask_outline(&s.mask, w, h).unwrap_or_default();
             }
         }
         Some(Op::Sel { x, y, tex: cur })

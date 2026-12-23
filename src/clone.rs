@@ -15,8 +15,10 @@ pub struct Source {
     pub heal: bool,
 }
 
-/// Flag for the shader.
+/// Flags for the shader.
 pub const HEAL: u32 = 4;
+/// Tile mode: the source goes on across the edges.
+pub const WRAP: u32 = 8;
 
 pub struct CloneGpu {
     layout: wgpu::BindGroupLayout,

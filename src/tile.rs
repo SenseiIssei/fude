@@ -2,6 +2,7 @@
 //! side and a dab that crosses an edge also paints on the opposite side. Nothing is copied:
 //! the view shader wraps its lookups and each dab near an edge gets its shifted twins.
 
+use crate::canvas::{Canvas, IRect};
 use crate::gpu::StampInstance;
 
 /// Folds the dabs from `start` on into the document and adds a twin across each edge a
@@ -23,6 +24,26 @@ pub fn wrap(st: &mut Vec<StampInstance>, start: usize, w: f32, h: f32) {
                 st.push(StampInstance { pos: [s.pos[0] + dx, s.pos[1] + dy], ..s });
             }
         }
+    }
+}
+
+/// The parts of `r` as the repeating picture shows them: where each lies in the document
+/// (x, y), its place inside `r` (x, y) and its size.
+pub fn pieces(r: IRect, w: u32, h: u32) -> impl Iterator<Item = ([u32; 2], [u32; 2], [u32; 2])> {
+    let (w, h) = (w as i32, h as i32);
+    let cut = |a: i32, b: i32, n: i32| {
+        (a.div_euclid(n)..=(b - 1).div_euclid(n)).map(move |k| {
+            let (s, e) = (a.max(k * n), b.min((k + 1) * n));
+            ((s - k * n) as u32, (s - a) as u32, (e - s) as u32)
+        })
+    };
+    cut(r.y0, r.y1, h).flat_map(move |y| cut(r.x0, r.x1, w).map(move |x| ([x.0, y.0], [x.1, y.1], [x.2, y.2])))
+}
+
+impl Canvas {
+    /// Where a point of the repeating picture lies in the document.
+    pub fn fold(&self, d: [f32; 2]) -> [f32; 2] {
+        if self.wrap { [d[0].rem_euclid(self.w as f32), d[1].rem_euclid(self.h as f32)] } else { d }
     }
 }
 

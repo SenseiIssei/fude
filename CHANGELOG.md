@@ -25,12 +25,14 @@
   one. They are saved in the .fude file with the perspective guide, and every change can
   be undone. "Strokes follow perspective and assistants" turns snapping off.
 - Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
-  every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
-  the Krita set now, as in Krita.
+  every side and strokes wrap over the edges, with every brush, dual brushes, smudging,
+  the clone stamp and the healing brush too. Fill, magic wand and colour picker work in the
+  repeated pictures as well. The magic wand has no key in the Krita set now, as in Krita.
 - Second view (View menu): the picture twice side by side, each pane with its own zoom,
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and
-  strokes painted in quick mask, also after leaving it.
+  strokes painted in quick mask, also after leaving it. Undoing a crop, another picture or
+  canvas size, a turn or a free transform brings the selection back too.
 - Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
   keep the same offset. The healing brush lets the copy take on the colour and light of the
   spot it covers, so a blemish disappears without a patch.
@@ -191,6 +193,15 @@
   on the canvas, as needed.
 - A smudge that started over the right or bottom edge of the picture could leave thin
   see-through stripes there.
+- Redoing Flatten image, Merge visible and Ungroup and then undoing again puts the layers
+  back in their old order, however often you go back and forth.
+- A new picture no longer starts with the ruler guides, the perspective guide and the
+  symmetry centre of the one before.
+- Applying a mask to a layer without one, moving a layer that has no pixels, and filling
+  outside the selection say why nothing happens.
+- An export that finished while the document was still being saved allowed a second save to
+  write to the same file at the same time. A save that ended after another picture was
+  opened no longer counts for that one.
 
 ## 0.2.0 (17 December 2026)
 

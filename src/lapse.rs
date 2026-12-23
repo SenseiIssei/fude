@@ -42,6 +42,9 @@ pub(crate) const SWAP: u8 = 9;
 const TONE: u8 = 10;
 const PROFILE: u8 = 11;
 
+/// Bit in how a smudge copies: in tile mode.
+const TILED: u8 = 4;
+
 pub(crate) fn is_stroke(kind: u8) -> bool {
     matches!(kind, STROKE | SMUDGE | TONE)
 }
@@ -555,7 +558,8 @@ impl Canvas {
             Some((strength, paint, clone)) => {
                 put_f(&mut head, &[strength]);
                 put_f(&mut head, &paint);
-                head.push(clone.map_or(0, |c| 1 + c.heal as u8));
+                // The dabs are noted as the pen made them, so tile mode has to be known.
+                head.push(clone.map_or(0, |c| 1 + c.heal as u8) | if self.wrap { TILED } else { 0 });
                 put_f(&mut head, &clone.map_or([0.0; 2], |c| c.offset));
                 SMUDGE
             }
@@ -925,6 +929,8 @@ impl Replay {
                 };
             }
             STROKE | SMUDGE | TONE => {
+                // Painted dabs were noted with their twins across the edges.
+                self.canvas.wrap = false;
                 let (n, count) = (take_u32(b)?, take_u32(b)? as usize);
                 let i = self.layer(b)?;
                 let c = &mut self.canvas;
@@ -963,7 +969,9 @@ impl Replay {
                         c.edit_mask = false;
                         let [strength] = floats(b)?;
                         let wet = floats(b)?;
-                        let clone = take(b, 1)?[0];
+                        let how = take(b, 1)?[0];
+                        let clone = how & !TILED;
+                        c.wrap = how & TILED != 0;
                         let offset = floats(b)?;
                         paint(self, b)?;
                         self.canvas.begin_smudge(gpu, strength, wet, (clone > 0).then_some(Source { offset, heal: clone > 1 }))

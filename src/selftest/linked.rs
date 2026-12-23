@@ -27,7 +27,7 @@ impl App {
         None
     }
 
-    fn settled(&mut self) -> bool {
+    pub(super) fn settled(&mut self) -> bool {
         self.wait_until(|a| a.canvas.file_layers().all(|(_, f)| !f.stale && stamp(&f.path).is_none_or(|s| s == f.stamp))).is_some()
     }
 

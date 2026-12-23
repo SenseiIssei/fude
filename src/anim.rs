@@ -20,6 +20,9 @@ pub const MAX_FRAMES: u32 = 10_000;
 /// Video memory for drawings kept ready while playing.
 const PLAY_BUDGET: u64 = 64 * 1024 * 1024;
 
+/// Why animated layers are not merged.
+pub const ONE_FRAME: &str = "Merging would keep only the frame shown. Stop animating the layer first (timeline)";
+
 const NOT_ANIMATED: &str = "This layer has no frames yet. New frame makes it an animated layer";
 
 static NEXT_KEY: AtomicU32 = AtomicU32::new(1);
@@ -63,6 +66,11 @@ impl Track {
     /// For a copy of the layer: the same drawings, the shown one still to be packed.
     pub(crate) fn copied(&self) -> Self {
         Self { live_rev: u64::MAX, ..self.clone() }
+    }
+
+    /// Memory of the drawings, each counted by its share.
+    pub fn bytes(&self) -> u64 {
+        self.keys.iter().map(|k| 24 + share(&k.cel)).sum()
     }
 
     /// Whether key `id` is being worked on and newer than its packed copy.
@@ -178,9 +186,14 @@ struct TrackState {
 impl AnimState {
     /// Packed drawings, each counted by its share: most are also in the timeline.
     pub fn bytes(&self) -> u64 {
-        let keys = self.tracks.iter().filter_map(|t| t.track.as_ref()).flat_map(|t| t.keys.iter());
-        64 + keys.map(|k| 24 + k.cel.bytes() / Arc::strong_count(&k.cel).max(1) as u64).sum::<u64>()
+        let still = |t: &TrackState| t.still.as_ref().map_or(0, share);
+        64 + self.tracks.iter().map(|t| still(t) + t.track.as_ref().map_or(0, |t| t.bytes())).sum::<u64>()
     }
+}
+
+/// A packed drawing's part of its memory when several places hold on to it.
+fn share(c: &Arc<Cel>) -> u64 {
+    c.bytes() / Arc::strong_count(c).max(1) as u64
 }
 
 /// Timeline commands, all on the active layer.
@@ -408,9 +421,14 @@ impl Canvas {
             let is = |c: &Arc<Cel>| cel.as_ref().is_some_and(|x| Arc::ptr_eq(x, c));
             match (&mut l.track, &t.still) {
                 (Some(new), _) => {
-                    let keep = |k: &&Key| is(&k.cel);
-                    let same = new.keys.iter().filter(keep).find(|k| k.id == id).or_else(|| new.keys.iter().find(keep));
-                    new.live = same.map_or(0, |k| k.id);
+                    // The drawing in the texture stays. What a step did to its pixels has an
+                    // op of its own, which may come before or after this one, so its packed
+                    // copy is the one from right now and never the one from the step.
+                    let same = new.keys.iter().position(|k| k.id == id).or_else(|| new.keys.iter().position(|k| is(&k.cel)));
+                    if let (Some(k), Some(c)) = (same, &cel) {
+                        new.keys[k].cel = c.clone();
+                    }
+                    new.live = same.map_or(0, |k| new.keys[k].id);
                     new.live_rev = l.rev;
                 }
                 (None, Some(c)) if !is(c) => {
@@ -429,8 +447,9 @@ impl Canvas {
 
     /// After undo or redo: shows the current frame's drawings and returns the frame.
     pub(crate) fn anim_sync(&mut self, gpu: &Gpu) -> u32 {
-        self.anim_show(gpu, &mut Ready::default(), 0);
-        self.anim.as_ref().map_or(0, |a| a.frame)
+        let f = self.anim.as_ref().map_or(0, |a| a.frame);
+        self.anim_goto(gpu, f);
+        f
     }
 
     /// Sets the range that plays, or the frame rate, as one undo step.

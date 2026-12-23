@@ -513,6 +513,8 @@ pub struct SaveResult {
     pub path: Option<PathBuf>,
     pub revision: u64,
     pub recovery: bool,
+    /// An export, not the document's own file.
+    pub export: bool,
 }
 
 /// The liquify window's state: the warp so far and the brush.
@@ -704,7 +706,7 @@ pub struct App {
     rkey: bool,
     pub(crate) save_tx: mpsc::Sender<SaveResult>,
     pub(crate) save_rx: mpsc::Receiver<SaveResult>,
-    saving: bool,
+    pub(crate) saving: bool,
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
     last_busy: Instant,
@@ -1515,6 +1517,7 @@ impl App {
 
     /// Selects by colour around a document point, combined with the current selection.
     pub(crate) fn magic_wand(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
         let px = if self.wand_merged || self.canvas.active_no_pixels() {
             self.canvas.read_composite(&mut self.gpu)
@@ -1790,6 +1793,10 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        // These draw one shape where it is dragged; only dabs go on across the edges.
+        if self.canvas.wrap && self.canvas.fold(d) != d && matches!(tool, Tool::LassoFill | Tool::Shape | Tool::Gradient) {
+            self.say("In tile mode this tool works in the middle picture");
+        }
         match tool {
             t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) => {
                 let erase = t == Tool::Eraser;
@@ -1904,7 +1911,10 @@ impl App {
                 self.drag = Drag::Pick;
             }
             Tool::Move => {
-                if let Some(l) = self.canvas.active_layer() {
+                if !self.canvas.moves() {
+                    self.say(self.no_pixels_msg());
+                    self.drag_src = None;
+                } else if let Some(l) = self.canvas.active_layer() {
                     self.drag = Drag::Move { start: d, id: l.id };
                     self.canvas.move_offset = Some((l.id, [0, 0]));
                 }
@@ -2279,6 +2289,7 @@ impl App {
     }
 
     fn pick(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let merged = self.pick_merged || self.canvas.active_no_pixels();
         if let Some(c) = self.canvas.pick(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, merged) {
             if c[3] > 0.0 {
@@ -2288,12 +2299,14 @@ impl App {
     }
 
     pub(crate) fn flood_fill(&mut self, d: [f32; 2]) {
+        let d = self.canvas.fold(d);
         let (x, y) = (d[0].floor() as i32, d[1].floor() as i32);
         if x < 0 || y < 0 || x >= self.canvas.w as i32 || y >= self.canvas.h as i32 {
             return;
         }
         if let Some(s) = &self.canvas.sel {
             if s.mask[(y as u32 * self.canvas.w + x as u32) as usize] == 0 {
+                self.say("Click inside the selection to fill it");
                 return;
             }
         }
@@ -2925,8 +2938,26 @@ impl App {
         }
         // Quick mask: the film is the only thing being edited; filters would change the
         // layer behind it, limited by a selection that is half visible.
-        if self.canvas.qm_on && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate) {
-            self.say("Filters and liquify do not work in quick mask. Q goes back");
+        if self.canvas.qm_on
+            && matches!(
+                a,
+                Action::Filter(_)
+                    | Action::Liquify
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::Tint(_)
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Cut
+                    | Action::Transform
+                    | Action::FlipLayerH
+                    | Action::FlipLayerV
+            )
+        {
+            self.say("Quick mask only paints the selection. Q goes back to the layer");
             return;
         }
         // A group has no pixels of its own to change.
@@ -3198,6 +3229,7 @@ impl App {
                     }
                 }
             }
+            Action::MergeVisible | Action::FlattenImage if (0..self.canvas.layers.len()).any(|i| self.canvas.layers[i].track.is_some() && (a == Action::FlattenImage || self.canvas.shows(i))) => self.say(crate::anim::ONE_FRAME),
             Action::MergeVisible => {
                 if self.canvas.merge_visible(&mut self.gpu) {
                     self.say("Visible layers merged");
@@ -3433,8 +3465,9 @@ impl App {
             }
             Action::RestoreRecovery => {
                 let p = settings::recovery_path();
-                match io::load_fude_ext(&p) {
-                    Ok((doc, ext)) => {
+                match io::load_fude_ext(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
+                    Ok((mut doc, ext)) => {
+                        crate::files::find_files(&mut doc, &p);
                         self.load_doc(doc);
                         self.load_guides_chunk(&ext);
                         self.path = None;
@@ -3465,6 +3498,8 @@ impl App {
             Action::ApplyMask => {
                 if self.canvas.apply_layer_mask(&mut self.gpu) {
                     self.say("Mask applied to the pixels");
+                } else {
+                    self.say("This layer has no mask to apply");
                 }
             }
             Action::InvertMask => {
@@ -3785,6 +3820,9 @@ impl App {
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
+        // So do guides and the centre of symmetry.
+        self.guides.clear();
+        (self.persp, self.sym_center) = (0, None);
         self.vector.forget();
         if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
@@ -4194,8 +4232,8 @@ impl App {
             let r = io::save_fude_ext(&path, &doc, &ext);
             drop(doc);
             let res = match r {
-                Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery },
-                Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery },
+                Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery, export: false },
+                Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery, export: false },
             };
             let _ = tx.send(res);
             window.request_redraw();
@@ -4240,7 +4278,7 @@ impl App {
                 Ok(left) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
-            let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });
+            let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true, export: true });
             window.request_redraw();
         });
     }
@@ -4249,10 +4287,12 @@ impl App {
         self.tend_files();
         self.tend_vector();
         while let Ok(r) = self.save_rx.try_recv() {
-            if r.path.is_some() || !r.ok {
+            // An export that ends says nothing about a save still being written.
+            if !r.export {
                 self.saving = false;
             }
-            if r.ok && !r.recovery {
+            // Another document may be open by now.
+            if r.ok && !r.recovery && r.path == self.path {
                 self.saved_revision = r.revision;
                 let _ = std::fs::remove_file(settings::recovery_path());
             }

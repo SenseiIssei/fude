@@ -27,6 +27,7 @@ override DEPTH: u32 = 0u;
 const HAS_SEL: u32 = 1u;
 const LOCK_ALPHA: u32 = 2u;
 const HEAL: u32 = 4u;
+const WRAP: u32 = 8u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tmp_tex: texture_2d<f32>;
@@ -42,6 +43,9 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 
 fn orig(p: vec2<i32>) -> vec4<f32> {
     let d = vec2<i32>(textureDimensions(orig_tex));
+    if ((u.flags & WRAP) != 0u) {
+        return textureLoad(orig_tex, ((p % d) + d) % d, 0);
+    }
     return textureLoad(orig_tex, clamp(p, vec2(0), d - 1), 0);
 }
 

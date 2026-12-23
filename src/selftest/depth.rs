@@ -427,6 +427,20 @@ impl App {
             &format!("{}: a colour fill is exact ({colour:?}), a gradient fill over 2% has {n} steps; in 8 bit {:.1} steps off, undo is exact ({back})", d.name(), low * 255.0),
         );
 
+        // The selection has nothing to do with the depth: it stays.
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let half: Vec<u8> = (0..w * h).map(|k| if k % w < w / 2 { 255 } else { 0 }).collect();
+        self.set_selection_mask(half, crate::raster::SelMode::Replace);
+        let had = self.canvas.sel.as_ref().map(|s| s.bounds);
+        let _ = self.canvas.convert_depth(&mut self.gpu, Depth::U8);
+        let kept = self.canvas.sel.as_ref().map(|s| s.bounds);
+        self.actions.push(Action::Undo);
+        self.test_frame();
+        let after = self.canvas.sel.as_ref().map(|s| s.bounds);
+        self.actions.push(Action::Deselect);
+        self.test_frame();
+        check(r, had.is_some() && kept == had && after == had, &format!("{}: the selection survives a change of the bit depth and its undo", d.name()));
+
         // Brush tips and patterns made from the picture: straight 8 bit, also where it is
         // half clear.
         let mut same = true;

@@ -637,7 +637,10 @@ impl Op {
             Op::Pixels { tex, .. } | Op::Sel { tex, .. } => tex.bytes(),
             Op::SelMask { bytes, outlines, .. } => bytes.len() as u64 + outlines.iter().map(|o| o.len() as u64 * 8).sum::<u64>() + 64,
             Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
-            Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
+            Op::Insert { layer, .. } => {
+                let (mask, fill, track) = (layer.mask.as_ref(), layer.fill.as_ref(), layer.track.as_ref());
+                layer.tex.bytes() + mask.map_or(0, |m| m.bytes()) + fill.map_or(0, |f| f.bytes()) + track.map_or(0, |t| t.bytes())
+            }
             Op::Anim(s) => s.bytes(),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
             Op::Depth { texs, .. } => texs.iter().map(|(_, t, _)| t.bytes()).sum(),
@@ -686,6 +689,8 @@ pub struct Canvas {
     pub(crate) stroke: Option<ActiveStroke>,
     /// Quick mask: strokes paint the selection, shown as a red film.
     pub qm_on: bool,
+    /// The film stands for no selection at all: all of it is clear.
+    pub(crate) qm_blank: bool,
     pub(crate) qm_pipe: Option<crate::quickmask::QmPipe>,
     /// Radial symmetry for the stroke: axis count and centre.
     pub radial: Option<(u32, [f32; 2])>,
@@ -793,6 +798,7 @@ impl Canvas {
             sel: None,
             stroke: None,
             qm_on: false,
+            qm_blank: false,
             qm_pipe: None,
             radial: None,
             assists: Vec::new(),
@@ -1250,6 +1256,9 @@ impl Canvas {
         self.w = w;
         self.h = h;
         self.sel = None;
+        (self.qm_on, self.qm_blank) = (false, false);
+        // Fill layers have no pixels whose change would tell their effects to follow.
+        self.layers.iter_mut().filter_map(|l| l.style.as_mut()).for_each(|s| s.free());
         self.mask = Tex::new(
             &gpu.device,
             "stroke mask",
@@ -1335,8 +1344,10 @@ impl Canvas {
                 old_masks.push((l.id, m));
             }
         }
+        // The selection goes first, so undo brings it back once the size is right again.
+        let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, w, h);
-        let mut ops = vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }];
+        ops.push(Op::Resize { w: ow, h: oh, texs: old, masks: old_masks });
         ops.extend(frames);
         if offset.is_none() {
             let k = ((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt();
@@ -1344,9 +1355,13 @@ impl Canvas {
             ops.extend(self.scale_fills(gpu, k));
         }
         let (kx, ky) = (w as f32 / ow as f32, h as f32 / oh as f32);
+        if let Some([dx, dy]) = offset {
+            ops.extend(self.shift_fills(gpu, [dx as f32, dy as f32]));
+        }
+        ops.extend(self.map_assists(&|p| offset.map_or([p[0] * kx, p[1] * ky], |o| [p[0] + o[0] as f32, p[1] + o[1] as f32])));
         ops.extend(match offset {
-            Some([dx, dy]) => self.map_sources(gpu, |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
-            None => self.map_sources(gpu, |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
+            Some([dx, dy]) => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
+            None => self.map_sources(gpu, IRect::full(ow, oh), |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
         });
         self.push_history(label, ops);
     }
@@ -1419,10 +1434,11 @@ impl Canvas {
                 old_masks.push((l.id, old));
             }
         }
+        let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, nw as u32, nh as u32);
-        let mut ops = vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks }];
+        ops.push(Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks });
         ops.extend(frames);
-        ops.extend(self.turn_fills(gpu, how));
+        ops.extend(self.turn_fills(gpu, how, ow as f32, oh as f32));
         let (fw, fh) = (ow as f32, oh as f32);
         let turn = |p: [f32; 2]| match how {
             1 => [fh - p[1], p[0]],
@@ -1431,7 +1447,8 @@ impl Canvas {
             4 => [fw - p[0], p[1]],
             _ => [p[0], fh - p[1]],
         };
-        ops.extend(self.map_sources(gpu, |_| true, &turn, None));
+        ops.extend(self.map_sources(gpu, IRect::full(ow as u32, oh as u32), |_| true, &turn, None));
+        ops.extend(self.map_assists(&turn));
         self.push_history(label, ops);
     }
 
@@ -1517,7 +1534,6 @@ impl Canvas {
                 inv.push(i);
             }
         }
-        inv.reverse();
         let frame = self.anim_sync(gpu);
         self.redo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
@@ -1536,7 +1552,6 @@ impl Canvas {
                 inv.push(i);
             }
         }
-        inv.reverse();
         let frame = self.anim_sync(gpu);
         self.undo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
@@ -2055,13 +2070,16 @@ impl Canvas {
             return Err("No layer");
         }
         if self.layers[i].group {
+            if self.layers[self.block_start(i)..i].iter().any(|l| l.track.is_some()) {
+                return Err(crate::anim::ONE_FRAME);
+            }
             return self.flatten_group(gpu);
         }
         if i == 0 || self.layers[i - 1].group || self.layers[i - 1].parent != self.layers[i].parent {
             return Err("Nothing below this layer in its group to merge into");
         }
         if self.layers[i].track.is_some() || self.layers[i - 1].track.is_some() {
-            return Err("Merging would keep only the frame shown. Stop animating the layer first (timeline)");
+            return Err(crate::anim::ONE_FRAME);
         }
         if self.layers[i - 1].adjust.is_some() {
             return Err("The layer below is an adjustment layer; it has no pixels to merge into");
@@ -2280,9 +2298,10 @@ impl Canvas {
     /// The second tip's dabs of a dual brush, drained from `stamps`.
     pub fn add_second(&mut self, stamps: &mut Vec<StampInstance>) {
         let radial = self.radial;
+        let wrap = self.wrap.then_some([self.w as f32, self.h as f32]);
         match self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
             Some(d) => {
-                let start = d.add(stamps, radial);
+                let start = d.add(stamps, radial, wrap);
                 if let Some(l) = self.lapse.as_mut() {
                     l.second_dabs(&d.pending[start..]);
                 }
@@ -2302,7 +2321,10 @@ impl Canvas {
         let lock = self.layers[i].lock_alpha;
         let Some(sm) = st.smudge.as_mut() else { return };
         let mut dirty = IRect::EMPTY;
-        for chunk in stamps.chunks(200) {
+        let wrap = self.wrap;
+        // A dab, and in tile mode its twins across the edges.
+        let mut twins: Vec<StampInstance> = Vec::new();
+        for chunk in stamps.chunks(if wrap { 50 } else { 200 }) {
             let mut enc = gpu.encoder("smudge");
             for s in chunk {
                 let delta = match sm.clone {
@@ -2312,56 +2334,67 @@ impl Canvas {
                         [s.pos[0] - last[0], s.pos[1] - last[1]]
                     }
                 };
-                let mut dab = IRect::EMPTY;
-                dab.add_circle(s.pos[0], s.pos[1], s.radius);
-                let mut dab = dab.intersect(&full);
-                if let Some(b) = sel_bounds {
-                    dab = dab.intersect(&b);
+                let paint = crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius);
+                twins.clear();
+                twins.push(*s);
+                if wrap {
+                    crate::tile::wrap(&mut twins, 0, self.w as f32, self.h as f32);
                 }
-                if dab.is_empty() || s.flow <= 0.0 {
-                    continue;
-                }
-                // Room around the dab for the pixels it pulls in (a clone reads orig instead).
-                let reach = if sm.clone.is_some() { 2 } else { delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2 };
-                let src = IRect::new(dab.x0 - reach, dab.y0 - reach, dab.x1 + reach, dab.y1 + reach).intersect(&full);
-                let need = src.w().max(src.h());
-                if need > sm.tmp_size {
-                    sm.tmp_size = need.next_power_of_two().min(gpu.max_tex);
-                    sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size, self.depth);
-                }
-                let (cw, ch) = (src.w().min(sm.tmp_size), src.h().min(sm.tmp_size));
-                let layer = &self.layers[i];
-                gpu::copy_region(&mut enc, &layer.tex.texture, (src.x0 as u32, src.y0 as u32), &sm.tmp.texture, (0, 0), cw, ch);
-                let u = gpu::SmudgeUniform {
-                    pos: s.pos,
-                    delta,
-                    radius: s.radius,
-                    roundness: s.roundness,
-                    angle: s.angle,
-                    hardness: s.hardness,
-                    strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
-                    flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 },
-                    origin: [src.x0, src.y0],
-                    paint: crate::dynamics::wet_paint(sm.paint, &mut sm.travel, delta, s.radius),
-                    size: [cw as i32, ch as i32],
-                    pad: [0; 2],
-                };
-                if sm.clone.is_some() {
-                    let sel = self.sel.as_ref().map(|s| &s.tex.view);
-                    crate::clone::dab(gpu, self.depth, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                for s in &twins {
+                    let mut dab = IRect::EMPTY;
+                    dab.add_circle(s.pos[0], s.pos[1], s.radius);
+                    let mut dab = dab.intersect(&full);
+                    if let Some(b) = sel_bounds {
+                        dab = dab.intersect(&b);
+                    }
+                    if dab.is_empty() || s.flow <= 0.0 {
+                        continue;
+                    }
+                    // Room around the dab for the pixels it pulls in (a clone reads orig instead).
+                    let reach = if sm.clone.is_some() { 2 } else { delta[0].abs().max(delta[1].abs()).ceil() as i32 + 2 };
+                    let src = IRect::new(dab.x0 - reach, dab.y0 - reach, dab.x1 + reach, dab.y1 + reach);
+                    let src = if wrap { src } else { src.intersect(&full) };
+                    let need = src.w().max(src.h());
+                    if need > sm.tmp_size {
+                        sm.tmp_size = need.next_power_of_two().min(gpu.max_tex);
+                        sm.tmp = Tex::layer(&gpu.device, "smudge dab", sm.tmp_size, sm.tmp_size, self.depth);
+                    }
+                    let (cw, ch) = (src.w().min(sm.tmp_size), src.h().min(sm.tmp_size));
+                    let layer = &self.layers[i];
+                    for (from, to, n) in crate::tile::pieces(IRect::new(src.x0, src.y0, src.x0 + cw as i32, src.y0 + ch as i32), self.w, self.h) {
+                        gpu::copy_region(&mut enc, &layer.tex.texture, (from[0], from[1]), &sm.tmp.texture, (to[0], to[1]), n[0], n[1]);
+                    }
+                    let u = gpu::SmudgeUniform {
+                        pos: s.pos,
+                        delta,
+                        radius: s.radius,
+                        roundness: s.roundness,
+                        angle: s.angle,
+                        hardness: s.hardness,
+                        strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
+                        flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 } | if wrap { crate::clone::WRAP } else { 0 },
+                        origin: [src.x0, src.y0],
+                        paint,
+                        size: [cw as i32, ch as i32],
+                        pad: [0; 2],
+                    };
+                    if sm.clone.is_some() {
+                        let sel = self.sel.as_ref().map(|s| &s.tex.view);
+                        crate::clone::dab(gpu, self.depth, &mut enc, &layer.tex.view, &sm.tmp.view, sel, &sm.orig.view, &u, [dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h()]);
+                        dirty = dirty.union(&dab);
+                        continue;
+                    }
+                    let off = gpu.arena.push(&u);
+                    let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
+                    let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
+                    let mut pass = gpu::load_pass(&mut enc, &layer.tex.view, "smudge");
+                    pass.set_pipeline(&gpu.pipes(self.depth).smudge);
+                    pass.set_bind_group(0, &bind, &[off]);
+                    pass.set_scissor_rect(dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h());
+                    pass.draw(0..3, 0..1);
+                    drop(pass);
                     dirty = dirty.union(&dab);
-                    continue;
                 }
-                let off = gpu.arena.push(&u);
-                let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
-                let bind = gpu.pair_bind::<gpu::SmudgeUniform>(&sm.tmp.view, sel);
-                let mut pass = gpu::load_pass(&mut enc, &layer.tex.view, "smudge");
-                pass.set_pipeline(&gpu.pipes(self.depth).smudge);
-                pass.set_bind_group(0, &bind, &[off]);
-                pass.set_scissor_rect(dab.x0 as u32, dab.y0 as u32, dab.w(), dab.h());
-                pass.draw(0..3, 0..1);
-                drop(pass);
-                dirty = dirty.union(&dab);
             }
             gpu.submit(enc);
         }
@@ -2849,6 +2882,11 @@ impl Canvas {
 
     // ---------- move ----------
 
+    /// Whether the move tool has pixels to move in the active layer or group.
+    pub fn moves(&self) -> bool {
+        self.active < self.layers.len() && (self.block_start(self.active)..=self.active).any(|j| self.layers[j].pixels())
+    }
+
     pub fn commit_move(&mut self, gpu: &mut Gpu) {
         let Some((id, off)) = self.move_offset.take() else { return };
         self.full_dirty = true;
@@ -2898,7 +2936,7 @@ impl Canvas {
         }
         drop(tmp);
         let ids: Vec<u64> = (self.block_start(top)..=top).map(|j| self.layers[j].id).collect();
-        snaps.extend(self.map_sources(gpu, |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
+        snaps.extend(self.map_sources(gpu, self.full(), |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
         self.push_history(label, snaps);
     }
 
@@ -3347,7 +3385,7 @@ impl Canvas {
         gpu::copy_region(&mut enc, &scratch.texture, (r.x0 as u32, r.y0 as u32), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
         gpu.submit(enc);
         self.layers[i].rev += 1;
-        self.push_history("Transform", vec![snap]);
+        let mut ops = vec![snap];
         // The selection follows the pixels: every document pixel the transform covers
         // looks up where it came from in the lifted part of the old selection.
         match &x.sel_mask {
@@ -3366,13 +3404,16 @@ impl Canvas {
                         }
                     }
                 }
-                match raster::mask_outline(&mask, w, h) {
-                    Some(o) => self.set_selection(gpu, mask, o),
-                    None => self.sel = None,
-                }
+                let outlines = raster::mask_outline(&mask, w, h).unwrap_or_default();
+                ops.extend(self.sel_op(Some(&mask)));
+                self.set_selection(gpu, mask, outlines);
             }
-            None => self.sel = None,
+            None => {
+                ops.extend(self.sel_op(None));
+                self.sel = None;
+            }
         }
+        self.push_history("Transform", ops);
     }
 
     pub fn cancel_transform(&mut self) {

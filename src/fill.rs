@@ -241,7 +241,8 @@ impl Fill {
     }
 
     /// Turns or mirrors the fill with the picture (`Canvas::reorient`).
-    fn reorient(&mut self, how: u8) {
+    /// `w`, `h`: the picture's size before.
+    fn reorient(&mut self, how: u8, w: f32, h: f32) {
         let turn = |a: f32| {
             let a = match how {
                 1 => a - 90.0,
@@ -267,8 +268,20 @@ impl Fill {
                 // Mirrored, an angle gradient runs round the other way.
                 g.reverse ^= g.shape == 2 && how >= 4;
             }
-            Fill::Pattern(p) if how < 4 => p.angle = turn(p.angle),
-            Fill::Pattern(_) => {}
+            // A tile cannot be mirrored, but it goes on starting at the same spot.
+            Fill::Pattern(p) => {
+                if how < 4 {
+                    p.angle = turn(p.angle);
+                }
+                let [x, y] = p.offset;
+                p.offset = match how {
+                    1 => [h - y, x],
+                    2 => [w - x, h - y],
+                    3 => [y, w - x],
+                    4 => [w - x, y],
+                    _ => [x, h - y],
+                };
+            }
         }
     }
 
@@ -431,8 +444,18 @@ impl Canvas {
     }
 
     /// Turns every fill with the picture; returns the steps that undo it.
-    pub(crate) fn turn_fills(&mut self, gpu: &Gpu, how: u8) -> Vec<Op> {
-        self.change_fills(gpu, |f| f.reorient(how))
+    pub(crate) fn turn_fills(&mut self, gpu: &Gpu, how: u8, w: f32, h: f32) -> Vec<Op> {
+        self.change_fills(gpu, |f| f.reorient(how, w, h))
+    }
+
+    /// Patterns move along when the picture gets another edge, so they stay under the
+    /// paint they were under.
+    pub(crate) fn shift_fills(&mut self, gpu: &Gpu, by: [f32; 2]) -> Vec<Op> {
+        self.change_fills(gpu, |f| {
+            if let Fill::Pattern(p) = f {
+                p.offset = [p.offset[0] + by[0], p.offset[1] + by[1]];
+            }
+        })
     }
 
     /// Scales patterns with the picture (gradients follow its size anyway).
@@ -569,10 +592,26 @@ mod tests {
         assert!(at(&f, 0.0, 30.0).abs() < 1e-5 && (at(&f, 200.0, 30.0) - 1.0).abs() < 1e-5);
         // Turned right by 90 degrees it runs down, and four turns change nothing.
         let first = f.clone();
-        f.reorient(1);
+        f.reorient(1, 200.0, 100.0);
         assert!(matches!(&f, Fill::Gradient(g) if g.angle == -90.0));
-        (0..3).for_each(|_| f.reorient(1));
+        [(100.0, 200.0), (200.0, 100.0), (100.0, 200.0)].iter().for_each(|&(w, h)| f.reorient(1, w, h));
         assert_eq!(f, first);
+        // A pattern turns around the same spot of the picture, also mirrored twice.
+        for (how, n) in [(1, 4), (2, 2), (3, 4), (4, 2), (5, 2)] {
+            let mut p = Fill::new(2, [0.0; 3], [1.0; 3]);
+            if let Fill::Pattern(p) = &mut p {
+                p.offset = [30.0, 10.0];
+            }
+            let first = p.clone();
+            let (mut w, mut h) = (200.0, 100.0);
+            for _ in 0..n {
+                p.reorient(how, w, h);
+                if how == 1 || how == 3 {
+                    (w, h) = (h, w);
+                }
+            }
+            assert_eq!(p, first, "{how}");
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ mod lapse;
 mod lapsefuzz;
 mod linked;
 mod parity;
+mod seams;
 mod styles;
 mod vectors;
 
@@ -41,7 +42,7 @@ fn set_frame_size(w: u32, h: u32) {
 
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
 // documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
-// shape layers, 5 colour profiles, 6 animation, 7 the time lapse. The parts need nothing
+// shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together. The parts need nothing
 // from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -297,6 +298,9 @@ impl App {
         }
         if part(7) {
             self.time_lapse(dir, &mut r, &mut check);
+        }
+        if part(8) {
+            self.seams(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
