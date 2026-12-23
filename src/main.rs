@@ -3,10 +3,12 @@
 //! Fude: a lean, low latency painting app for pen tablets.
 
 mod abr;
+mod abr_presets;
 mod adjust;
 mod clone;
 mod ora;
 mod zip;
+mod dual;
 mod dynamics;
 mod app;
 mod brush;

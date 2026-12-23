@@ -58,7 +58,7 @@ Every pen sample goes straight into the frame: from the input event to the finis
   <img src="docs/readme/features-light.svg" alt="Pressure and tilt, your pen tablet, layers and masks, PSD in and out, select and transform, quiet when idle" width="100%">
 </picture>
 
-- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, paper grain, scatter and jitter, your own tip images, a stabiliser and a pulled string stabiliser, and a mirror mode.
+- **Brushes** with pressure and tilt: pencil, ink pen, fine liner, round, soft, airbrush, marker, calligraphy, chalk, watercolour, bristle paint, spray, smudge and blender. Tip shapes, dual brushes, paper textures with nine modes, scatter and jitter, your own tip images, a stabiliser and a pulled string stabiliser, and a mirror mode.
 - **Pen tablets** through Wintab (full pressure range, often 8192 levels) and Windows Ink, a pressure curve editor, a left-handed mode for tablets turned 180°, the pen button mapped to pan, eyedropper, eraser or rotate.
 - **Layers** with groups, 14 blend modes, opacity, alpha lock, clipping masks and layer masks.
 - **Adjustment layers** that change nothing for good: levels, curves, hue and saturation, brightness and contrast, invert, posterize, gradient map and black and white, each with its own mask.

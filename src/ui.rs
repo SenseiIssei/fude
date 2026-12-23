@@ -1983,7 +1983,7 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Paper grain");
+            ui.label("Texture depth").tip("How strongly the paper texture shows; 0 turns it off");
             pct_slider(ui, &mut b.grain, "");
             ui.end_row();
             ui.label("Texture");
@@ -2000,7 +2000,8 @@ Right click removes it" } else { "" };
                 }
             });
             ui.end_row();
-            ui.label("Grain scale");
+            crate::dual::texture_rows(ui, b);
+            ui.label("Texture size");
             ui.add(egui::Slider::new(&mut b.grain_scale, 0.5..=20.0).logarithmic(true).max_decimals(1));
             ui.end_row();
             ui.label("Scatter");
@@ -2015,6 +2016,7 @@ Right click removes it" } else { "" };
             ui.label("Stabilizer");
             pct_slider(ui, &mut b.smoothing, "");
             ui.end_row();
+            crate::dual::dual_rows(ui, b);
         });
         ui.horizontal(|ui| {
             if ui.button("Define tip").tip("The selected part of the picture becomes the tip (dark paints)").clicked() {

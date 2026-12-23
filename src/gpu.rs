@@ -135,6 +135,8 @@ pub struct Gpu {
     pub clone_gpu: std::cell::OnceCell<crate::clone::CloneGpu>,
     /// Dodge, burn and sponge pipeline, made the first time one paints.
     pub tone_gpu: std::cell::OnceCell<crate::tone::ToneGpu>,
+    /// Second tip of dual brushes, made the first time one paints.
+    pub dual_gpu: std::cell::OnceCell<crate::dual::DualGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -249,8 +251,13 @@ pub struct StampGlobals {
     pub tip: u32,
     /// 0: built-in noise grain, 1: the paper texture.
     pub paper: u32,
-    pub pad: [u32; 2],
+    /// How the texture cuts in (dual.rs, `MODES`), and whether it is inverted.
+    pub grain_mode: u32,
+    pub grain_invert: u32,
 }
+
+/// The stamp shader with the texture modes it uses.
+pub const STAMP_WGSL: &str = concat!(include_str!("shaders/texmode.wgsl"), include_str!("shaders/stamp.wgsl"));
 
 /// Size of the brush tip texture (square, one byte per pixel).
 pub const TIP_SIZE: u32 = 128;
@@ -473,7 +480,7 @@ impl Gpu {
         // Stamps
         let stamp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stamp"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stamp.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(STAMP_WGSL.into()),
         });
         let stamp_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stamp"),
@@ -698,6 +705,7 @@ impl Gpu {
             dynamics: std::cell::OnceCell::new(),
             clone_gpu: std::cell::OnceCell::new(),
             tone_gpu: std::cell::OnceCell::new(),
+            dual_gpu: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

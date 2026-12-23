@@ -1325,51 +1325,6 @@ impl App {
         }).unwrap_or(dir)
     }
 
-    /// Adds every picture tip in an .abr file as a brush preset and picks the first.
-    /// Returns how many came in.
-    pub(crate) fn import_abr(&mut self, path: &std::path::Path) -> usize {
-        let bytes = match std::fs::metadata(path) {
-            Ok(m) if m.len() > 512 << 20 => Err("the file is larger than 512 MB".to_string()),
-            Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        let first = self.brushes.len();
-        let mut failed = None;
-        let mut k = 0;
-        let read = bytes.and_then(|b| {
-            crate::abr::parse(&b, &mut |t| {
-                k += 1;
-                match crate::tips::save_tip_gray(&t.px, t.w, t.h, k) {
-                    Ok(file) => self.brushes.push(Brush {
-                        size: t.w.max(t.h).clamp(1, 1000) as f32,
-                        hardness: 1.0,
-                        spacing: t.spacing.unwrap_or(0.25),
-                        size_pressure: 0.5,
-                        flow_pressure: 0.6,
-                        smoothing: 0.2,
-                        tip: brush::TIP_IMAGE,
-                        tip_file: file,
-                        ..Brush::base(&t.name)
-                    }),
-                    Err(e) => failed = Some(e),
-                }
-            })
-        });
-        let n = self.brushes.len() - first;
-        if n > 0 {
-            self.brush_idx = first;
-            self.brush = self.brushes[first].clone();
-            self.tool = Tool::Brush;
-            self.store_presets();
-        }
-        match (read, failed) {
-            (Err(e), _) => self.say(format!("Could not read the brushes: {e}")),
-            (_, Some(e)) if n == 0 => self.say(format!("Could not save the brush tips: {e}")),
-            _ => self.say(format!("Imported {n} brush{} from {}", if n == 1 { "" } else { "es" }, io::file_stem(path))),
-        }
-        n
-    }
-
     /// Writes the brush and eraser presets to disk (not in the self test).
     pub(crate) fn store_presets(&mut self) {
         if !self.persist {
@@ -1413,6 +1368,9 @@ impl App {
             grain_scale: b.grain_scale,
             tip: self.tip_on,
             paper: self.paper_on,
+            grain_mode: b.grain_mode,
+            grain_invert: b.grain_invert,
+            dual: crate::dual::style(&self.gpu, b),
             extra: crate::dynamics::Wants {
                 ceiling: b.opacity_pressure > 0.0,
                 colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
@@ -1452,6 +1410,7 @@ impl App {
         }
         self.engine.end(&brush, &mut self.stamps);
         self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+        self.canvas.add_second(self.engine.second_dabs());
     }
 
     /// Selects by colour around a document point, combined with the current selection.
@@ -1743,6 +1702,7 @@ impl App {
                 }
                 self.engine.string = self.string_doc_len();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 self.last_end = Some(s);
                 self.persp_dir = None;
                 self.persp_start = (self.persp > 0 && self.persp_snap && !smudge).then_some([s.x, s.y]);
@@ -1864,6 +1824,7 @@ impl App {
                 let b = if erase { &self.eraser } else { &self.brush };
                 self.engine.add(s, b, &mut self.stamps);
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 self.last_end = Some(s);
             }
             Drag::Xform { grab, start, center0, sx0, sy0, rot0, pts0 } => {
@@ -2061,6 +2022,7 @@ impl App {
                 self.engine.end(b, &mut self.stamps);
                 let smudge = self.canvas.smudging();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
+                self.canvas.add_second(self.engine.second_dabs());
                 let label = if smudge { self.canvas.smudge_label() } else if erase { "Erase" } else { "Brush stroke" };
                 self.canvas.end_stroke(&mut self.gpu, label);
                 if !erase && !smudge {

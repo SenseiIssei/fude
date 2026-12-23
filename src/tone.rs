@@ -175,6 +175,7 @@ impl Canvas {
             sm.tone = Some(ToneStroke::new(gpu, t, &sm.orig.view, &self.mask.view, sel));
         }
         st.extra = extra;
+        st.dual = crate::dual::DualStroke::for_stroke(gpu, self.w, self.h, style.dual);
         true
     }
 

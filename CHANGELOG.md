@@ -8,8 +8,9 @@
   lasso draws straight lines, as in Photoshop.
 - Quick mask (Q): paint the selection as a red film, Q again gives the selection back.
 - Radial symmetry with 2 to 16 axes and a movable centre, also for the mirror modes.
-- Import Photoshop brushes (File menu or the Brush panel): the picture brushes of an .abr
-  file, old and new versions, become brush presets with their names and spacing.
+- Import Photoshop brushes (File menu or the Brush panel): the brushes of an .abr file, old
+  and new versions, become brush presets. Newer files bring their dynamics (size, angle,
+  scatter, flow, opacity, colour), dual brush and texture with its pattern along.
 - Opacity from pressure, separate from flow (Brush settings, "Pressure: opacity"): a light
   touch paints lighter and does not build up when you go over the same spot, and it never
   lightens what a firmer touch painted in the same stroke.
@@ -28,6 +29,11 @@
 - Dodge, burn and sponge (O, again for the next one, Alt swaps dodge and burn): lighten or
   darken the shadows, midtones or highlights with an exposure of 1 to 100 %, or take colour
   away or add it at the same brightness. The number keys set the exposure.
+- Dual brush (Brush settings, "Dual brush"): a second tip with its own size, spacing and
+  scatter runs along the same line, and the brush paints only where both agree. New preset
+  "Dry Paint".
+- Brush textures cut in with one of nine modes, from Multiply to Height, and can be
+  inverted. Height lets only the peaks take paint until you press harder.
 
 ### Layers
 
