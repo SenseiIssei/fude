@@ -41,7 +41,7 @@ impl App {
         self.test_frame();
     }
 
-    fn put_style(&mut self, f: impl FnOnce(&mut Style)) {
+    pub(super) fn put_style(&mut self, f: impl FnOnce(&mut Style)) {
         let mut s = Style::default();
         f(&mut s);
         self.canvas.apply_style(Some(s), "Layer style");

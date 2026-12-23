@@ -51,6 +51,13 @@
   from the file, so a layer made small and big again is as sharp as before, and nothing is cut
   off outside the canvas. Double click opens the file in its own program. The document keeps
   the last picture, finds a file that moved along with it, and says when one is missing.
+- Shape layers: lines, rectangles, ellipses and free paths with a line and a fill that stay
+  editable. The shape tool makes them with "Shape layer" ticked; the new path tool (P) draws
+  them point by point and changes them later: drag points, handles and whole paths (Shift),
+  click an edge to add a point, Delete removes one, Alt+click switches between corner and
+  curve, a click on the end of an open path goes on drawing. Width, colours, pointed or round
+  corners and holes are in the options bar. Free transform, picture size and flips move the
+  points, so edges stay sharp. A layer holds pixels only as large as its shape.
 - Free transform averages more pixels when it makes something much smaller, so fine detail
   no longer flickers. Undoing an image size change after idle layers were shrunk in memory
   puts every layer back where it was.

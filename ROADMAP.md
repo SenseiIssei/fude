@@ -68,7 +68,7 @@ Painting and files:
 - [ ] Linux and macOS
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
-- [ ] Vector layers
+- [x] Shape layers: lines, shapes and curves edited with the path tool
 - [ ] 16 and 32 bit per channel, CMYK
 - [ ] Ellipse, curve and ruler assistants, wrap around mode
 - [ ] Dual brush, dodge and burn tools, colour range selection

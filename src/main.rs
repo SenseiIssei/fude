@@ -42,6 +42,8 @@ mod stylegpu;
 mod stylepsd;
 mod styleui;
 mod ui;
+mod vector;
+mod vectorui;
 
 use std::sync::Arc;
 use std::time::Instant;

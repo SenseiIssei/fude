@@ -102,7 +102,8 @@ impl App {
         while let Ok(m) = files.rx.try_recv() {
             match m {
                 Msg::Seen(p, s) => {
-                    if s.is_none() {
+                    // Not about a file of the document that was open before.
+                    if s.is_none() && self.canvas.file_layers().any(|(_, f)| f.path == p) {
                         self.say(format!("{} is missing. Its layer keeps the last picture; Layer, File layer finds it again", p.display()));
                     }
                     files.seen.retain(|f| f.0 != p);
@@ -348,6 +349,8 @@ mod win {
                 on.push(h);
             }
         }
+        // Something may have changed before the folders were watched.
+        changed();
         // Since when changes keep coming; a folder that never rests is looked at anyway.
         let mut since: Option<Instant> = None;
         loop {

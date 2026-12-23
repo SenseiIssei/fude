@@ -1,14 +1,15 @@
 //! Layers whose pixels are drawn from something else that stays editable: a picture file
-//! (file layers). The layer's texture holds the finished pixels, so the compositor, the
-//! layer styles and every export treat it like any other layer; only painting is refused.
-//! Moving, scaling or turning such a layer changes where the source goes and draws it
-//! anew from there, so nothing is lost however often it happens.
+//! (file layers) or a shape (vector.rs). The layer's texture holds the finished pixels, so
+//! the compositor, the layer styles and every export treat it like any other layer; only
+//! painting is refused. Moving, scaling or turning such a layer changes where the source
+//! goes and draws it anew from there, so nothing is lost however often it happens.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::canvas::{Canvas, IRect, Op, Xform, homography, invert3};
+use crate::canvas::{Canvas, IRect, Op, Xform, apply3, homography, invert3};
 use crate::gpu::{self, Gpu, Tex, XformUniform};
+use crate::vector::Vector;
 
 pub const LOCKED: &str = "This layer is drawn from its source. Rasterize it first (Layer menu), or add a layer mask to paint on";
 
@@ -38,6 +39,7 @@ pub struct FileLayer {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     File(FileLayer),
+    Vector(Vector),
 }
 
 /// The corners when they make a parallelogram: top left, and the two edges from there.
@@ -116,24 +118,51 @@ impl FileLayer {
 impl Source {
     /// The box everything drawn stays inside, in document pixels.
     pub fn bounds(&self) -> IRect {
-        let Source::File(f) = self;
+        let f = match self {
+            Source::File(f) => f,
+            Source::Vector(v) => return v.bounds(),
+        };
         // Enlarged pixels fade out over half their size around the edge.
         let whole = f.pts.iter().flatten().all(|v| v.fract() == 0.0);
         let soft = match affine(&f.pts) {
             Some((_, u, v)) if whole && u == [f.size[0] as f32, 0.0] && v == [0.0, f.size[1] as f32] => 0.0,
             Some((_, u, v)) => 1.0 + (u[0].hypot(u[1]) / f.size[0] as f32).max(v[0].hypot(v[1]) / f.size[1] as f32),
-            None => 4.0,
+            // How far a pixel reaches is only guessed from its neighbours there.
+            None => 3.0,
         };
+        let bent = affine(&f.pts).is_none();
+        // Half a pixel of the file around it, however large that gets in perspective. A
+        // warp stays within what its points span.
+        let (du, dv) = (0.5 / f.size[0] as f32, 0.5 / f.size[1] as f32);
+        let mut rim = Vec::new();
+        if let (true, Ok(q)) = (bent, <[[f32; 2]; 4]>::try_from(&f.pts[..])) {
+            let h = homography(q);
+            for (u, v) in [(-du, -dv), (1.0 + du, -dv), (1.0 + du, 1.0 + dv), (-du, 1.0 + dv)] {
+                if h[6] * u + h[7] * v + h[8] > 1e-3 {
+                    rim.push(apply3(&h, [u, v]));
+                } else {
+                    // Up to the horizon and beyond: the canvas cuts it off.
+                    rim.extend([[-1e5; 2], [1e5; 2]]);
+                }
+            }
+        } else if bent {
+            let step = |a: usize, b: usize| (f.pts[a][0] - f.pts[b][0]).hypot(f.pts[a][1] - f.pts[b][1]);
+            let across = (0..16).filter(|k| k % 4 < 3).map(|k| step(k, k + 1)).fold(0.0, f32::max) * 3.0 * du;
+            let down = (0..12).map(|k| step(k, k + 4)).fold(0.0, f32::max) * 3.0 * dv;
+            let m = across + down;
+            rim.extend(f.pts.iter().flat_map(|p| [[p[0] - m, p[1] - m], [p[0] + m, p[1] + m]]));
+        }
         let (mut a, mut b) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for p in &f.pts {
+        for p in f.pts.iter().chain(&rim) {
             (0..2).for_each(|k| (a[k], b[k]) = (a[k].min(p[k]), b[k].max(p[k])));
         }
         IRect::new((a[0] - soft).floor() as i32, (a[1] - soft).floor() as i32, (b[0] + soft).ceil() as i32, (b[1] + soft).ceil() as i32)
     }
 
-    /// Moves every point through `f`.
-    pub fn map(&mut self, f: &dyn Fn([f32; 2]) -> [f32; 2]) {
+    /// Moves every point through `f`; lines get `k` times as wide.
+    pub fn map(&mut self, f: &dyn Fn([f32; 2]) -> [f32; 2], k: f32) {
         match self {
+            Source::Vector(v) => v.map(f, k),
             Source::File(l) => l.pts.iter_mut().for_each(|p| *p = f(*p)),
         }
     }
@@ -141,6 +170,10 @@ impl Source {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
+            Source::Vector(v) => {
+                out.push(1);
+                v.encode(&mut out);
+            }
             Source::File(f) => {
                 out.push(0);
                 let path = f.path.to_string_lossy();
@@ -171,6 +204,7 @@ impl Source {
                 let pts = (0..n).map(|_| b.point()).collect::<Option<Vec<_>>>()?;
                 Some(Source::File(FileLayer { path: path.into(), size, stamp, pts, stale: false }))
             }
+            1 => Vector::decode(&mut b).map(Source::Vector),
             _ => None,
         }
     }
@@ -178,7 +212,7 @@ impl Source {
     /// A document was opened from `dir`: when the file is not where it was, look for it
     /// beside the document, with as much of its old folders as fits.
     pub fn find_from(&mut self, dir: &Path) {
-        let Source::File(f) = self;
+        let Source::File(f) = self else { return };
         if f.path.exists() {
             return;
         }
@@ -255,7 +289,7 @@ impl Canvas {
     }
 
     /// Gives layer `i` new pixels, returns the old ones.
-    fn swap_pixels(&mut self, gpu: &Gpu, i: usize, (tex, origin): (Tex, [i32; 2])) -> (Tex, [i32; 2]) {
+    pub(crate) fn swap_pixels(&mut self, gpu: &Gpu, i: usize, (tex, origin): (Tex, [i32; 2])) -> (Tex, [i32; 2]) {
         let l = &mut self.layers[i];
         let old = (std::mem::replace(&mut l.tex, tex), std::mem::replace(&mut l.origin, origin));
         l.rev += 1;
@@ -328,19 +362,23 @@ impl Canvas {
     }
 
     /// Moves the sources of the layers `which` along with their pixels. Returns what
-    /// undoes it. `exact`: the pixels moved by whole pixels, so they stay good as long as
-    /// nothing was cut off.
-    pub(crate) fn map_sources(&mut self, which: impl Fn(u64) -> bool, f: &dyn Fn([f32; 2]) -> [f32; 2], exact: bool) -> Vec<Op> {
+    /// undoes it. `k`: None when the pixels moved by whole pixels, so they stay good as
+    /// long as nothing was cut off; otherwise how much bigger everything got.
+    pub(crate) fn map_sources(&mut self, gpu: &Gpu, which: impl Fn(u64) -> bool, f: &dyn Fn([f32; 2]) -> [f32; 2], k: Option<f32>) -> Vec<Op> {
         let doc = self.full();
         let mut ops = Vec::new();
-        for l in self.layers.iter_mut().filter(|l| which(l.id)) {
-            let Some(s) = &mut l.source else { continue };
+        for i in 0..self.layers.len() {
+            let l = &mut self.layers[i];
+            let Some(s) = l.source.as_mut().filter(|_| which(l.id)) else { continue };
             let old = s.clone();
-            s.map(f);
-            let (a, b) = (old.bounds(), s.bounds());
-            let Source::File(p) = &mut **s;
-            p.stale |= !(exact && whole(&a, &b, &doc));
+            s.map(f, k.unwrap_or(1.0));
+            let good = k.is_none() && whole(&old.bounds(), &s.bounds(), &doc);
             ops.push(Op::Source { id: l.id, source: Some(old), tex: None });
+            match &mut **s {
+                _ if good => {}
+                Source::File(p) => p.stale = true,
+                Source::Vector(_) => drop(self.redraw_vector(gpu, i)),
+            }
         }
         ops
     }
@@ -367,7 +405,7 @@ impl Canvas {
         let id = self.layers[i].id;
         let old = self.swap_pixels(gpu, i, (tex, [0, 0]));
         let (fw, fh) = (w as f32, h as f32);
-        let mut ops = self.map_sources(|l| l == id, &|p| if across { [fw - p[0], p[1]] } else { [p[0], fh - p[1]] }, true);
+        let mut ops = self.map_sources(gpu, |l| l == id, &|p| if across { [fw - p[0], p[1]] } else { [p[0], fh - p[1]] }, None);
         if let Some(Op::Source { tex, .. }) = ops.first_mut() {
             *tex = Some(old);
         }
@@ -387,10 +425,13 @@ impl Canvas {
         true
     }
 
-    /// Ends a transform of a file layer: its place changes, and its pixels are the ones
-    /// just shown.
-    pub(crate) fn apply_file_transform(&mut self, gpu: &mut Gpu, x: Xform, shown: Tex) {
+    /// Ends a transform of a layer with a source. A file's place changes, and its pixels
+    /// are the ones just shown.
+    pub(crate) fn apply_source_transform(&mut self, gpu: &mut Gpu, x: Xform, shown: Tex) {
         let Some(i) = self.index_of(x.layer) else { return };
+        if matches!(self.layers[i].source.as_deref(), Some(Source::Vector(_))) {
+            return self.apply_vector_transform(gpu, x);
+        }
         let Some(Source::File(f)) = self.layers[i].source.as_deref() else { return };
         let mut f = f.clone();
         let pts = x.place_now();

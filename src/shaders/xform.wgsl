@@ -134,7 +134,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         for (var j = 0; j < n; j = j + 1) {
             for (var i = 0; i < n; i = i + 1) {
                 let at = (vec2(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
-                c = c + bilinear(q + dx * at.x + dy * at.y);
+                if (u.mode == 1u) {
+                    // Near the horizon the steps between pixels say nothing about what
+                    // lies inside of one.
+                    c = c + bilinear(source(pos.xy + at));
+                } else {
+                    c = c + bilinear(q + dx * at.x + dy * at.y);
+                }
             }
         }
         c = c / f32(n * n);

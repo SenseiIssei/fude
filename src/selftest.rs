@@ -11,10 +11,11 @@ use crate::gpu::Tex;
 
 #[cfg(feature = "demo")]
 mod demo;
-mod files;
 mod fills;
+mod linked;
 mod parity;
 mod styles;
+mod vectors;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -1097,6 +1098,7 @@ impl App {
         self.layer_styles(dir, &mut r, &mut check);
         self.fill_layers(dir, &mut r, &mut check);
         self.file_layers_test(dir, &mut r, &mut check);
+        self.vector_layers(dir, &mut r, &mut check);
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);

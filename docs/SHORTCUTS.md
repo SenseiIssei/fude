@@ -229,6 +229,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | W |
 | Line and shapes | U | - | U | U |
+| Path | P | - | P | - |
 | Text | T | - | T | - |
 | Hand | H | - | H | H |
 | Zoom | Z | - | Z | Z |

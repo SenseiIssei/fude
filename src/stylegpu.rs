@@ -280,13 +280,14 @@ impl crate::canvas::Canvas {
         }
         let (mut u, lmask) = self.layer_uniform(layer);
         u.flags |= cflag::BAKE;
-        u.offset = layer.origin;
+        let (view, org) = self.shown(layer);
+        u.offset = org;
         u.origin = [win.x0, win.y0];
         if lmask.is_some() {
             u.flags |= cflag::LMASK;
         }
         let off = gpu.arena.push(&u);
-        let bind = self.comp_bind(gpu, &gpu.white.view, self.shown(layer), None, lmask.map(|m| &m.view));
+        let bind = self.comp_bind(gpu, &gpu.white.view, view, None, lmask.map(|m| &m.view));
         let mut pass = gpu::load_pass(enc, target, "style source");
         pass.set_pipeline(&gpu.comp_pipeline);
         pass.set_bind_group(0, &gpu.comp_ubind, &[off]);

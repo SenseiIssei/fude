@@ -1336,6 +1336,11 @@ impl App {
                 ui.selectable_value(&mut self.shape, ShapeKind::Rect, "Rectangle");
                 ui.selectable_value(&mut self.shape, ShapeKind::Ellipse, "Ellipse");
                 ui.separator();
+                ui.checkbox(&mut self.vector.shapes, "Shape layer").tip("Every shape gets a layer of its own and stays editable with the path tool");
+                if self.vector.shapes {
+                    self.vec_bar(ui);
+                    return;
+                }
                 ui.selectable_value(&mut self.shape_fill, false, "Outline with brush");
                 ui.add_enabled_ui(self.shape != ShapeKind::Line, |ui| {
                     ui.selectable_value(&mut self.shape_fill, true, "Filled");
@@ -1348,6 +1353,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("{name}, {:.0} px", self.brush.size)).color(th().text_dim));
                 ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(th().text_dim));
             }
+            Tool::Path => self.vec_bar(ui),
             Tool::Gradient => {
                 ui.selectable_value(&mut self.grad_radial, false, "Linear");
                 ui.selectable_value(&mut self.grad_radial, true, "Radial");
@@ -1399,7 +1405,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, (tool, name, keys)) in TOOLS.iter().enumerate() {
-                if i == 6 || i == 7 || i == 11 || i == 12 {
+                if i == 6 || i == 7 || i == 12 || i == 13 {
                     ui.add_space(3.0);
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.x_range().shrink(6.0), r.top() + 0.5, Stroke::new(1.0, t.line));
@@ -2453,8 +2459,10 @@ ui.add_space(4.0);
                     if let Some(s) = &self.canvas.layers[i].style {
                         info.push(if s.set.on { "fx" } else { "fx off" }.into());
                     }
-                    if let Some(crate::source::Source::File(f)) = self.canvas.layers[i].source.as_deref() {
-                        info.push(f.name());
+                    match self.canvas.layers[i].source.as_deref() {
+                        Some(crate::source::Source::File(f)) => info.push(f.name()),
+                        Some(crate::source::Source::Vector(_)) => info.push("shape".into()),
+                        None => {}
                     }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
@@ -2479,6 +2487,9 @@ ui.add_space(4.0);
                     } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::OpenFile);
+                    } else if self.canvas.layers[i].source.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.tool = Tool::Path;
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);
@@ -2805,6 +2816,8 @@ ui.add_space(4.0);
         if !active.is_empty() {
             ants(&active, closed);
         }
+
+        self.vec_overlay(&painter, &to);
 
         // Gradient being dragged
         if let Some(g) = &self.canvas.grad {

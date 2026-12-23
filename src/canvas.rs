@@ -274,8 +274,8 @@ pub struct Xform {
     pub mesh: [[f32; 2]; 16],
     /// The selection that was lifted, so it can follow the pixels (row major, document size).
     sel_mask: Option<Vec<u8>>,
-    /// A file layer: where it was before (source.rs).
-    from: Option<Vec<[f32; 2]>>,
+    /// The layer has a source, which takes the change (source.rs).
+    sourced: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -321,7 +321,7 @@ pub fn invert3(m: [f32; 9]) -> Option<[f32; 9]> {
     Some(r.map(|v| v as f32))
 }
 
-fn apply3(m: &[f32; 9], p: [f32; 2]) -> [f32; 2] {
+pub(crate) fn apply3(m: &[f32; 9], p: [f32; 2]) -> [f32; 2] {
     let w = m[6] * p[0] + m[7] * p[1] + m[8];
     [(m[0] * p[0] + m[1] * p[1] + m[2]) / w, (m[3] * p[0] + m[4] * p[1] + m[5]) / w]
 }
@@ -354,7 +354,7 @@ impl Xform {
             quad: [[0.0; 2]; 4],
             mesh: [[0.0; 2]; 16],
             sel_mask: None,
-            from: Some(p.clone()),
+            sourced: true,
         };
         if p.len() == 16 {
             x.mode = XMode::Warp;
@@ -369,6 +369,33 @@ impl Xform {
         let q = x.quad;
         x.center = [(q[0][0] + q[2][0]) * 0.5, (q[0][1] + q[2][1]) * 0.5];
         x
+    }
+
+    /// A shape layer's pixels, which sit at `rect`.
+    pub(crate) fn of_shape(layer: u64, src: Tex, rect: IRect) -> Self {
+        let f = |v: i32| v as f32;
+        let quad = [[f(rect.x0), f(rect.y0)], [f(rect.x1), f(rect.y0)], [f(rect.x1), f(rect.y1)], [f(rect.x0), f(rect.y1)]];
+        let center = [(quad[0][0] + quad[2][0]) * 0.5, (quad[0][1] + quad[2][1]) * 0.5];
+        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask: None, sourced: true }
+    }
+
+    /// Where a document point goes.
+    pub(crate) fn forward(&self, p: [f32; 2]) -> [f32; 2] {
+        let [w, h] = self.size();
+        let l = [p[0] - self.rect.x0 as f32, p[1] - self.rect.y0 as f32];
+        match self.mode {
+            XMode::Free => self.to_doc([l[0] - w * 0.5, l[1] - h * 0.5]),
+            XMode::Perspective => apply3(&homography(self.quad), [l[0] / w, l[1] / h]),
+            XMode::Warp => self.patch([l[0] / w, l[1] / h]).0,
+        }
+    }
+
+    /// How many times longer things get, on average.
+    pub(crate) fn growth(&self) -> f32 {
+        let q = self.quad_now();
+        let [w, h] = self.size();
+        let area: f32 = (0..4).map(|i| q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1]).sum();
+        (area.abs() * 0.5 / (w * h)).sqrt()
     }
 
     /// The corners or warp points as a file layer keeps them.
@@ -1250,8 +1277,8 @@ impl Canvas {
         }
         let (kx, ky) = (w as f32 / ow as f32, h as f32 / oh as f32);
         ops.extend(match offset {
-            Some([dx, dy]) => self.map_sources(|_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], true),
-            None => self.map_sources(|_| true, &|p| [p[0] * kx, p[1] * ky], false),
+            Some([dx, dy]) => self.map_sources(gpu, |_| true, &|p| [p[0] + dx as f32, p[1] + dy as f32], None),
+            None => self.map_sources(gpu, |_| true, &|p| [p[0] * kx, p[1] * ky], Some((kx * ky).sqrt())),
         });
         self.push_history(label, ops);
     }
@@ -1326,7 +1353,7 @@ impl Canvas {
             4 => [fw - p[0], p[1]],
             _ => [p[0], fh - p[1]],
         };
-        ops.extend(self.map_sources(|_| true, &turn, true));
+        ops.extend(self.map_sources(gpu, |_| true, &turn, None));
         self.push_history(label, ops);
     }
 
@@ -2408,11 +2435,12 @@ impl Canvas {
         }
     }
 
-    /// A layer's pixels as shown: the filter or transform preview stands in for its layer.
-    pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> &'a wgpu::TextureView {
+    /// A layer's pixels as shown and where they start: the filter or transform preview,
+    /// always as large as the document, stands in for its layer.
+    pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> (&'a wgpu::TextureView, [i32; 2]) {
         match (&self.scratch, self.preview == Some(l.id)) {
-            (Some(s), true) => &s.view,
-            _ => &l.tex.view,
+            (Some(s), true) => (&s.view, [0, 0]),
+            _ => (&l.tex.view, l.origin),
         }
     }
 
@@ -2571,7 +2599,7 @@ impl Canvas {
                 Node::Layer(li) | Node::Fx(li, _) => {
                     let layer = &self.layers[*li];
                     let (mut u, mut lmask) = self.layer_uniform(layer);
-                    let (mut view, mut at) = (self.shown(layer), layer.origin);
+                    let (mut view, mut at) = self.shown(layer);
                     // With a style the stroke and the mask are already in its pictures.
                     let fx = if let Node::Fx(_, s) = node { self.style_behind(*li, *s) } else { None };
                     if let Some(p) = fx.map(|(p, _)| p).or_else(|| layer.style.as_ref().and_then(|s| s.front())) {
@@ -2590,12 +2618,12 @@ impl Canvas {
                             u.offset = [at[0] + off[0], at[1] + off[1]];
                         }
                     }
-                    let base_i = self.clip_base(*li);
-                    let base = base_i.map(|b| self.shown(&self.layers[b]));
-                    if let Some(b) = base_i {
+                    let base = self.clip_base(*li).map(|b| {
+                        let (view, org) = self.shown(&self.layers[b]);
                         u.flags |= cflag::CLIP;
-                        u.clip_off = self.layers[b].origin;
-                    }
+                        u.clip_off = org;
+                        view
+                    });
                     if lmask.is_some() {
                         u.flags |= cflag::LMASK;
                     }
@@ -2699,7 +2727,7 @@ impl Canvas {
         }
         drop(tmp);
         let ids: Vec<u64> = (self.block_start(top)..=top).map(|j| self.layers[j].id).collect();
-        snaps.extend(self.map_sources(|id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], true));
+        snaps.extend(self.map_sources(gpu, |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
         self.push_history(label, snaps);
     }
 
@@ -3053,7 +3081,7 @@ impl Canvas {
             quad: [[0.0; 2]; 4],
             mesh: [[0.0; 2]; 16],
             sel_mask,
-            from: None,
+            sourced: false,
         };
         x.quad = x.corners();
         self.xform = Some(x);
@@ -3116,8 +3144,8 @@ impl Canvas {
         self.preview = None;
         self.full_dirty = true;
         let Some(scratch) = self.scratch.take() else { return };
-        if x.from.is_some() {
-            return self.apply_file_transform(gpu, x, scratch);
+        if x.sourced {
+            return self.apply_source_transform(gpu, x, scratch);
         }
         if x.identity() {
             return;

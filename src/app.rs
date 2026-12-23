@@ -30,6 +30,8 @@ pub enum Tool {
     LassoFill,
     Gradient,
     Shape,
+    /// Shape layers, point by point (vectorui.rs).
+    Path,
     Picker,
     Move,
     RectSel,
@@ -48,7 +50,7 @@ pub enum Tool {
     Heal,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 18] = [
+pub const TOOLS: [(Tool, &str, &str); 19] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
@@ -57,6 +59,7 @@ pub const TOOLS: [(Tool, &str, &str); 18] = [
     (Tool::LassoFill, "Lasso fill", "Shift+L  (drag around an area)"),
     (Tool::Gradient, "Gradient", "Shift+G  (drag, Shift snaps to 15°)"),
     (Tool::Shape, "Line and shapes", "U  (Shift: 15°, square, circle)"),
+    (Tool::Path, "Path", "P  (click points, drag curves, Enter ends, Alt+click: corner or curve)"),
     (Tool::Picker, "Eyedropper", "I  (or hold Alt)"),
     (Tool::Move, "Move layer", "V"),
     (Tool::RectSel, "Rectangle select", "M"),
@@ -94,7 +97,7 @@ pub(crate) struct Pointer {
     pub src: Src,
 }
 
-enum Drag {
+pub(crate) enum Drag {
     None,
     Stroke { erase: bool },
     Pan { start: [f32; 2], pan0: [f32; 2] },
@@ -113,6 +116,8 @@ enum Drag {
     Gradient { a: [f32; 2] },
     /// Line or shape tool: drawn from `a` to `b`.
     Draw { a: [f32; 2], b: [f32; 2] },
+    /// A point, handle or path of a shape layer.
+    Vector(Box<crate::vectorui::VecDrag>),
     /// A guide being placed or moved (index into `guides`).
     Guide { k: usize },
     /// A perspective vanishing point being moved.
@@ -538,6 +543,7 @@ pub struct App {
     pub pattern: Option<std::sync::Arc<[u8]>>,
     /// Watching and reading the files of file layers, while there are any.
     pub(crate) files: Option<Box<crate::files::Files>>,
+    pub(crate) vector: crate::vectorui::VecTool,
     /// While the liquify window is open.
     pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
@@ -634,8 +640,8 @@ pub struct App {
     pub(crate) engine: StrokeEngine,
     stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
-    drag: Drag,
-    drag_src: Option<Src>,
+    pub(crate) drag: Drag,
+    pub(crate) drag_src: Option<Src>,
     pub(crate) last_end: Option<Sample>,
     mouse: [f32; 2],
     pub(crate) mods: winit::keyboard::ModifiersState,
@@ -871,6 +877,7 @@ impl App {
             fill_old: None,
             pattern: None,
             files: None,
+            vector: Default::default(),
             liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -1003,7 +1010,7 @@ impl App {
         }
     }
 
-    fn remember_color(&mut self) {
+    pub(crate) fn remember_color(&mut self) {
         let c = self.color;
         self.recent.retain(|r| (r[0] - c[0]).abs() + (r[1] - c[1]).abs() + (r[2] - c[2]).abs() > 0.01);
         self.recent.insert(0, c);
@@ -1662,7 +1669,7 @@ impl App {
             }
         }
         // Snap the starting point of selections and shapes.
-        let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Gradient) { self.snap_point(d) } else { d };
+        let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Path | Tool::Gradient) { self.snap_point(d) } else { d };
         // While transforming, every editing tool works the box; view tools stay view tools.
         if let Some(x) = &self.canvas.xform {
             if !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
@@ -1683,6 +1690,16 @@ impl App {
             self.clone_off = None;
             self.drag_src = None;
             self.say("Source set. Paint to copy from there");
+            self.window.request_redraw();
+            return;
+        }
+        // Shapes on layers of their own do not care what the active layer is.
+        if tool == Tool::Path || (tool == Tool::Shape && self.vector.shapes) {
+            if tool == Tool::Path {
+                self.vec_press(self.view.screen_to_doc(p.pos, doc), d);
+            } else {
+                self.drag = Drag::Draw { a: d, b: d };
+            }
             self.window.request_redraw();
             return;
         }
@@ -1784,6 +1801,8 @@ impl App {
                 self.persp_start = (self.persp > 0 && self.persp_snap && !smudge).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
+            // Went to the path tool above.
+            Tool::Path => {}
             Tool::Text => {
                 self.drag_src = None;
                 if self.canvas.active_no_pixels() || self.canvas.layers.is_empty() {
@@ -2027,9 +2046,13 @@ impl App {
                 let a = *a;
                 let nb = self.shape_end(a, snapped);
                 self.drag = Drag::Draw { a, b: nb };
-                if !self.shape_fill {
+                if !self.shape_fill && !self.vector.shapes {
                     self.preview_shape(a, nb);
                 }
+            }
+            Drag::Vector(_) => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                self.vec_move(d);
             }
             Drag::Gradient { a } => {
                 let a = *a;
@@ -2106,7 +2129,11 @@ impl App {
             Drag::Move { .. } => self.canvas.commit_move(&mut self.gpu),
             Drag::Draw { a, b } => {
                 let tiny = (b[0] - a[0]).abs() < 1.0 && (b[1] - a[1]).abs() < 1.0;
-                if self.shape_fill {
+                if self.vector.shapes {
+                    if !tiny {
+                        self.vec_shape(a, b);
+                    }
+                } else if self.shape_fill {
                     if !tiny && self.shape != ShapeKind::Line {
                         let poly = self.shape_path(a, b);
                         let mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
@@ -2158,6 +2185,7 @@ impl App {
                 }
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
+            Drag::Vector(d) => self.vec_release(*d),
             _ => {}
         }
         self.window.request_redraw();
@@ -2645,7 +2673,7 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if matches!(self.dialog, Dialog::None) && !repeat && self.poly_key(key) {
+        if matches!(self.dialog, Dialog::None) && !repeat && (self.poly_key(key) || self.vec_key(key)) {
             return;
         }
         if let Some(k) = Self::key_name(key) {
@@ -2688,6 +2716,7 @@ impl App {
                     self.drag = Drag::None;
                     self.drag_src = None;
                 } else if !matches!(self.drag, Drag::None) {
+                    self.vec_cancel();
                     self.canvas.cancel_gradient();
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
@@ -2731,6 +2760,11 @@ impl App {
         {
             return;
         }
+        // A shape being changed is one step of its own before anything else happens.
+        if matches!(self.drag, Drag::Vector(_)) {
+            return;
+        }
+        self.vec_settle("Shape settings");
         // A running transform: undo throws it away, view changes leave it alone,
         // everything else commits it first.
         if self.canvas.xform.is_some() {
@@ -2876,6 +2910,13 @@ impl App {
             return;
         }
         match a {
+            Action::Transform if self.canvas.active_vector().is_some() => {
+                if self.canvas.begin_vector_transform(&mut self.gpu) {
+                    self.say(TRANSFORM_HELP);
+                } else {
+                    self.say("Nothing to transform on this layer");
+                }
+            }
             Action::Transform if self.canvas.active_source().is_some() => self.grab_file(),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
@@ -3619,6 +3660,7 @@ impl App {
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
+        self.vector.forget();
         if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
         }
@@ -3992,7 +4034,7 @@ impl App {
                 _ => io::export_png(&path, merged, w, h),
             };
             if linked {
-                let what = "what file layers are drawn from (kept as pixels)";
+                let what = "files and shapes of layers (kept as pixels)";
                 left = Some(left.map_or(what.to_string(), |l| format!("{l}, {what}")));
             }
             let message = match &r {
@@ -4006,6 +4048,7 @@ impl App {
 
     pub(crate) fn poll_saves(&mut self) {
         self.tend_files();
+        self.tend_vector();
         while let Ok(r) = self.save_rx.try_recv() {
             if r.path.is_some() || !r.ok {
                 self.saving = false;
@@ -4147,7 +4190,7 @@ impl App {
             }
             Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
             Drag::LassoFill { pts } => (pts.iter().map(to).collect(), true),
-            Drag::Draw { a, b } if self.shape_fill => (self.shape_path(*a, *b).iter().map(to).collect(), true),
+            Drag::Draw { a, b } if self.shape_fill || self.vector.shapes => (self.shape_path(*a, *b).iter().map(to).collect(), true),
             _ => (Vec::new(), false),
         };
         (outlines, active, closed)

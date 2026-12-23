@@ -206,6 +206,7 @@ pub fn commands() -> Vec<Cmd> {
         c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", "=", T(Tool::LassoFill)),
         c("t_wand", "Tools", "Magic wand", "W", "=", T(Tool::Wand)),
         c("t_shape", "Tools", "Line and shapes", "U", "=", T(Tool::Shape)),
+        c("t_path", "Tools", "Path", "P", "", T(Tool::Path)),
         c("t_text", "Tools", "Text", "T", "", T(Tool::Text)),
         c("t_hand", "Tools", "Hand", "H", "=", T(Tool::Hand)),
         c("t_zoom", "Tools", "Zoom", "Z", "=", T(Tool::Zoom)),
