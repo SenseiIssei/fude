@@ -138,8 +138,16 @@ pub(crate) fn encode_png_in(rgba: &[u8], w: u32, h: u32, profile: &DocProfile) -
     png_with(rgba, w, h, Depth::U8, icc::or_srgb(profile).bytes.clone())
 }
 
+/// The encoders of the image crate end the program when a picture is not as long as its
+/// size and `n` bytes per pixel say, so everything that writes one asks here first.
+pub(crate) fn whole(px: &[u8], w: u32, h: u32, n: usize) -> Result<(), String> {
+    let want = w as u64 * h as u64 * n as u64;
+    if px.len() as u64 == want { Ok(()) } else { Err(format!("a {w} x {h} picture has {} bytes instead of {want}", px.len())) }
+}
+
 fn png_with(rgba: &[u8], w: u32, h: u32, d: Depth, icc: Vec<u8>) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
+    whole(rgba, w, h, if d == Depth::U16 { 8 } else { 4 })?;
     let mut out = Vec::new();
     let mut enc = image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
@@ -156,6 +164,7 @@ fn png_with(rgba: &[u8], w: u32, h: u32, d: Depth, icc: Vec<u8>) -> Result<Vec<u
 
 fn encode_gray_png(px: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
+    whole(px, w, h, 1)?;
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new_with_quality(
         &mut out,
@@ -486,6 +495,7 @@ pub fn export_png16(path: &Path, px: Vec<u8>, d: Depth, w: u32, h: u32, profile:
 
 pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32, profile: &DocProfile) -> Result<(), String> {
     use image::ImageEncoder;
+    whole(&rgba, w, h, 4)?;
     // Premultiplied over white is simply rgb + (1 - a) * 255.
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for px in rgba.chunks_exact(4) {
@@ -1626,6 +1636,25 @@ pub(crate) mod tests {
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fude_psd_{}_{name}.psd", std::process::id()))
+    }
+
+    /// Pixels of another depth, or too few of them, are an error and leave no file behind.
+    #[test]
+    fn wrong_lengths_are_errors() {
+        let (w, h) = (10u32, 9u32);
+        let path = temp("fude-wrong-length");
+        for n in [16, 8, 3] {
+            let px = vec![255u8; (w * h) as usize * n];
+            let said = encode_png(&px, w, h).unwrap_err();
+            assert!(said.contains("instead of 360"), "{said}");
+            assert!(encode_png_in(&px, w, h, &None).is_err() && encode_gray_png(&px, w, h).is_err());
+            assert!(export_png(&path, px.clone(), w, h, &None).is_err());
+            assert!(export_jpeg(&path, px.clone(), w, h, &None).is_err());
+            assert!(crate::webp::export(&path, px.clone(), w, h, &None).is_err());
+            assert!(n == 8 || png_with(&px, w, h, Depth::U16, Vec::new()).is_err());
+            assert!(!path.exists());
+        }
+        assert!(encode_png(&[9; 360], w, h).is_ok() && encode_gray_png(&[9; 90], w, h).is_ok());
     }
 
     /// A file as fude wrote it at this version of the format.
