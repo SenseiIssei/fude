@@ -16,6 +16,8 @@ impl App {
         self.anim_document(r, check);
         self.onion_skin(dir, r, check);
         self.anim_files(dir, r, check);
+        self.anim_colors(dir, r, check);
+        self.anim_styles(dir, r, check);
         self.anim_play(dir, r, check);
         self.anim_ui(dir, r, check);
         self.stop_playing();
@@ -381,6 +383,184 @@ impl App {
         let _ = self.shot(&dir.join("export-dialog.png"));
         self.dialog = crate::app::Dialog::None;
         self.test_frame();
+    }
+
+    /// The picture of every frame, straight colours.
+    fn frames_seen(&mut self) -> Vec<Vec<u8>> {
+        let Some(a) = self.canvas.anim.as_deref().cloned() else { return Vec::new() };
+        let all = (0..=a.end)
+            .map(|f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                let mut px = self.canvas.read_composite(&mut self.gpu);
+                crate::io::unpremultiply(&mut px);
+                px
+            })
+            .collect();
+        self.canvas.anim_goto(&self.gpu, a.frame);
+        all
+    }
+
+    /// Converting to a colour profile reaches every drawing, and exports say what their
+    /// colours mean.
+    fn anim_colors(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::frames::Kind;
+        use crate::icc::{self, Intent};
+        self.new_document(256, 192, None);
+        self.test_frame();
+        for n in 0..5 {
+            if n > 0 {
+                self.cmd(Cmd::New);
+            }
+            // The fourth drawing stays empty.
+            if n != 3 {
+                self.mark(n);
+            }
+        }
+        self.cmd(Cmd::Duplicate);
+        self.time(Act::Goto(2));
+        let before = self.frames_seen();
+        let adobe = icc::builtin(2);
+        let mut want = before.clone();
+        for px in &mut want {
+            let _ = icc::convert_straight(px, &None, &adobe);
+        }
+        let ok = self.canvas.convert_profile(&mut self.gpu, adobe.clone(), Intent::Relative, true).is_ok();
+        self.test_frame();
+        let off = |a: &[Vec<u8>], b: &[Vec<u8>]| a.iter().flatten().zip(b.iter().flatten()).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(255);
+        let after = self.frames_seen();
+        let (diff, moved) = (off(&after, &want), off(&after, &before));
+        self.act(Action::Undo);
+        let undone = self.frames_seen() == before && self.canvas.profile.is_none();
+        self.act(Action::Redo);
+        let redone = self.frames_seen() == after && self.canvas.profile == adobe;
+        check(
+            r,
+            ok && diff <= 1 && moved > 5 && undone && redone,
+            &format!("animation: converting to a colour profile converts every drawing, in one step (off by {diff}, changed by {moved}, undo {undone}, redo {redone})"),
+        );
+        let _ = std::fs::remove_dir_all(dir.join("adobe"));
+        self.start_export(dir.join("adobe.png"), Kind::Png, 100, None);
+        self.wait_export();
+        self.start_export(dir.join("adobe-apng.png"), Kind::Apng, 100, None);
+        self.wait_export();
+        self.start_export(dir.join("adobe.gif"), Kind::Gif, 100, None);
+        self.wait_export();
+        let mut good = 0;
+        for (n, w) in after.iter().enumerate() {
+            let p = dir.join(format!("adobe/adobe_{:04}.png", n + 1));
+            let says = crate::io::import_image(&p).is_ok_and(|i| i.color.profile == adobe);
+            good += (says && image::open(&p).is_ok_and(|i| i.into_rgba8().as_raw() == w)) as usize;
+        }
+        let film = crate::io::import_image(&dir.join("adobe-apng.png")).is_ok_and(|i| i.color.profile == adobe);
+        // The first square's colour, as sRGB again, stands in the GIF's colour table.
+        let at = (20 * 256 + 20) * 4;
+        let gif = std::fs::read(dir.join("adobe.gif")).unwrap_or_default();
+        let has = |c: &[u8]| gif.windows(3).any(|w| w.iter().zip(c).all(|(a, b)| a.abs_diff(*b) <= 2));
+        let table = has(&before[0][at..at + 3]);
+        check(
+            r,
+            good == after.len() && film && table,
+            &format!("animation: exports carry the colour profile ({good} of {} PNG files, animated PNG {film}), a GIF is turned into sRGB ({table})", after.len()),
+        );
+    }
+
+    /// Layer styles, masks and adjustment layers follow the frames.
+    fn anim_styles(&mut self, dir: &Path, r: &mut String, check: &mut impl FnMut(&mut String, bool, &str)) {
+        use crate::anim::Ready;
+        use crate::style;
+        self.new_document(256, 192, Some([1.0, 1.0, 1.0]));
+        self.test_frame();
+        self.fit_view();
+        self.act(Action::NewLayer);
+        for n in 0..6 {
+            if n > 0 {
+                self.cmd(Cmd::New);
+            }
+            if n != 4 {
+                self.mark(n * 3);
+                self.mark(n * 3 + 8);
+            }
+        }
+        let mut s = style::Style::default();
+        for k in 0..style::COUNT {
+            s.fx[k].on = true;
+            s.fx[k].size = s.fx[k].size.clamp(3.0, 9.0);
+        }
+        s.fx[style::OVERLAY].opacity = 0.4;
+        self.canvas.apply_style(Some(s), "Layer style");
+        let animated = self.canvas.active;
+        self.canvas.add_adjust(&self.gpu, crate::adjust::Adjust::HueSat([70.0, 20.0, 0.0]));
+        self.canvas.add_adjust(&self.gpu, crate::adjust::Adjust::Posterize(9.0));
+        self.act(Action::ToggleClip);
+        self.canvas.active = animated;
+        let window = |app: &mut App| {
+            let t = app.test_frame();
+            let q = app.canvas_rect.get();
+            let k = app.ctx.pixels_per_point();
+            let v = [q.min.x, q.min.y, q.width(), q.height()].map(|v| (v * k) as u32);
+            app.gpu.read_rgba(&t.texture, v[0] + 30, v[1] + 30, v[2] - 60, v[3] - 60)
+        };
+        // Everything made again from nothing.
+        let anew = |app: &mut App| {
+            for l in &mut app.canvas.layers {
+                l.style.iter_mut().for_each(|s| s.free());
+            }
+            app.canvas.mark_all_dirty();
+        };
+        for masked in [false, true] {
+            if masked {
+                self.apply_selection(crate::raster::ellipse_poly([10.0, 5.0], [200.0, 150.0]), crate::raster::SelMode::Replace);
+                self.act(Action::AddMask);
+                self.act(Action::Deselect);
+            }
+            let end = self.canvas.anim.as_ref().map_or(0, |a| a.end);
+            let mut want = Vec::new();
+            for f in 0..=end {
+                self.canvas.anim_goto(&self.gpu, f);
+                anew(self);
+                want.push(self.canvas.read_composite(&mut self.gpu));
+            }
+            // Out of order, back and forth, without starting over.
+            let wrong = [0, 4, 1, 5, 3, 2, 4, 0].into_iter().filter(|&f| {
+                self.canvas.anim_goto(&self.gpu, f);
+                self.canvas.read_composite(&mut self.gpu) != want[f as usize]
+            });
+            let wrong: Vec<u32> = wrong.collect();
+            // As playback shows them, in the window.
+            self.canvas.anim_goto(&self.gpu, 0);
+            for _ in 0..20 {
+                self.test_frame();
+            }
+            let mut ready = Ready::default();
+            let mut played = Vec::new();
+            for f in (1..=end).chain(0..=end) {
+                while self.canvas.play_prepare(&self.gpu, &mut ready) {}
+                self.canvas.play_show(&self.gpu, f, &mut ready);
+                let a = window(self);
+                anew(self);
+                if a != window(self) {
+                    played.push(f);
+                }
+            }
+            let differ = want.windows(2).all(|w| w[0] != w[1]);
+            check(
+                r,
+                wrong.is_empty() && played.is_empty() && differ,
+                &format!("animation: layer style{} and adjustment layers follow every frame, stepping and playing (wrong {wrong:?}, {played:?}, all different {differ})", if masked { ", mask" } else { "" }),
+            );
+            let name = if masked { "styled-mask" } else { "styled" };
+            let _ = std::fs::remove_dir_all(dir.join(name));
+            self.start_export(dir.join(format!("{name}.png")), crate::frames::Kind::Png, 100, None);
+            self.wait_export();
+            let good = want.iter_mut().enumerate().filter_map(|(n, w)| {
+                crate::io::unpremultiply(w);
+                image::open(dir.join(format!("{name}/{name}_{:04}.png", n + 1))).ok().filter(|i| i.to_rgba8().as_raw() == w)
+            });
+            let good = good.count();
+            check(r, good == want.len(), &format!("animation: exported with style{} and adjustment layers ({good} of {} frames right)", if masked { ", mask" } else { "" }, want.len()));
+        }
+        let _ = self.shot(&dir.join("anim-styled.png"));
+        self.canvas.anim_goto(&self.gpu, 0);
     }
 
     /// Playback on a large canvas: the right frames at the right time, within its memory.

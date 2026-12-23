@@ -4054,7 +4054,8 @@ impl App {
     /// Shrinks idle layers to their paint, one per wake-up, once nothing has happened for
     /// a moment. Returns when to look again, None when there is nothing left to shrink.
     pub fn compact_due(&mut self) -> Option<Instant> {
-        if self.home || !(self.canvas.shrink_pending() || self.canvas.style_idle_due()) {
+        // While an animation plays every frame looks different: nothing is idle.
+        if self.home || self.playing() || !(self.canvas.shrink_pending() || self.canvas.style_idle_due()) {
             return None;
         }
         let at = self.last_busy + Duration::from_millis(1500);
