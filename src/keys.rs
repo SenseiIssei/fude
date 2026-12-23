@@ -62,6 +62,9 @@ pub const RESERVED: [&str; 6] = ["Space", "R", "Escape", "Enter", "F6", "F10"];
 pub fn commands() -> Vec<Cmd> {
     use Action as A;
     use Target::{Act, Tool as T};
+    use crate::anim::Cmd as Frame;
+    use crate::timeline::Act as Do;
+    let t = |a| Act(A::Time(a));
     let c = |id, group, label, default, krita, target| Cmd { id, group, label, default, krita, target };
     vec![
         c("new", "File", "New", "Ctrl+N", "=", Act(A::New)),
@@ -72,7 +75,9 @@ pub fn commands() -> Vec<Cmd> {
         c("export_png", "File", "Export PNG", "Ctrl+Alt+Shift+W", "=", Act(A::ExportPng)),
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
+        c("export_frames", "File", "Export animation", "", "", Act(A::ExportFrames)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
+        c("export_tiff", "File", "Export TIFF", "", "", Act(A::ExportTiff)),
         c("close", "File", "Close", "Ctrl+W", "=", Act(A::Close)),
         c("prefs", "File", "Preferences", "Ctrl+K", "=", Act(A::Preferences)),
         c("quit", "File", "Quit", "Ctrl+Q", "=", Act(A::Quit)),
@@ -87,6 +92,8 @@ pub fn commands() -> Vec<Cmd> {
         c("fill", "Edit", "Fill with foreground colour", "Alt+Delete|Alt+Backspace", "Shift+Backspace", Act(A::FillFg)),
         c("content_fill", "Edit", "Content-aware fill", "Shift+F5", "=", Act(A::ContentFill)),
         c("fill_bg", "Edit", "Fill with background colour", "Ctrl+Delete|Ctrl+Backspace", "Backspace", Act(A::FillBg)),
+        c("assign_profile", "Edit", "Assign colour profile", "", "=", Act(A::Color(crate::color::Cmd::Assign))),
+        c("convert_profile", "Edit", "Convert to colour profile", "", "=", Act(A::Color(crate::color::Cmd::Convert))),
         c("new_layer", "Layer", "New layer", "Ctrl+Shift+N", "Insert", Act(A::NewLayer)),
         c("adj_levels", "Layer", "New adjustment layer: Levels", "", "=", Act(A::NewAdjust(0))),
         c("adj_curves", "Layer", "New adjustment layer: Curves", "", "=", Act(A::NewAdjust(1))),
@@ -99,6 +106,12 @@ pub fn commands() -> Vec<Cmd> {
         c("adj_balance", "Layer", "New adjustment layer: Colour balance", "", "=", Act(A::NewAdjust(8))),
         c("adj_photo", "Layer", "New adjustment layer: Photo filter", "", "=", Act(A::NewAdjust(9))),
         c("adj_edit", "Layer", "Adjustment layer settings", "", "=", Act(A::EditAdjust)),
+        c("style", "Layer", "Layer style", "", "=", Act(A::StyleDialog)),
+        c("style_copy", "Layer", "Copy layer style", "", "=", Act(A::CopyStyle)),
+        c("style_paste", "Layer", "Paste layer style", "", "=", Act(A::PasteStyle)),
+        c("style_clear", "Layer", "Clear layer style", "", "=", Act(A::ClearStyle)),
+        c("style_toggle", "Layer", "Show or hide layer style", "", "=", Act(A::ToggleStyle)),
+        c("style_raster", "Layer", "Rasterize layer style", "", "=", Act(A::RasterizeStyle)),
         c("duplicate", "Layer", "Duplicate layer", "Ctrl+J", "=", Act(A::DuplicateLayer)),
         c("delete_layer", "Layer", "Delete layer", "Shift+Delete", "=", Act(A::DeleteLayer)),
         c("merge_down", "Layer", "Merge down", "Ctrl+E", "=", Act(A::MergeDown)),
@@ -166,6 +179,7 @@ pub fn commands() -> Vec<Cmd> {
         c("dock", "View", "Show or hide the dock", "Ctrl+Shift+D", "=", Act(A::ToggleDock)),
         c("grid", "View", "Show grid", "Ctrl+'", "Ctrl+Shift+'", Act(A::ToggleGrid)),
         c("guides", "View", "Show guides", "Ctrl+;", "=", Act(A::ToggleGuides)),
+        c("monitor_colors", "View", "Monitor colours", "", "=", Act(A::Color(crate::color::Cmd::Monitor))),
         c("rulers", "View", "Show rulers", "Ctrl+R", "", Act(A::ToggleRulers)),
         c("clear_guides", "View", "Clear guides", "", "=", Act(A::ClearGuides)),
         c("navigator", "View", "Navigator", "", "=", Act(A::ToggleNavigator)),
@@ -175,6 +189,13 @@ pub fn commands() -> Vec<Cmd> {
         c("persp_1", "View", "Perspective guide, one point", "", "=", Act(A::Perspective(1))),
         c("persp_2", "View", "Perspective guide, two point", "", "=", Act(A::Perspective(2))),
         c("persp_3", "View", "Perspective guide, three point", "", "=", Act(A::Perspective(3))),
+        c("assist_ruler", "View", "Assistant: ruler", "", "=", Act(A::AddAssist(crate::assist::Kind::Ruler))),
+        c("assist_parallel", "View", "Assistant: parallel lines", "", "=", Act(A::AddAssist(crate::assist::Kind::Parallel))),
+        c("assist_ellipse", "View", "Assistant: ellipse", "", "=", Act(A::AddAssist(crate::assist::Kind::Ellipse))),
+        c("assist_concentric", "View", "Assistant: concentric ellipses", "", "=", Act(A::AddAssist(crate::assist::Kind::Concentric))),
+        c("assist_curve", "View", "Assistant: curve", "", "=", Act(A::AddAssist(crate::assist::Kind::Curve))),
+        c("assist_clear", "View", "Remove assistants", "", "=", Act(A::ClearAssists)),
+        c("tile_mode", "View", "Tile mode", "", "W", Act(A::TileMode)),
         c("theme_dark", "View", "Dark theme", "", "=", Act(A::Theme(Some(false)))),
         c("theme_light", "View", "Light theme", "", "=", Act(A::Theme(Some(true)))),
         c("theme_system", "View", "Theme like Windows", "", "=", Act(A::Theme(None))),
@@ -195,7 +216,7 @@ pub fn commands() -> Vec<Cmd> {
         c("t_lasso", "Tools", "Lasso", "L", "=", T(Tool::Lasso)),
         c("t_poly_lasso", "Tools", "Polygon lasso", "", "=", T(Tool::PolyLasso)),
         c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", "=", T(Tool::LassoFill)),
-        c("t_wand", "Tools", "Magic wand", "W", "=", T(Tool::Wand)),
+        c("t_wand", "Tools", "Magic wand", "W", "", T(Tool::Wand)),
         c("t_shape", "Tools", "Line and shapes", "U", "=", T(Tool::Shape)),
         c("t_text", "Tools", "Text", "T", "", T(Tool::Text)),
         c("t_hand", "Tools", "Hand", "H", "=", T(Tool::Hand)),
@@ -224,9 +245,30 @@ pub fn commands() -> Vec<Cmd> {
         c("opacity_80", "Brush", "Opacity 80%", "8", "", Act(A::Opacity(8))),
         c("opacity_90", "Brush", "Opacity 90%", "9", "", Act(A::Opacity(9))),
         c("opacity_100", "Brush", "Opacity 100%", "0", "", Act(A::Opacity(10))),
+        c("timeline", "Animation", "Show or hide the timeline", "F9", "=", t(Do::Show)),
+        c("anim_play", "Animation", "Play or stop the animation", "K", "=", t(Do::Play)),
+        c("anim_next", "Animation", "Next frame", "Right", "=", t(Do::Step(true))),
+        c("anim_prev", "Animation", "Previous frame", "Left", "=", t(Do::Step(false))),
+        c("anim_next_key", "Animation", "Next drawing", "Shift+Right", "=", t(Do::Drawing(true))),
+        c("anim_prev_key", "Animation", "Previous drawing", "Shift+Left", "=", t(Do::Drawing(false))),
+        c("anim_first", "Animation", "First frame", "Home", "=", t(Do::First)),
+        c("anim_last", "Animation", "Last frame", "End", "=", t(Do::Last)),
+        c("anim_loop", "Animation", "Play in a loop", "", "=", t(Do::Loop)),
+        c("anim_new", "Animation", "New frame", "F7", "=", t(Do::Cmd(Frame::New))),
+        c("anim_dup", "Animation", "Duplicate frame", "F8", "=", t(Do::Cmd(Frame::Duplicate))),
+        c("anim_delete", "Animation", "Delete frame", "Shift+F7", "=", t(Do::Cmd(Frame::Delete))),
+        c("anim_longer", "Animation", "Hold frame longer", "F5", "=", t(Do::Cmd(Frame::Hold(true)))),
+        c("anim_shorter", "Animation", "Hold frame shorter", "Shift+F5", "=", t(Do::Cmd(Frame::Hold(false)))),
+        c("anim_earlier", "Animation", "Move frame earlier", "Ctrl+Shift+Left", "=", t(Do::Cmd(Frame::Swap(false)))),
+        c("anim_later", "Animation", "Move frame later", "Ctrl+Shift+Right", "=", t(Do::Cmd(Frame::Swap(true)))),
+        c("anim_onion", "Animation", "Onion skin of the layer", "Shift+F9", "=", t(Do::Onion)),
+        c("anim_layer", "Animation", "Animate the layer, or stop animating it", "", "=", t(Do::Cmd(Frame::Animate))),
         c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
         c("about", "Help", "About Fude", "", "=", Act(A::About)),
     ]
+    .into_iter()
+    .chain(crate::blendkeys::commands())
+    .collect()
 }
 
 /// Text for a key press, as shown in menus: "Ctrl+Shift+E", "F", "Delete".

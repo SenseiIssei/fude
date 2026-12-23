@@ -620,13 +620,21 @@ impl App {
             self.open_path(path);
             self.test_frame();
             files &= ys.map(|y| self.comp_px(150, y)) == shown && self.canvas.layers.iter().any(|l| l.adjust.as_deref() == Some(&a));
+            // And as a Photoshop file.
+            let psd = dir.join("tint.psd");
+            let merged = self.canvas.read_composite(&mut self.gpu);
+            files &= crate::io::export_psd(&psd, &self.collect_doc(), merged).is_ok();
+            self.open_path(psd);
+            self.test_frame();
+            let back = ys.map(|y| self.comp_px(150, y));
+            files &= (0..3).all(|i| (0..4).all(|c| back[i][c].abs_diff(shown[i][c]) <= 1)) && self.canvas.layers.iter().any(|l| l.adjust.as_ref().is_some_and(|b| b.kind() == a.kind()));
             seen.push(px.map(|p| [p[0], p[1], p[2]]));
         }
         // 0.5 grey through 40% of an orange glass: 100%, 80% and 60% of it.
         let glass = seen[3][1];
         let sums = glass[0].abs_diff(128) <= 1 && glass[1].abs_diff(102) <= 1 && glass[2].abs_diff(77) <= 1;
         check(r, key && steps, "colour balance (Ctrl+B) and photo filter: a window with preview, one step, undo puts the pixels back");
-        check(r, same && files, "colour balance and photo filter layers show what the pixel versions give, also after saving and opening");
+        check(r, same && files, "colour balance and photo filter layers show what the pixel versions give, also after saving and opening (.fude and PSD)");
         check(r, kept && sums, &format!("photo filter takes the light its colour does not let through ({glass:?} of 128), \"Keep brightness\" holds the brightness ({:?})", seen[0]));
 
         // Inside the selection only.

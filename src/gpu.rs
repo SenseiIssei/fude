@@ -108,6 +108,11 @@ impl UniformArena {
         offset as u32
     }
 
+    /// Uniform blocks that still fit before the next submit.
+    pub fn room(&self) -> usize {
+        UNIFORM_SLOTS as usize - self.data.len() / UNIFORM_STRIDE as usize
+    }
+
     pub fn flush(&mut self, queue: &wgpu::Queue) {
         if !self.data.is_empty() {
             queue.write_buffer(&self.buffer, 0, &self.data);
@@ -139,6 +144,8 @@ pub struct Gpu {
     pub dual_gpu: std::cell::OnceCell<crate::dual::DualGpu>,
     /// Histogram panel, made the first time it shows.
     pub hist_gpu: std::cell::OnceCell<crate::histogram::HistGpu>,
+    /// Layer style pipelines, made with the first layer style.
+    pub style_gpu: std::cell::OnceCell<crate::stylegpu::StyleGpu>,
     pub stamp_globals: wgpu::Buffer,
     pub stamp_bind: wgpu::BindGroup,
     /// Brush tip and paper texture the stamps read (filled from the CPU when the brush changes).
@@ -200,6 +207,18 @@ pub(crate) fn fullscreen_pipeline(
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
+    fullscreen_pipeline_at(device, label, module, layouts, format, blend, "fs_main")
+}
+
+pub(crate) fn fullscreen_pipeline_at(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    entry: &str,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: layouts,
@@ -216,7 +235,7 @@ pub(crate) fn fullscreen_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
@@ -299,6 +318,13 @@ pub mod cflag {
     pub const ADJUST: u32 = 2048;
     /// The live stroke's colour comes per pixel from binding 6 (colour dynamics).
     pub const STROKE_COLORS: u32 = 4096;
+    /// Layer styles: writes the layer times its mask, without anything below.
+    pub const BAKE: u32 = 8192;
+    /// Layer styles: `layer_tex` is a coverage picture, drawn in `color`.
+    pub const COVER: u32 = 16384;
+    /// Layer styles: colours what is below and keeps its coverage; `below_tex` is as
+    /// small as the target.
+    pub const ATOP: u32 = 32768;
 }
 
 #[repr(C)]
@@ -709,6 +735,7 @@ impl Gpu {
             tone_gpu: std::cell::OnceCell::new(),
             dual_gpu: std::cell::OnceCell::new(),
             hist_gpu: std::cell::OnceCell::new(),
+            style_gpu: std::cell::OnceCell::new(),
             stamp_globals,
             stamp_bind,
             tip_tex,

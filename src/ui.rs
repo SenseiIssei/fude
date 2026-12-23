@@ -332,6 +332,8 @@ pub const AREA_MENU: usize = 1;
 pub const AREA_TOOLS: usize = 2;
 pub const AREA_OPTIONS: usize = 3;
 pub const AREA_DOCK: usize = 4;
+/// The timeline, after the dock's three groups.
+pub const AREA_TIMELINE: usize = 7;
 
 const OPT_SLIDER: f32 = 96.0;
 const OPT_MIN: f32 = 40.0;
@@ -449,7 +451,7 @@ pub(crate) fn private_bytes() -> u64 {
 }
 
 /// A modal dialog in the house style: title row, then `body` with even margins.
-fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     let mut body = Some(body);
     egui::Modal::new(egui::Id::unique(id)).frame(theme::dialog_frame()).show(ctx, |ui| {
@@ -499,7 +501,9 @@ fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn c32(c: [f32; 3]) -> Color32 {
+/// A document colour the way the canvas shows it on this monitor.
+pub(crate) fn c32(c: [f32; 3]) -> Color32 {
+    let c = crate::display::on_screen(c);
     Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
@@ -548,6 +552,7 @@ impl App {
                     .width();
                 self.ui.dock.width = w;
             }
+            self.timeline_panel(ui);
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
         self.string_overlay(&ctx);
@@ -885,7 +890,7 @@ impl App {
 
     /// A menu entry. Its shortcut comes from the keymap when the action has a command
     /// there (so changed keys show up), otherwise `keys` describes a fixed gesture.
-    fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
+    pub(crate) fn item(&mut self, ui: &mut Ui, label: &str, keys: &str, a: Action) {
         let keys = if self.keymap.knows(&a) { self.keymap.label_for(&a).unwrap_or("").replace("Plus", "+") } else { keys.to_string() };
         // Segoe UI has no check mark glyph: a ticked entry gets one drawn in its margin.
         let (ticked, text) = match label.strip_prefix(TICK) {
@@ -927,6 +932,8 @@ impl App {
             self.item(ui, "Export JPEG...", "", Action::ExportJpeg);
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
+            self.item(ui, "Export TIFF...", "", Action::ExportTiff);
+            self.item(ui, "Export animation...", "", Action::ExportFrames);
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();
@@ -956,6 +963,9 @@ impl App {
             self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
+            ui.separator();
+            self.item(ui, "Assign colour profile...", "", Action::Color(crate::color::Cmd::Assign));
+            self.item(ui, "Convert to colour profile...", "", Action::Color(crate::color::Cmd::Convert));
         }));
         self.menu_key(ui, "Edit", &r.response);
         let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
@@ -1004,6 +1014,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -1029,6 +1040,8 @@ impl App {
             } else {
                 self.item(ui, if self.canvas.sel.is_some() { "Add mask from selection" } else { "Add layer mask" }, "", Action::AddMask);
             }
+            ui.separator();
+            ui.menu_button("Animation", |ui| self.animation_menu(ui));
         }));
         self.menu_key(ui, "Layer", &r.response);
         let r = ui.menu_button("Select", |ui| tall_menu(ui, |ui| {
@@ -1067,6 +1080,7 @@ impl App {
             self.item(ui, "Move the symmetry centre", "", Action::SymCenter);
             ui.separator();
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            self.item(ui, &tick(self.display.on, "Monitor colours"), "", Action::Color(crate::color::Cmd::Monitor));
             self.item(ui, &tick(self.show_grid, "Grid"), "", Action::ToggleGrid);
             self.item(ui, &tick(self.show_guides, "Guides"), "", Action::ToggleGuides);
             self.item(ui, &tick(self.show_rulers, "Rulers"), "", Action::ToggleRulers);
@@ -1083,6 +1097,17 @@ impl App {
                 ui.separator();
                 ui.checkbox(&mut self.persp_snap, "Strokes follow the guide lines");
             });
+            ui.menu_button("Assistants", |ui| {
+                for k in crate::assist::Kind::ALL {
+                    self.item(ui, k.label(), "", Action::AddAssist(k));
+                }
+                ui.separator();
+                if !self.canvas.assists.is_empty() {
+                    self.item(ui, "Remove assistants", "", Action::ClearAssists);
+                }
+                ui.checkbox(&mut self.persp_snap, "Strokes follow the assistants");
+            });
+            self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.separator();
             self.item(ui, "Command palette...", "", Action::CommandPalette);
             ui.menu_button("Workspace", |ui| {
@@ -1113,6 +1138,7 @@ impl App {
                 }
             });
             self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
+            self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
             self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
             ui.separator();
             let light = theme::is_light();
@@ -2121,6 +2147,7 @@ Right click removes it" } else { "" };
         }
         let info = match crate::pen::wintab_info() {
             Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+            None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
             None => "Wintab: no driver found (Windows Ink only)".to_string(),
         };
         ui.label(egui::RichText::new(info).color(th().text_dim).size(11.0));
@@ -2447,6 +2474,9 @@ ui.add_space(4.0);
                     if lock {
                         info.push("locked alpha".into());
                     }
+                    if let Some(s) = &self.canvas.layers[i].style {
+                        info.push(if s.set.on { "fx" } else { "fx off" }.into());
+                    }
                     if !info.is_empty() {
                         p.text(pos2(text_x, ty + 18.0), Align2::LEFT_TOP, info.join("  "), FontId::proportional(10.5), th().text_dim);
                     }
@@ -2464,6 +2494,9 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].pixels() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::StyleDialog);
                     } else {
                         self.ui.rename = Some((id, name.clone()));
                     }
@@ -2576,7 +2609,7 @@ ui.add_space(4.0);
                 let mb = self.ui.mem.map(|m| m.1).unwrap_or(0) as f64 / (1024.0 * 1024.0);
                 ui.label(dim(format!("{mb:.0} MB"))).tip(format!("Memory fude holds (private bytes)\nGraphics: {}", self.gpu.adapter_name));
                 sep(ui);
-                ui.label(dim("sRGB  8 bit".into())).tip("Colour space and depth of the layers");
+                ui.label(dim(format!("{}  8 bit", crate::color::short_name(&self.canvas.profile)))).tip(format!("Colour profile and depth of the layers\n{}\nMonitor: {}", crate::icc::name_of(&self.canvas.profile), self.display.label()));
                 sep(ui);
                 ui.label(dim(format!("{} × {} px", self.canvas.w, self.canvas.h)));
             });
@@ -2771,6 +2804,8 @@ ui.add_space(4.0);
                 painter.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
             }
         }
+
+        self.assist_overlay(&painter, &to);
 
         // Selection outlines and the shape being dragged
         let (outlines, active, closed) = self.overlay_shapes();
@@ -3380,6 +3415,7 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
+            Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));
@@ -3484,8 +3520,9 @@ ui.add_space(4.0);
                     _ => {}
                 }
             }
-            Dialog::NewDoc { w, h, bg } => {
-                let b = modal(ctx, "newdoc", "New canvas", 380.0, |ui| {
+            Dialog::Profile(p) => keep = self.profile_dialog(ctx, p),
+            Dialog::NewDoc { w, h, bg, prof } => {
+                let b = modal(ctx, "newdoc", "New canvas", 420.0, |ui| {
                     egui::Grid::new("newdoc-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Preset");
                         egui::ComboBox::from_id_salt("newdoc-preset").selected_text("Choose a size").width(220.0).show_ui(ui, |ui| {
@@ -3526,7 +3563,11 @@ ui.add_space(4.0);
                             }
                         });
                         ui.end_row();
+                        ui.label("Colour profile");
+                        prof.ui(ui, &mut self.actions);
+                        ui.end_row();
                     });
+                    prof.error_ui(ui);
                     let mb = (*w as u64 * *h as u64 * 4) / (1024 * 1024);
                     theme::hint(ui, &format!("About {mb} MB of video memory per layer"));
                     theme::footer(ui, "Create", Some("Cancel"), &[])
@@ -3539,13 +3580,24 @@ ui.add_space(4.0);
                             3 => Some([0.12, 0.12, 0.14]),
                             _ => None,
                         };
-                        self.new_document(*w, *h, col);
-                        keep = false;
+                        if let Some(p) = prof.chosen() {
+                            self.new_document(*w, *h, col);
+                            self.canvas.profile = p;
+                            keep = false;
+                        }
                     }
                     Btn::Cancel => keep = false,
                     _ => {}
                 }
             }
+            Dialog::ExportFrames { kind, pct } => match modal(ctx, "exportframes", "Export animation", 340.0, |ui| self.export_body(ui, kind, pct)) {
+                Some(true) => {
+                    self.export_frames(*kind, *pct);
+                    keep = !self.exporting();
+                }
+                Some(false) => keep = false,
+                None => {}
+            },
             Dialog::SaveWorkspace { name } => {
                 let saved = crate::ui::Dock::saved_names(&self.settings);
                 let b = modal(ctx, "saveworkspace", "Save workspace", 340.0, |ui| {
@@ -4034,6 +4086,7 @@ ui.add_space(4.0);
                     ui.label("Free and open source under the MIT licence. Made by SenseiIssei.");
                     let tablet = match crate::pen::wintab_info() {
                         Some((name, levels)) => format!("Wintab: {name}, {levels} pressure levels"),
+                        None if crate::pen::wintab_waiting() => "Wintab: starts when the pen is first used".to_string(),
                         None => "Wintab: none, Windows Ink only".to_string(),
                     };
                     theme::hint(ui, &format!("Graphics: {}", self.gpu.adapter_name));
@@ -4162,7 +4215,7 @@ ui.add_space(4.0);
             },
         };
         let doc = self.collect_doc();
-        match crate::io::save_fude(&path, &doc) {
+        match crate::io::save_fude_ext(&path, &doc, &self.guides_chunk()) {
             Ok(()) => {
                 self.saved_revision = self.canvas.revision;
                 self.add_recent(&path);

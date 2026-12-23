@@ -153,6 +153,7 @@ impl App {
         let _ = std::fs::create_dir_all(dir);
         self.dialog = crate::app::Dialog::None;
         self.persist = false;
+        self.display.plain();
         self.recent_files.clear();
         // The README picture is the dark theme, whatever Windows uses.
         crate::theme::set_light(&self.ctx, false);

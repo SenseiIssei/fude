@@ -62,6 +62,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
 | Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
+| Export OpenRaster ORA | - | - | - | - |
+| Export TIFF | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
 | Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |
@@ -81,6 +83,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
 | Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
+| Assign colour profile | - | - | - | - |
+| Convert to colour profile | - | - | - | - |
 
 ### Layer
 
@@ -98,6 +102,12 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Colour balance | - | - | - | - |
 | New adjustment layer: Photo filter | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
+| Layer style | double-click the layer | - | - | - |
+| Copy layer style | - | - | - | - |
+| Paste layer style | - | - | - | - |
+| Clear layer style | - | - | - | - |
+| Show or hide layer style | - | - | - | - |
+| Rasterize layer style | - | - | - | - |
 | Duplicate layer | Ctrl+J | Ctrl+J | Ctrl+J | Ctrl+J |
 | Delete layer | - | Shift+Delete | Shift+Delete | Shift+Delete |
 | Merge down | Ctrl+E | Ctrl+E | Ctrl+E | Ctrl+E |
@@ -116,6 +126,42 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Delete layer mask | - | - | - | - |
 | Apply layer mask | - | - | - | - |
 | Invert layer mask | - | - | - | - |
+
+### Blend mode
+
+The blend mode of the active layer.
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Next blend mode | Shift+Plus | Alt+Shift+Plus | Shift+Plus | Alt+Shift+Plus |
+| Previous blend mode | Shift+- | Alt+Shift+- | Shift+- | Alt+Shift+- |
+| Normal | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N |
+| Dissolve | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I |
+| Darken | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K |
+| Multiply | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M |
+| Color Burn | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B |
+| Linear Burn | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A |
+| Darker Color | - | - | - | - |
+| Lighten | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G |
+| Screen | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S |
+| Color Dodge | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D |
+| Add (Linear Dodge) | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W |
+| Lighter Color | - | - | - | - |
+| Overlay | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O |
+| Soft Light | Alt+Shift+F | Alt+Shift+F | Alt+Shift+F | Alt+Shift+F |
+| Hard Light | Alt+Shift+H | Alt+Shift+H | Alt+Shift+H | Alt+Shift+H |
+| Vivid Light | Alt+Shift+V | Alt+Shift+V | Alt+Shift+V | Alt+Shift+V |
+| Linear Light | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J |
+| Pin Light | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z |
+| Hard Mix | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L |
+| Difference | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E |
+| Exclusion | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X |
+| Subtract | - | - | - | - |
+| Divide | - | - | - | - |
+| Hue | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U |
+| Saturation | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T |
+| Color | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C |
+| Luminosity | Alt+Shift+Y | Alt+Shift+Y | Alt+Shift+Y | Alt+Shift+Y |
 
 ### Image
 
@@ -184,6 +230,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Show or hide the dock | - | - | Ctrl+Shift+D | Ctrl+Shift+D |
 | Show grid | Ctrl+' | Ctrl+Shift+' | Ctrl+' | Ctrl+Shift+' |
 | Show guides | Ctrl+; | - | Ctrl+; | Ctrl+; |
+| Monitor colours | - | - | - | - |
 | Show rulers | Ctrl+R | - | Ctrl+R | - |
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |
@@ -193,6 +240,13 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Perspective guide, one point | - | - | - | - |
 | Perspective guide, two point | - | - | - | - |
 | Perspective guide, three point | - | - | - | - |
+| Assistant: ruler | - | - | - | - |
+| Assistant: parallel lines | - | - | - | - |
+| Assistant: ellipse | - | - | - | - |
+| Assistant: concentric ellipses | - | - | - | - |
+| Assistant: curve | - | - | - | - |
+| Remove assistants | - | - | - | - |
+| Tile mode | - | W | - | W |
 | Dark theme | - | - | - | - |
 | Light theme | - | - | - | - |
 | Theme like Windows | - | - | - | - |
@@ -218,7 +272,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Lasso | L | - | L | L |
 | Polygon lasso | L, Shift+L cycles | - | L twice | L twice |
 | Lasso fill | - | - | Shift+L | Shift+L |
-| Magic wand | W | - | W | W |
+| Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |
 | Text | T | - | T | - |
 | Hand | H | - | H | H |
@@ -267,6 +321,32 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Opacity 80% | 8 | - | 8 | - |
 | Opacity 90% | 9 | - | 9 | - |
 | Opacity 100% | 0 | - | 0 | - |
+
+### Animation
+
+Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
+its timeline panel is active.
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Show or hide the timeline | - | - | F9 | F9 |
+| Play or stop the animation | - | - | K | K |
+| Next frame | - | - | Right | Right |
+| Previous frame | - | - | Left | Left |
+| Next drawing | - | - | Shift+Right | Shift+Right |
+| Previous drawing | - | - | Shift+Left | Shift+Left |
+| First frame | - | - | Home | Home |
+| Last frame | - | - | End | End |
+| Play in a loop | - | - | - | - |
+| New frame | - | - | F7 | F7 |
+| Duplicate frame | - | - | F8 | F8 |
+| Delete frame | - | - | Shift+F7 | Shift+F7 |
+| Hold frame longer | - | - | F5 | F5 |
+| Hold frame shorter | - | - | Shift+F5 | Shift+F5 |
+| Move frame earlier | - | - | Ctrl+Shift+Left | Ctrl+Shift+Left |
+| Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
+| Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |
+| Animate the layer, or stop animating it | - | - | - | - |
 
 ### Help
 
