@@ -70,6 +70,8 @@
 - TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
   bit pictures in RGB, grey, palette and CMYK (without a colour profile), and TIFF pictures
   can be reference images.
+- WebP opens (lossy and lossless) and exports without loss, with transparency. Of an animated
+  file the first frame opens, and the status line says so.
 - PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
   saturation, brightness / contrast, invert, posterize, gradient map and black and white.
   Threshold and colorize open as gradient maps. What fude does not have is named in the

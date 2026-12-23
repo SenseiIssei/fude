@@ -924,6 +924,7 @@ impl App {
             self.item(ui, "Export Photoshop PSD...", "", Action::ExportPsd);
             self.item(ui, "Export OpenRaster ORA...", "", Action::ExportOra);
             self.item(ui, "Export TIFF...", "", Action::ExportTiff);
+            self.item(ui, "Export WebP...", "", Action::ExportWebp);
             ui.separator();
             self.item(ui, "Preferences...", "Ctrl+K", Action::Preferences);
             ui.separator();

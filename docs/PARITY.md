@@ -122,7 +122,7 @@ line are the P2 items.
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks and clipping baked into the pixels | Done |
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
 | TIFF | yes | yes | yes, read (1 to 32 bit, RGB, grey, palette, CMYK without a profile) and write (8 bit, lossless, transparency) | Done |
-| WebP | yes | yes | no | P2 |
+| WebP | yes | yes | yes, read lossy and lossless, write lossless with transparency; no lossy export, animated files open with their first frame | Done |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Blend mode shortcuts | Shift+Alt+letter, Shift+Plus / Minus | Shift+Alt+letter, Shift+Alt+Plus / Minus | both, by shortcut set | Done |

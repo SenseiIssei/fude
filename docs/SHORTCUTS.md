@@ -64,6 +64,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
 | Export OpenRaster ORA | - | - | - | - |
 | Export TIFF | - | - | - | - |
+| Export WebP | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
 | Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |

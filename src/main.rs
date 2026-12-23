@@ -10,6 +10,7 @@ mod clone;
 mod ora;
 mod psd_adjust;
 mod tiff;
+mod webp;
 mod zip;
 mod dual;
 mod dynamics;

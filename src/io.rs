@@ -1239,13 +1239,13 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.
-pub const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "tif", "tiff"];
+pub const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "tif", "tiff", "webp"];
 
 pub fn is_tiff(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
-/// Loads PNG/JPEG/TIFF into premultiplied RGBA.
+/// Loads PNG/JPEG/TIFF/WebP into premultiplied RGBA.
 pub fn import_image(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     if is_tiff(path) {
         return crate::tiff::load(path);
@@ -1255,6 +1255,11 @@ pub fn import_image(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     let mut data = img.into_raw();
     premultiply(&mut data);
     Ok((w, h, data))
+}
+
+/// What `import_image` left aside in a file, for the status line.
+pub fn import_note(path: &Path) -> Option<&'static str> {
+    crate::tiff::note(path).or_else(|| crate::webp::note(path))
 }
 
 pub fn file_stem(p: &Path) -> String {
