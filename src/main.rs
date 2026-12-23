@@ -15,6 +15,7 @@ mod ora;
 mod pack;
 mod psd_adjust;
 mod tiff;
+mod webp;
 mod zip;
 mod dual;
 mod dynamics;

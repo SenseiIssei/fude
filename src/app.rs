@@ -321,6 +321,7 @@ pub enum Action {
     ExportPsd,
     ExportOra,
     ExportTiff,
+    ExportWebp,
     /// The animation as GIF, APNG or PNG files (frames.rs).
     ExportFrames,
     PlaceImage,
@@ -2972,7 +2973,7 @@ impl App {
             }
             Action::OpenConfirmed => {
                 let file = rfd::FileDialog::new()
-                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff"])
+                    .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
                     .add_filter("Fude", &["fude"])
                     .add_filter("Photoshop", &["psd"])
                     .add_filter("OpenRaster", &["ora"])
@@ -3002,12 +3003,13 @@ impl App {
                     self.save_to(p, false);
                 }
             }
-            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff => {
+            Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff | Action::ExportWebp => {
                 let (ext, label) = match a {
                     Action::ExportPng => ("png", "PNG"),
                     Action::ExportJpeg => ("jpg", "JPEG"),
                     Action::ExportOra => ("ora", "OpenRaster"),
                     Action::ExportTiff => ("tif", "TIFF"),
+                    Action::ExportWebp => ("webp", "WebP"),
                     _ => ("psd", "Photoshop"),
                 };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
@@ -3860,7 +3862,7 @@ impl App {
                     self.canvas.profile = pic.color.profile;
                     self.canvas.layers[0].name = io::file_stem(&p);
                     self.saved_revision = 0;
-                    let note = crate::tiff::note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
+                    let note = io::import_note(&p).map(|n| format!(": {n}")).unwrap_or_default() + &crate::color::note(pic.color.note);
                     self.say(format!("Opened {}{note}", p.display()));
                     self.add_recent(&p);
                     self.thumb_due = Some(p);
@@ -4028,6 +4030,7 @@ impl App {
                 ("ora", Some(doc)) => crate::ora::export_ora(&path, &doc, merged).map(|n| left = n.text()),
                 ("jpg", _) => io::export_jpeg(&path, merged, w, h, &profile),
                 ("tif", _) => crate::tiff::export(&path, &merged, w, h, &profile),
+                ("webp", _) => crate::webp::export(&path, merged, w, h, &profile),
                 _ => io::export_png(&path, merged, w, h, &profile),
             };
             let message = match &r {
