@@ -679,6 +679,8 @@ pub struct Canvas {
     pub(crate) stroke: Option<ActiveStroke>,
     /// Quick mask: strokes paint the selection, shown as a red film.
     pub qm_on: bool,
+    /// The film stands for no selection at all: all of it is clear.
+    pub(crate) qm_blank: bool,
     pub(crate) qm_pipe: Option<crate::quickmask::QmPipe>,
     /// Radial symmetry for the stroke: axis count and centre.
     pub radial: Option<(u32, [f32; 2])>,
@@ -796,6 +798,7 @@ impl Canvas {
             sel: None,
             stroke: None,
             qm_on: false,
+            qm_blank: false,
             qm_pipe: None,
             radial: None,
             assists: Vec::new(),
@@ -1264,6 +1267,7 @@ impl Canvas {
         self.scratch = None;
         self.tmp = None;
         self.sel = None;
+        (self.qm_on, self.qm_blank) = (false, false);
         self.xform = None;
         self.xform_due = false;
         self.grad = None;
@@ -1328,8 +1332,10 @@ impl Canvas {
                 old_masks.push((l.id, m));
             }
         }
+        // The selection goes first, so undo brings it back once the size is right again.
+        let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, w, h);
-        let mut ops = vec![Op::Resize { w: ow, h: oh, texs: old, masks: old_masks }];
+        ops.push(Op::Resize { w: ow, h: oh, texs: old, masks: old_masks });
         ops.extend(frames);
         if offset.is_none() {
             let k = ((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt();
@@ -1411,8 +1417,9 @@ impl Canvas {
                 old_masks.push((l.id, old));
             }
         }
+        let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, nw as u32, nh as u32);
-        let mut ops = vec![Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks }];
+        ops.push(Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks });
         ops.extend(frames);
         ops.extend(self.turn_fills(gpu, how));
         let (fw, fh) = (ow as f32, oh as f32);
@@ -1509,7 +1516,6 @@ impl Canvas {
                 inv.push(i);
             }
         }
-        inv.reverse();
         let frame = self.anim_sync(gpu);
         self.redo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
@@ -1528,7 +1534,6 @@ impl Canvas {
                 inv.push(i);
             }
         }
-        inv.reverse();
         let frame = self.anim_sync(gpu);
         self.undo.push(HistoryEntry { label: e.label, ops: inv, frame, stroke: e.stroke });
         self.modified = true;
@@ -3313,7 +3318,7 @@ impl Canvas {
         gpu::copy_region(&mut enc, &scratch.texture, (r.x0 as u32, r.y0 as u32), &self.layers[i].tex.texture, (r.x0 as u32, r.y0 as u32), r.w(), r.h());
         gpu.submit(enc);
         self.layers[i].rev += 1;
-        self.push_history("Transform", vec![snap]);
+        let mut ops = vec![snap];
         // The selection follows the pixels: every document pixel the transform covers
         // looks up where it came from in the lifted part of the old selection.
         match &x.sel_mask {
@@ -3332,13 +3337,16 @@ impl Canvas {
                         }
                     }
                 }
-                match raster::mask_outline(&mask, w, h) {
-                    Some(o) => self.set_selection(gpu, mask, o),
-                    None => self.sel = None,
-                }
+                let outlines = raster::mask_outline(&mask, w, h).unwrap_or_default();
+                ops.extend(self.sel_op(Some(&mask)));
+                self.set_selection(gpu, mask, outlines);
             }
-            None => self.sel = None,
+            None => {
+                ops.extend(self.sel_op(None));
+                self.sel = None;
+            }
         }
+        self.push_history("Transform", ops);
     }
 
     pub fn cancel_transform(&mut self) {

@@ -25,6 +25,9 @@ fn diff_rect(w: usize, h: usize, a: Option<&[u8]>, b: Option<&[u8]>) -> IRect {
 
 /// Copies the rectangle `r` out of a full mask (zeros without one).
 fn cut(mask: Option<&[u8]>, w: usize, r: IRect) -> Vec<u8> {
+    if r.is_empty() {
+        return Vec::new();
+    }
     let rw = r.w() as usize;
     let mut out = vec![0u8; rw * r.h() as usize];
     if let Some(m) = mask {
@@ -37,38 +40,51 @@ fn cut(mask: Option<&[u8]>, w: usize, r: IRect) -> Vec<u8> {
 }
 
 impl Canvas {
+    /// The selection there is; the clear film of quick mask is none.
+    fn real_sel(&self) -> Option<&Selection> {
+        self.sel.as_ref().filter(|_| !self.qm_blank)
+    }
+
+    /// The step that brings today's selection back once `new` has taken its place. None
+    /// when they are the same.
+    pub(crate) fn sel_op(&self, new: Option<&[u8]>) -> Option<Op> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let Some(s) = self.real_sel() else {
+            // Nothing was selected: no pixels to keep.
+            let some = new.is_some_and(|n| self.qm_on || n.iter().any(|&v| v != 0));
+            return some.then(|| Op::SelMask { w: self.w, h: self.h, r: IRect::EMPTY, bytes: Vec::new(), outlines: Vec::new(), had: false });
+        };
+        let r = if new.is_some() { diff_rect(w, h, Some(&s.mask), new) } else { s.bounds.intersect(&self.full()) };
+        if r.is_empty() && new.is_some() {
+            return None;
+        }
+        Some(Op::SelMask { w: self.w, h: self.h, r, bytes: cut(Some(&s.mask), w, r), outlines: s.outlines.clone(), had: true })
+    }
+
+    /// Nothing is selected any more. In quick mask that is a clear film to paint on.
+    pub(crate) fn sel_none(&mut self, gpu: &Gpu) {
+        self.sel = None;
+        if self.qm_on {
+            self.set_selection(gpu, vec![255; (self.w * self.h) as usize], Vec::new());
+            self.qm_blank = true;
+        }
+    }
+
     /// Sets the selection as one undo step named `label`. A mask equal to the current one
     /// only updates the outlines.
     pub fn select(&mut self, gpu: &Gpu, mask: Vec<u8>, outlines: Vec<Vec<[f32; 2]>>, label: &'static str) {
-        let (w, h) = (self.w as usize, self.h as usize);
-        let old = self.sel.as_ref().map(|s| s.mask.as_slice());
-        let r = diff_rect(w, h, old, Some(&mask));
-        if r.is_empty() {
-            self.set_selection(gpu, mask, outlines);
-            return;
-        }
-        let op = Op::SelMask {
-            w: self.w,
-            h: self.h,
-            r,
-            bytes: cut(old, w, r),
-            outlines: self.sel.as_ref().map(|s| s.outlines.clone()).unwrap_or_default(),
-            had: self.sel.is_some(),
-        };
+        let op = self.sel_op(Some(&mask));
+        self.qm_blank = false;
         self.set_selection(gpu, mask, outlines);
-        self.push_history(label, vec![op]);
+        if let Some(op) = op {
+            self.push_history(label, vec![op]);
+        }
     }
 
-    /// Drops the selection as an undo step. In quick mask everything becomes selected
-    /// instead, so there is still something to paint on.
+    /// Drops the selection as an undo step.
     pub fn deselect(&mut self, gpu: &Gpu) {
-        if self.qm_on {
-            self.select(gpu, vec![255; (self.w * self.h) as usize], Vec::new(), "Deselect");
-            return;
-        }
-        let Some(s) = self.sel.take() else { return };
-        let r = s.bounds.intersect(&self.full());
-        let op = Op::SelMask { w: self.w, h: self.h, r, bytes: cut(Some(&s.mask), self.w as usize, r), outlines: s.outlines, had: true };
+        let Some(op) = self.sel_op(None) else { return };
+        self.sel_none(gpu);
         self.push_history("Deselect", vec![op]);
     }
 
@@ -79,23 +95,30 @@ impl Canvas {
         if (w, h) != (self.w, self.h) {
             return Some(Op::SelMask { w, h, r, bytes, outlines, had });
         }
-        let cur_had = self.sel.is_some();
+        let none = Op::SelMask { w, h, r: IRect::EMPTY, bytes: Vec::new(), outlines: Vec::new(), had: false };
+        if !had {
+            let back = self.sel_op(None);
+            self.sel_none(gpu);
+            return Some(back.unwrap_or(none));
+        }
+        let was = self.real_sel().is_some();
         let (tex, mut mask, cur_outlines) = match self.sel.take() {
-            Some(Selection { tex, mask, outlines, .. }) => (Some(tex), mask, outlines),
-            None => (None, vec![0u8; (w * h) as usize], Vec::new()),
+            Some(Selection { tex, mask, outlines, .. }) if was => (Some(tex), mask, outlines),
+            s => (s.map(|s| s.tex), vec![0u8; (w * h) as usize], Vec::new()),
         };
-        let rw = r.w() as usize;
-        for (i, line) in bytes.chunks_exact_mut(rw).enumerate() {
-            let at = (r.y0 as usize + i) * w as usize + r.x0 as usize;
-            mask[at..at + rw].swap_with_slice(line);
-        }
-        if had || self.qm_on {
-            if let Some(tex) = tex {
-                self.sel = Some(Selection { tex, mask: Vec::new(), bounds: IRect::EMPTY, outlines: Vec::new() });
+        if !r.is_empty() {
+            let rw = r.w() as usize;
+            for (i, line) in bytes.chunks_exact_mut(rw).enumerate() {
+                let at = (r.y0 as usize + i) * w as usize + r.x0 as usize;
+                mask[at..at + rw].swap_with_slice(line);
             }
-            self.set_selection(gpu, mask, outlines);
         }
-        Some(Op::SelMask { w, h, r, bytes, outlines: cur_outlines, had: cur_had })
+        if let Some(tex) = tex {
+            self.sel = Some(Selection { tex, mask: Vec::new(), bounds: IRect::EMPTY, outlines: Vec::new() });
+        }
+        self.qm_blank = false;
+        self.set_selection(gpu, mask, outlines);
+        Some(if was { Op::SelMask { w, h, r, bytes, outlines: cur_outlines, had: true } } else { none })
     }
 }
 

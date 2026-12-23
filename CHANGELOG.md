@@ -30,7 +30,8 @@
 - Second view (View menu): the picture twice side by side, each pane with its own zoom,
   rotation and position. The pane under the pointer takes the tools. No copy of the layers.
 - Selection changes are undo steps: new, added, inverted and dropped selections, and
-  strokes painted in quick mask, also after leaving it.
+  strokes painted in quick mask, also after leaving it. Undoing a crop, another picture or
+  canvas size, a turn or a free transform brings the selection back too.
 - Clone stamp (S) and healing brush (J): Alt+click sets where to copy from, later strokes
   keep the same offset. The healing brush lets the copy take on the colour and light of the
   spot it covers, so a blemish disappears without a patch.
@@ -172,6 +173,15 @@
 - A long message in the status bar is cut to the room it has instead of running under the
   zoom and the picture size. The timeline's hint and frame label do the same, and the
   layer style dialog keeps its settings in a column of their own.
+- Redoing Flatten image, Merge visible and Ungroup and then undoing again puts the layers
+  back in their old order, however often you go back and forth.
+- A new picture no longer starts with the ruler guides, the perspective guide and the
+  symmetry centre of the one before.
+- Applying a mask to a layer without one, moving a layer that has no pixels, and filling
+  outside the selection say why nothing happens.
+- An export that finished while the document was still being saved allowed a second save to
+  write to the same file at the same time. A save that ended after another picture was
+  opened no longer counts for that one.
 
 ## 0.2.0 (17 December 2026)
 
