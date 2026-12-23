@@ -641,9 +641,11 @@ impl App {
         let ok = moved == [was[0] + 20.0, was[1] + 5.0] && turned == [200.0 - moved[0], 140.0 - moved[1]] && at(self) == was;
         check(r, ok, &format!("seams: assistants follow the picture and undo ({was:?}, {moved:?}, {turned:?})"));
 
-        // Merging never drops the other frames of a layer without a word.
+        // Merging never drops the other frames of a layer without a word. Only 8 bit
+        // documents have frames.
         let mut bad = Vec::new();
-        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown] {
+        let merges = if self.canvas.depth == crate::depth::Depth::U8 { 3 } else { 0 };
+        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown].into_iter().take(merges) {
             self.page(160, 120);
             self.seam_layer("animated", dir);
             self.act(Action::GroupLayer);
@@ -969,7 +971,7 @@ impl App {
                 bad.push(format!("{round} time: {d} ({})", self.status));
             }
         }
-        check(r, bad.is_empty() && self.canvas.animated(), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
+        check(r, bad.is_empty() && self.canvas.animated() == (self.canvas.depth == crate::depth::Depth::U8), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
 
         // What belongs to one document does not show up in the next.
         self.guides = vec![(true, 20.0)];
@@ -1020,6 +1022,7 @@ impl App {
                 let mut d = Dice(k * 10 + f + 1);
                 let px: Vec<u8> = (0..400 * 300).flat_map(|_| [d.roll(256) as u8, d.roll(256) as u8, d.roll(256) as u8, 255]).collect();
                 let i = self.canvas.active;
+                let px = crate::depth::Depth::U8.converted(px, self.canvas.depth);
                 self.canvas.upload_layer(&self.gpu, i, &px);
             }
             self.act(Action::DeleteLayer);
