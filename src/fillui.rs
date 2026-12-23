@@ -52,7 +52,7 @@ pub fn swatch(p: &egui::Painter, r: Rect, f: &Fill) -> bool {
 
 fn color_button(ui: &mut Ui, c: &mut [f32; 4], tip: &str) {
     let mut b = c.map(|v| (v * 255.0).round() as u8);
-    if ui.color_edit_button_srgba_unmultiplied(&mut b).tip(tip).changed() {
+    if crate::theme::swatch_rim(ui.color_edit_button_srgba_unmultiplied(&mut b)).tip(tip).changed() {
         *c = b.map(|v| v as f32 / 255.0);
     }
 }
@@ -180,7 +180,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let k = c32(*c);
                         let mut rgb = [k.r(), k.g(), k.b()];
-                        if ui.color_edit_button_srgb(&mut rgb).tip("Colour of the layer").changed() {
+                        if crate::theme::swatch_rim(ui.color_edit_button_srgb(&mut rgb)).tip("Colour of the layer").changed() {
                             *c = rgb.map(|v| v as f32 / 255.0);
                         }
                         if ui.button("Foreground").tip("Use the foreground colour").clicked() {

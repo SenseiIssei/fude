@@ -13,8 +13,12 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::adjust::Adjust;
+use crate::canvas::IRect;
+use crate::fill::{Fill, Tile};
 use crate::io::{DocData, Extra, LayerData};
+use crate::source::{FileLayer, Source};
 use crate::tiff::Tiff;
+use crate::vector::{Path as Outline, Vector};
 use crate::zip::{ZipReader, ZipWriter};
 
 /// Counts what the current thread holds and the most it held.
@@ -231,6 +235,24 @@ fn doc() -> DocData {
     }
     layers.push(LayerData { group: true, ..layer("Group", Vec::new()) });
     layers.push(layer("Top", pixels(7)));
+    // Fill layers have no pixels in a document, file and shape layers do.
+    let tile = Tile::Image(crate::io::encode_png_in(&pixels(9), W, H, &None).unwrap().into());
+    let mut pattern = Fill::new(2, [0.1; 3], [0.9; 3]);
+    if let Fill::Pattern(p) = &mut pattern {
+        p.tile = tile;
+    }
+    for (name, fill) in [("Gradient", Fill::new(1, [0.1; 3], [0.9; 3])), ("Pattern", pattern)] {
+        let mut l = layer(name, Vec::new());
+        l.extra.fill = Some(fill);
+        layers.push(l);
+    }
+    let shape = Vector { paths: vec![Outline::ellipse([5.0, 5.0], [30.0, 20.0]), Outline::line([1.0, 2.0], [38.0, 25.0])], line_on: true, width: 3.0, ..Default::default() };
+    let file = FileLayer::new(Path::new("C:/none/picture.png"), [20, 10], (1, 2), [W, H]);
+    for source in [Source::Vector(shape), Source::File(file)] {
+        let mut l = layer("Source", pixels(11));
+        l.extra.source = Some(source);
+        layers.push(l);
+    }
     let cel = Arc::new(crate::pack::Cel::pack(&pixels(5), W, [0, 0]));
     let anim = crate::anim::AnimData {
         doc: crate::anim::Anim { end: 8, ..Default::default() },
@@ -240,6 +262,14 @@ fn doc() -> DocData {
     let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
     let lapse = crate::lapse::Saved { blocks: vec![events[..].into()], on: true, nums: (1..=layers.len() as u32).collect(), layers: 20 };
     DocData { w: W, h: H, active: 1, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse) } }
+}
+
+/// The same with pixels in the fill layers: the program works them out before it writes
+/// an OpenRaster file, which has no such layers.
+fn baked() -> DocData {
+    let mut d = doc();
+    d.layers.iter_mut().filter(|l| l.extra.fill.is_some()).for_each(|l| l.rgba = pixels(13));
+    d
 }
 
 fn written(ext: &str, f: impl FnOnce(&Path)) -> (String, Vec<u8>) {
@@ -257,8 +287,21 @@ fn use_doc(d: DocData) {
     for l in &d.layers {
         assert!(l.opacity.is_finite(), "opacity");
         assert!((l.blend as usize) < crate::canvas::BLEND_NAMES.len());
-        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() { 0 } else { px * 4 }, "pixels");
+        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() || l.extra.fill.is_some() { 0 } else { px * 4 }, "pixels");
         assert!(l.mask.as_ref().is_none_or(|m| m.len() == px), "mask");
+        if let Some(f) = &l.extra.fill {
+            let (w, h, t) = f.table(16384);
+            assert_eq!(t.len(), w as usize * h as usize * 4);
+        }
+        match &l.extra.source {
+            Some(Source::Vector(v)) => {
+                if let Some((r, p)) = v.render(IRect::full(d.w, d.h)) {
+                    assert!(r.x1 as u32 <= d.w && r.y1 as u32 <= d.h && p.len() == r.w() as usize * r.h() as usize * 4);
+                }
+            }
+            Some(s) => drop(s.bounds()),
+            None => {}
+        }
         if let Some(a) = &l.adjust {
             assert_eq!(a.table().len(), 1024);
             assert!(a.hsl().iter().all(|v| v.is_finite()));
@@ -276,12 +319,37 @@ fn use_doc(d: DocData) {
 
 #[test]
 fn fude() {
-    let own = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
+    // Tile mode, a perspective guide and two rulers, as assist.rs writes them.
+    let mut guides = vec![1u8, 1, 2];
+    guides.extend((0..6).flat_map(|v| (v as f32 * 9.0).to_le_bytes()));
+    guides.extend(2u16.to_le_bytes());
+    for _ in 0..2 {
+        guides.push(0);
+        guides.extend((0..8).flat_map(|v| (v as f32 * 5.0).to_le_bytes()));
+    }
+    let ext = [b"ASST", &(guides.len() as u32).to_le_bytes()[..], &guides].concat();
+    let own = written("fude", |p| crate::io::save_fude_ext(p, &doc(), &ext).unwrap());
+    // All of it is there before anything is damaged.
+    let (d, after) = crate::io::parse_fude(&own.1).unwrap();
+    assert!(d.note.is_none() && d.profile.is_some() && d.extra.anim.is_some() && d.extra.lapse.is_some() && d.layers[0].extra.style.is_some());
+    assert_eq!(crate::assist::find(&after).unwrap().3.len(), 2);
     run("fude", vec![own], 300, 1500, LIMIT, |b| {
-        if let Ok((d, _)) = crate::io::parse_fude(b) {
-            use_doc(d)
+        if let Ok((d, after)) = crate::io::parse_fude(b) {
+            use_doc(d);
+            if let Some((_, _, points, list)) = crate::assist::find(&after) {
+                assert!(points.iter().flatten().chain(list.iter().flat_map(|a| a.p.iter().flatten())).all(|v| v.is_finite()));
+            }
         }
     });
+    // The blocks once more on their own: here every field of them is hit.
+    for l in doc().layers.into_iter().filter(|l| l.extra.fill.is_some() || l.extra.source.is_some() || l.extra.style.is_some()) {
+        run("blocks", vec![(l.name.clone(), l.extra.encode())], 300, 600, LIMIT, |b| {
+            let extra = crate::extras::Extras::decode(b);
+            let rgba = if extra.fill.is_some() { Vec::new() } else { pixels(1) };
+            use_doc(DocData { w: W, h: H, layers: vec![LayerData { extra, ..layer("One", rgba) }], ..Default::default() });
+        });
+    }
+    run("blocks", vec![("guides".into(), ext)], 200, 1500, LIMIT, |b| drop(crate::assist::find(b)));
 }
 
 /// A CMYK picture with a printer's profile inside.
@@ -344,7 +412,7 @@ fn archive(ext: &'static str, whole: Vec<u8>, inside: &[&str], load: Load) {
 #[test]
 fn ora() {
     let own = written("ora", |p| {
-        crate::ora::export_ora(p, &doc(), pixels(3)).unwrap();
+        crate::ora::export_ora(p, &baked(), pixels(3)).unwrap();
     });
     archive("ora", own.1, &["stack.xml", "data/layer0.png"], crate::ora::read_ora);
 }
@@ -463,7 +531,7 @@ fn claimed_sizes() {
     peak("psd", &|| crate::io::parse_psd(&f).err());
     // The size the archives' XML gives, by its first two numbers.
     let (_, own) = written("ora", |p| {
-        crate::ora::export_ora(p, &doc(), pixels(3)).unwrap();
+        crate::ora::export_ora(p, &baked(), pixels(3)).unwrap();
     });
     let all = entries(&own);
     let xml = String::from_utf8(all.iter().find(|e| e.0 == "stack.xml").unwrap().1.clone()).unwrap();

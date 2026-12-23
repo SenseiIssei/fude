@@ -526,6 +526,13 @@ pub fn tab(ui: &mut Ui, label: &str, on: bool) -> Response {
 }
 
 /// Keyboard focus on a self-drawn control: a 1 px accent outline, as in Visual Studio.
+/// A thin rim round a colour button, so black on the dark theme and white on the light
+/// one still show where the button is. Returns the response for chaining.
+pub fn swatch_rim(resp: Response) -> Response {
+    resp.ctx.layer_painter(resp.layer_id).rect_stroke(resp.rect, CornerRadius::same(2), Stroke::new(1.0, th().line), StrokeKind::Inside);
+    resp
+}
+
 pub fn focus_ring(ui: &Ui, resp: &Response) {
     if resp.has_focus() {
         ui.painter().rect_stroke(resp.rect.shrink(1.0), CornerRadius::same(RADIUS), Stroke::new(1.0, th().accent), egui::StrokeKind::Inside);

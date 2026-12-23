@@ -57,6 +57,10 @@ pub struct Timeline {
     edit: [Option<u32>; 7],
     /// The frame last scrolled to.
     seen: u32,
+    /// The numbers (hold, range, speed) on a row of their own, when they do not fit beside
+    /// the buttons; and how wide they were last time.
+    two_rows: bool,
+    numbers_w: f32,
 }
 
 impl Timeline {
@@ -66,6 +70,8 @@ impl Timeline {
 }
 
 const CELL: f32 = 14.0;
+/// Height of a header row.
+const HEAD: f32 = 34.0;
 const ROW: f32 = 22.0;
 const RULER: f32 = 18.0;
 const NAMES: f32 = 132.0;
@@ -124,6 +130,7 @@ impl App {
                 let end = a.end;
                 self.stop_playing();
                 self.canvas.anim_goto(&self.gpu, end);
+                self.say_frame();
             }
         }
     }
@@ -170,7 +177,10 @@ impl App {
             Act::Play => {
                 if self.playing() {
                     self.stop_playing();
+                    self.say_frame();
                 } else if a.end > a.start {
+                    // The frame of the last command would stand still while the frames run.
+                    self.status.clear();
                     self.canvas.anim_stash(&self.gpu);
                     let from = if a.frame < a.start || a.frame > a.end || (!a.looped && a.frame == a.end) { a.start } else { a.frame };
                     self.canvas.skins.paused = true;
@@ -266,7 +276,7 @@ impl App {
         let rows: Vec<usize> = (0..self.canvas.layers.len()).rev().filter(|&i| self.canvas.layers[i].track.is_some()).collect();
         let shown = rows.len().clamp(1, MAX_ROWS) as f32;
         // Header, ruler, rows and the scroll bar.
-        let h = 34.0 + RULER + shown * ROW + 12.0;
+        let h = HEAD * if self.timeline.two_rows { 2.0 } else { 1.0 } + RULER + shown * ROW + 12.0;
         let t = th();
         let r = egui::Panel::bottom("timeline")
             .resizable(false)
@@ -291,7 +301,8 @@ impl App {
             let t = self.canvas.active_layer()?.track.as_ref()?;
             Some(t.hold(t.index_at(a.frame), a.end))
         });
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let two = self.timeline.two_rows;
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), HEAD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let play = if self.playing() { Glyph::Pause } else { Glyph::Play };
             let buttons = [
                 (Glyph::First, "First frame", Act::First),
@@ -329,12 +340,36 @@ impl App {
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.onion_settings(ui, a.onion));
             }
             ui.add_space(8.0);
-            let Some(a) = doc else {
+            let Some(a) = &doc else {
                 // Cut to the room there is, the whole sentence on hover.
                 let hint = "New frame turns the active layer into an animated one. Every other layer stays as it is.";
                 ui.add(egui::Label::new(egui::RichText::new(hint).color(th().text_dim)).truncate()).on_hover_text(hint);
                 return;
             };
+            // Room for the numbers beside the buttons? Decided from last frame's width.
+            let room = ui.available_width();
+            let fits = room >= self.timeline.numbers_w + 8.0;
+            if two != !fits && self.timeline.numbers_w > 0.0 {
+                self.timeline.two_rows = !fits;
+                ui.ctx().request_repaint();
+            }
+            if !two {
+                self.timeline_numbers(ui, a, hold);
+            }
+        });
+        if two {
+            if let Some(a) = &doc {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), HEAD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    self.timeline_numbers(ui, a, hold);
+                });
+            }
+        }
+    }
+
+    /// Hold, range and speed, then the frame and time where there is room for them.
+    fn timeline_numbers(&mut self, ui: &mut Ui, a: &crate::anim::Anim, hold: Option<u32>) {
+        {
+            let x0 = ui.cursor().min.x;
             ui.spacing_mut().item_spacing.x = 4.0;
             let edit = &mut self.timeline.edit;
             let mut cmd = None;
@@ -357,6 +392,11 @@ impl App {
             if let Some(c) = cmd {
                 self.actions.push(Action::Time(Act::Cmd(c)));
             }
+            let w = ui.min_rect().max.x.max(ui.cursor().min.x) - x0;
+            if (w - self.timeline.numbers_w).abs() > 0.5 {
+                self.timeline.numbers_w = w;
+                ui.ctx().request_repaint();
+            }
             // Only where it fits: in a narrow window the status bar says the frame anyway.
             let text = format!("Frame {}   {:.2} s", a.frame + 1, a.frame.saturating_sub(a.start) as f32 / a.fps as f32);
             let font = egui::TextStyle::Body.resolve(ui.style());
@@ -366,15 +406,22 @@ impl App {
                     ui.label(egui::RichText::new(text).color(th().text_dim));
                 });
             }
-        });
+        }
     }
 
     fn onion_settings(&mut self, ui: &mut Ui, now: Onion) {
+        // One column for the names, so the fields line up.
+        const LABEL_W: f32 = 60.0;
         let mut o = now;
+        // A menu draws its widgets without frames; the number fields keep theirs.
+        ui.style_mut().visuals.widgets = ui.ctx().global_style().visuals.widgets.clone();
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (k, name) in ["Before", "After"].into_iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(vec2(48.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(name));
+                ui.allocate_ui_with_layout(vec2(LABEL_W, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(LABEL_W);
+                    ui.label(name);
+                });
                 if let Some(n) = number(ui, &mut self.timeline.edit[4 + k], o.count[k], 0..=MAX_SIDE, "How many drawings show") {
                     o.count[k] = n;
                 }
@@ -387,7 +434,10 @@ impl App {
             });
         }
         ui.horizontal(|ui| {
-            ui.label("Opacity");
+            ui.allocate_ui_with_layout(vec2(LABEL_W, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(LABEL_W);
+                    ui.label("Opacity");
+                });
             if let Some(n) = number(ui, &mut self.timeline.edit[6], o.opacity, 5..=100, "Of the nearest drawing, in percent") {
                 o.opacity = n;
             }
