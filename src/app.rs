@@ -320,6 +320,17 @@ pub enum Dialog {
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
 
+/// The picture formats of the Export menu: action, menu entry, name in the file dialog,
+/// ending. The menu, the dialog and the self test all go by this list.
+pub const EXPORTS: [(Action, &str, &str, &str); 6] = [
+    (Action::ExportPng, "PNG...", "PNG", "png"),
+    (Action::ExportJpeg, "JPEG...", "JPEG", "jpg"),
+    (Action::ExportPsd, "Photoshop PSD...", "Photoshop", "psd"),
+    (Action::ExportOra, "OpenRaster ORA...", "OpenRaster", "ora"),
+    (Action::ExportTiff, "TIFF...", "TIFF", "tif"),
+    (Action::ExportWebp, "WebP...", "WebP", "webp"),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     New,
@@ -3112,14 +3123,7 @@ impl App {
                 }
             }
             Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff | Action::ExportWebp => {
-                let (ext, label) = match a {
-                    Action::ExportPng => ("png", "PNG"),
-                    Action::ExportJpeg => ("jpg", "JPEG"),
-                    Action::ExportOra => ("ora", "OpenRaster"),
-                    Action::ExportTiff => ("tif", "TIFF"),
-                    Action::ExportWebp => ("webp", "WebP"),
-                    _ => ("psd", "Photoshop"),
-                };
+                let Some((_, _, label, ext)) = EXPORTS.into_iter().find(|e| e.0 == a) else { return };
                 let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
                 if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
                     self.export(io::ensure_ext(p, ext), ext);
@@ -4219,8 +4223,9 @@ impl App {
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
             ("webp", _) => crate::webp::export(path, merged, w, h, &profile).map(|_| None),
-            _ if depth != Depth::U8 => io::export_png16(path, merged, depth, w, h, &profile).map(|_| None),
-            _ => io::export_png(path, merged, w, h, &profile).map(|_| None),
+            ("png", _) if depth != Depth::U8 => io::export_png16(path, merged, depth, w, h, &profile).map(|_| None),
+            ("png", _) => io::export_png(path, merged, w, h, &profile).map(|_| None),
+            (ext, _) => Err(format!("there is no export for .{ext}")),
         });
     }
 

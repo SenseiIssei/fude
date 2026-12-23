@@ -176,7 +176,8 @@
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools
   paint a mask.
 - Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
-  Symmetry, Guides and assistants, and Theme. Mirror and radial symmetry share one
+  Symmetry, Guides and assistants, Panels (workspaces, tool windows, dock, timeline) and
+  Theme, and fits a window 700 pixels high. Mirror and radial symmetry share one
   Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
 - A long message in the status bar is cut to the room it has instead of running under the
   zoom and the picture size. The timeline's hint and frame label do the same, and the
@@ -186,6 +187,13 @@
   column.
 - While an animation plays, the status bar no longer keeps saying the frame of the last
   command; when it stops it names the frame it stopped on.
+- The tool bar takes two or three columns when the window is too short for all tools in
+  one, so the colours under it stay in sight at 1100 x 700, also at 150 %.
+- Colour buttons in the fill, layer style and shape settings have a thin rim: black on the
+  dark theme and white on the light one no longer vanish.
+- Messages about file layers name the file instead of its whole path.
+- The boxes of the effects that are off in the layer style window have a lighter rim on
+  the dark theme.
 
 ## 0.2.0 (17 December 2026)
 

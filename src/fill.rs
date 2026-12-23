@@ -152,18 +152,18 @@ impl Fill {
     }
 
     /// The layer's texture: size and premultiplied pixels, in the depth of `table_depth`.
-    fn table(&self, max: u32, d: Depth) -> (u32, u32, Vec<u8>) {
+    pub(crate) fn table(&self, max: u32, d: Depth) -> (u32, u32, Vec<u8>) {
         match self {
             Fill::Color(c) => (1, 1, premul([c[0], c[1], c[2], 1.0], d)),
             Fill::Gradient(g) => (256, 1, g.table_in(d)),
             Fill::Pattern(p) => match &p.tile {
-                Tile::Image(png) => match image::load_from_memory_with_format(png, image::ImageFormat::Png) {
-                    Ok(img) if img.width() <= max && img.height() <= max => {
+                Tile::Image(png) => match crate::guard::any_png(png, |w, h| crate::guard::fits(w, h, max)) {
+                    Ok(img) => {
                         let (w, h, mut px) = (img.width(), img.height(), img.into_rgba8().into_raw());
                         crate::io::premultiply(&mut px);
                         (w, h, px)
                     }
-                    _ => (1, 1, vec![0; 4]),
+                    Err(_) => (1, 1, vec![0; 4]),
                 },
                 Tile::Drawn(k) => {
                     let paper = (*k as usize).checked_sub(PAPERS).and_then(|n| crate::tips::paper_pixels(n as u32 + 1, ""));

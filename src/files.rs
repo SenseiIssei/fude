@@ -125,7 +125,7 @@ impl App {
                 Msg::Seen(p, s) => {
                     // Not about a file of the document that was open before.
                     if s.is_none() && self.canvas.file_layers().any(|(_, f)| f.path == p) {
-                        self.say(format!("{} is missing. Its layer keeps the last picture; Layer, File layer finds it again", p.display()));
+                        self.say(format!("{} is missing. Its layer keeps the last picture; Layer, File layer finds it again", short(&p)));
                     }
                     files.seen.retain(|f| f.0 != p);
                     files.seen.push((p, s));
@@ -144,7 +144,7 @@ impl App {
                             self.gpu.write_raw(&src.texture, 0, 0, w, h, &px);
                             drop(px);
                             if self.canvas.show_file(&mut self.gpu, &p, s, [w, h], &src) {
-                                self.say(format!("{} changed and was loaded again", p.display()));
+                                self.say(format!("{} changed and was loaded again", short(&p)));
                             }
                             let active = self.canvas.layers.get(self.canvas.active).map(|l| l.id);
                             if let Some(id) = grab.filter(|&id| Some(id) == active) {
@@ -159,7 +159,7 @@ impl App {
                                 files.bad.retain(|b| b.0 != p);
                                 files.bad.push((p.clone(), s));
                             }
-                            self.say(format!("Could not read {}: {e}", p.display()));
+                            self.say(format!("Could not read {}: {e}", short(&p)));
                         }
                     }
                 }
@@ -217,7 +217,7 @@ impl App {
             }
             (Action::ReloadFile, Some(p)) => self.reload_file(p),
             (Action::OpenFile, Some(p)) => {
-                self.say(format!("Opening {}. Saving it there updates the layer", p.display()));
+                self.say(format!("Opening {}. Saving it there updates the layer", short(&p)));
                 crate::ui::shell_open(p.to_string_lossy().into_owned());
             }
             _ => {}
@@ -242,7 +242,7 @@ impl App {
             Ok(Picture { stamp, size, px, note, .. }) => {
                 let f = FileLayer::new(p, size, stamp, [self.canvas.w, self.canvas.h]);
                 self.canvas.add_file_layer(&mut self.gpu, f, &px);
-                self.say(format!("{} placed. The layer follows the file{}", p.display(), crate::color::note(note)));
+                self.say(format!("{} placed. The layer follows the file{}", short(&p), crate::color::note(note)));
             }
             Err(e) => self.say(format!("Could not place the file: {e}")),
         }
@@ -266,6 +266,12 @@ impl App {
             self.item(ui, "Choose another file...", "", Action::RelinkFile);
         });
     }
+}
+
+/// The file's name for the status bar: the whole path would push the rest of the
+/// message out of sight.
+fn short(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Points sources of an opened document at files that moved along with it.
