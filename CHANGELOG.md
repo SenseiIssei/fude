@@ -176,6 +176,8 @@
   layer style dialog keeps its settings in a column of their own.
 - Redoing Flatten image, Merge visible and Ungroup and then undoing again puts the layers
   back in their old order, however often you go back and forth.
+- The shadow, stroke and glow of a fill layer follow when the picture is turned or gets
+  another size.
 - A new picture no longer starts with the ruler guides, the perspective guide and the
   symmetry centre of the one before.
 - Applying a mask to a layer without one, moving a layer that has no pixels, and filling

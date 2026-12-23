@@ -879,6 +879,12 @@ impl App {
             while d.roll(3) == 0 && self.canvas.compact_idle(&self.gpu) {}
             trail.push(what);
             let now = self.seam_look();
+            // Effects kept from before must be what they are when worked out again.
+            self.canvas.layers.iter_mut().filter_map(|l| l.style.as_mut()).for_each(|s| s.free());
+            self.canvas.full_dirty = true;
+            if let Some(x) = now.differs(&self.seam_look()) {
+                return Some(format!("after \"{what}\" the picture on screen is old: {x} ({trail:?})"));
+            }
             let n = self.canvas.undo.len();
             if n == log.last().map_or(0, |l| l.0) {
                 if let Some(x) = now.differs(&last) {

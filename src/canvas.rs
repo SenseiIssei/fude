@@ -1271,6 +1271,8 @@ impl Canvas {
         self.tmp = None;
         self.sel = None;
         (self.qm_on, self.qm_blank) = (false, false);
+        // Fill layers have no pixels whose change would tell their effects to follow.
+        self.layers.iter_mut().filter_map(|l| l.style.as_mut()).for_each(|s| s.free());
         self.xform = None;
         self.xform_due = false;
         self.grad = None;
