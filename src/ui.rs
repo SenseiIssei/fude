@@ -1139,36 +1139,38 @@ impl App {
                 ui.checkbox(&mut self.persp_snap, "Strokes follow perspective and assistants");
             });
             ui.separator();
-            ui.menu_button("Workspace", |ui| {
-                let cur = self.settings.text("workspace").to_string();
-                let saved = crate::ui::Dock::saved_names(&self.settings);
-                for n in crate::ui::Dock::BUILTIN.iter().map(|s| s.to_string()).chain(saved.iter().cloned()) {
-                    let label = tick(cur == n, &n);
-                    self.item(ui, &label, "", Action::Workspace(n));
-                }
-                ui.separator();
-                self.item(ui, "Save workspace as...", "", Action::SaveWorkspaceDialog);
-                if !saved.is_empty() {
-                    ui.menu_button("Delete workspace", |ui| {
-                        for n in &saved {
-                            self.item(ui, n, "", Action::DeleteWorkspace(n.clone()));
-                        }
-                    });
-                }
-                ui.separator();
-                self.item(ui, &tick(self.focus_mode, "Focus mode"), "F11", Action::FocusMode);
-            });
-            ui.menu_button("Tool windows", |ui| {
-                for pane in Pane::ALL {
-                    if ui.button(pane.name()).clicked() {
-                        self.ui.dock.show(pane);
-                        ui.close();
+            ui.menu_button("Panels", |ui| {
+                ui.menu_button("Workspace", |ui| {
+                    let cur = self.settings.text("workspace").to_string();
+                    let saved = crate::ui::Dock::saved_names(&self.settings);
+                    for n in crate::ui::Dock::BUILTIN.iter().map(|s| s.to_string()).chain(saved.iter().cloned()) {
+                        let label = tick(cur == n, &n);
+                        self.item(ui, &label, "", Action::Workspace(n));
                     }
-                }
+                    ui.separator();
+                    self.item(ui, "Save workspace as...", "", Action::SaveWorkspaceDialog);
+                    if !saved.is_empty() {
+                        ui.menu_button("Delete workspace", |ui| {
+                            for n in &saved {
+                                self.item(ui, n, "", Action::DeleteWorkspace(n.clone()));
+                            }
+                        });
+                    }
+                    ui.separator();
+                    self.item(ui, &tick(self.focus_mode, "Focus mode"), "F11", Action::FocusMode);
+                });
+                ui.menu_button("Tool windows", |ui| {
+                    for pane in Pane::ALL {
+                        if ui.button(pane.name()).clicked() {
+                            self.ui.dock.show(pane);
+                            ui.close();
+                        }
+                    }
+                });
+                self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
+                self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
+                self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
             });
-            self.item(ui, &tick(!self.ui.dock.hidden, "Dock"), "", Action::ToggleDock);
-            self.item(ui, &tick(self.timeline.open, "Timeline"), "", Action::Time(crate::timeline::Act::Show));
-            self.item(ui, "Hide all panels", "Tab", Action::ToggleUi);
             ui.menu_button("Theme", |ui| {
                 let light = theme::is_light();
                 let auto = !self.settings.has("theme");

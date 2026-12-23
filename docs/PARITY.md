@@ -82,7 +82,7 @@ line are the P2 items.
 | Mirror the view | yes | yes | yes, F | Done |
 | Navigator | yes | yes (overview) | yes | Done |
 | Rulers, guides, grid | yes | yes | yes, with snapping | Done |
-| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a "Reference" tab in the dock (View menu), click to pick colours | Done |
+| Reference images beside the canvas | no (place as a layer) | yes (reference images tool) | yes, a "Reference" tab in the dock (View, Panels, Tool windows), click to pick colours | Done |
 | Second view of the same document | yes | yes | yes, two panes side by side with their own zoom and rotation, one composite | Done |
 | Canvas only mode | yes | yes | yes, Tab hides the UI | Done |
 
