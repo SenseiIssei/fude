@@ -19,11 +19,11 @@
 - Wet colour mixing: smudge brushes get a paint load. The brush colour mixes with the paint
   it drags along and runs out along the stroke, like a mixer brush. New preset "Wet Mix"
   (saved presets keep theirs; Factory presets brings it in).
-- Drawing assistants (View, Assistants): ruler, parallel lines, ellipse, concentric
+- Drawing assistants (View, Guides and assistants): ruler, parallel lines, ellipse, concentric
   ellipses and curve. A stroke follows the assistant nearest to where it starts. Round
   handles shape them, the square moves them, a handle dropped off the picture removes
   one. They are saved in the .fude file with the perspective guide, and every change can
-  be undone. "Strokes follow the assistants" turns snapping off.
+  be undone. "Strokes follow perspective and assistants" turns snapping off.
 - Tile mode (View menu, W in the Krita keys) for seamless textures: the picture repeats on
   every side and brush and eraser strokes wrap over the edges. The magic wand has no key in
   the Krita set now, as in Krita.
@@ -110,11 +110,11 @@
   own profile from Windows, per monitor, also after the window moved or the profile
   changed. On a monitor set to sRGB nothing is converted. View, Monitor colours turns it
   off.
-- Soft proof: View, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
-  View, Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
+- Soft proof: View, Soft proof, Proof colours (Ctrl+Y) shows the picture as a printer would print it,
+  Gamut warning (Ctrl+Shift+Y) turns colours grey that it cannot reach. Proof setup
   picks an installed CMYK or printer profile or one from a file, the intent, and whether
   the paper's white shows. Redo is Ctrl+Shift+Z only now, as in Photoshop and Krita.
-- CMYK: File, Export for print (CMYK) writes the flat picture as TIFF or PSD in the inks of
+- CMYK: File, Export, For print (CMYK) writes the flat picture as TIFF or PSD in the inks of
   a printer profile, which is stored in the file. CMYK files in both formats open through
   their own profile and become sRGB; PSD files keep their layers. The document stays RGB.
 
@@ -130,6 +130,12 @@
   see-through stripes there.
 - The smudge brush on the quick mask said the layer was hidden; it now says which tools
   paint a mask.
+- Shorter menus: File has an Export submenu, Image has Adjustments and Filters, View has
+  Symmetry, Guides and assistants, and Theme. Mirror and radial symmetry share one
+  Symmetry menu in the brush options, so the options fit a window 1100 pixels wide.
+- A long message in the status bar is cut to the room it has instead of running under the
+  zoom and the picture size. The timeline's hint and frame label do the same, and the
+  layer style dialog keeps its settings in a column of their own.
 
 ## 0.2.0 (17 December 2026)
 
