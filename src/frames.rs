@@ -366,7 +366,7 @@ impl App {
             };
             // Gone before the news, so a full channel reports the failure instead of waiting.
             drop(rx);
-            let _ = done.send(SaveResult { message, ok: false, path: None, revision: 0, recovery: true });
+            let _ = done.send(SaveResult { message, ok: false, path: None, revision: 0, recovery: true, export: true });
             window.request_redraw();
         });
         tx

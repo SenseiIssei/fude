@@ -501,6 +501,8 @@ pub struct SaveResult {
     pub path: Option<PathBuf>,
     pub revision: u64,
     pub recovery: bool,
+    /// An export, not the document's own file.
+    pub export: bool,
 }
 
 /// The liquify window's state: the warp so far and the brush.
@@ -691,7 +693,7 @@ pub struct App {
     rkey: bool,
     pub(crate) save_tx: mpsc::Sender<SaveResult>,
     pub(crate) save_rx: mpsc::Receiver<SaveResult>,
-    saving: bool,
+    pub(crate) saving: bool,
     last_autosave: Instant,
     /// Last input or command; idle layers are shrunk only a while after it.
     last_busy: Instant,
@@ -3453,8 +3455,9 @@ impl App {
             }
             Action::RestoreRecovery => {
                 let p = settings::recovery_path();
-                match io::load_fude_ext(&p) {
-                    Ok((doc, ext)) => {
+                match io::load_fude_ext(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
+                    Ok((mut doc, ext)) => {
+                        crate::files::find_files(&mut doc, &p);
                         self.load_doc(doc);
                         self.load_guides_chunk(&ext);
                         self.path = None;
@@ -3806,6 +3809,9 @@ impl App {
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
+        // So do guides and the centre of symmetry.
+        self.guides.clear();
+        (self.persp, self.sym_center) = (0, None);
         self.vector.forget();
         if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
@@ -4184,8 +4190,8 @@ impl App {
             let r = io::save_fude_ext(&path, &doc, &ext);
             drop(doc);
             let res = match r {
-                Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery },
-                Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery },
+                Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery, export: false },
+                Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery, export: false },
             };
             let _ = tx.send(res);
             window.request_redraw();
@@ -4227,7 +4233,7 @@ impl App {
                 Ok(left) => format!("Exported {}{}", path.display(), left.map(|t| format!(". Left out: {t}")).unwrap_or_default()),
                 Err(e) => format!("Export failed: {e}"),
             };
-            let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true });
+            let _ = tx.send(SaveResult { message, ok: false, path: None, revision, recovery: true, export: true });
             window.request_redraw();
         });
     }
@@ -4236,10 +4242,12 @@ impl App {
         self.tend_files();
         self.tend_vector();
         while let Ok(r) = self.save_rx.try_recv() {
-            if r.path.is_some() || !r.ok {
+            // An export that ends says nothing about a save still being written.
+            if !r.export {
                 self.saving = false;
             }
-            if r.ok && !r.recovery {
+            // Another document may be open by now.
+            if r.ok && !r.recovery && r.path == self.path {
                 self.saved_revision = r.revision;
                 let _ = std::fs::remove_file(settings::recovery_path());
             }
