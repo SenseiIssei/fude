@@ -316,6 +316,32 @@ The blend mode of the active layer.
 | Opacity 90% | 9 | - | 9 | - |
 | Opacity 100% | 0 | - | 0 | - |
 
+### Animation
+
+Neither program ships keys for these: Krita leaves them empty, Photoshop has them only while
+its timeline panel is active.
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Show or hide the timeline | - | - | F9 | F9 |
+| Play or stop the animation | - | - | K | K |
+| Next frame | - | - | Right | Right |
+| Previous frame | - | - | Left | Left |
+| Next drawing | - | - | Shift+Right | Shift+Right |
+| Previous drawing | - | - | Shift+Left | Shift+Left |
+| First frame | - | - | Home | Home |
+| Last frame | - | - | End | End |
+| Play in a loop | - | - | - | - |
+| New frame | - | - | F7 | F7 |
+| Duplicate frame | - | - | F8 | F8 |
+| Delete frame | - | - | Shift+F7 | Shift+F7 |
+| Hold frame longer | - | - | F5 | F5 |
+| Hold frame shorter | - | - | Shift+F5 | Shift+F5 |
+| Move frame earlier | - | - | Ctrl+Shift+Left | Ctrl+Shift+Left |
+| Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
+| Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |
+| Animate the layer, or stop animating it | - | - | - | - |
+
 ### Help
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |

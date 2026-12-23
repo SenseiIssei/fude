@@ -43,6 +43,23 @@
 - Brush textures cut in with one of nine modes, from Multiply to Height, and can be
   inverted. Height lets only the peaks take paint until you press harder.
 
+### Animation
+
+- Frame by frame animation with a timeline (F9, closed by default). New frame (F7) turns the
+  active layer into an animated one; every other layer stays as it is. Duplicate (F8), delete
+  (Shift+F7), hold longer or shorter (F5, Shift+F5), move by dragging or with
+  Ctrl+Shift+Left / Right, frame rate, range, and K to play, in a loop or once. Left and
+  Right step through the frames, Shift jumps between drawings. Every step can be undone.
+  Only the frame shown is a picture in memory, the others wait packed. A picture without
+  animation pays nothing.
+- Onion skin (Shift+F9, or the circles beside a layer in the timeline): the drawings before
+  and after shine through below the layer, each side with its own number and tint, fainter
+  the further away they are. On or off per layer. Export, colour picker and fill see only
+  the picture itself.
+- Export animation (File menu): GIF, animated PNG or a folder of PNG files, at any size up to
+  100 %. Only one frame is in memory at a time. Fude files keep the whole timeline; files
+  from before open as they did.
+
 ### Layers
 
 - All 27 of Photoshop's blend modes: hue, saturation, colour and luminosity, linear burn,

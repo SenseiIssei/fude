@@ -298,6 +298,8 @@ pub enum Dialog {
     Preferences { tab: usize },
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
+    /// Animation export: what kind and the size in percent; shows progress once running.
+    ExportFrames { kind: crate::frames::Kind, pct: u32 },
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
@@ -316,6 +318,8 @@ pub enum Action {
     ExportPsd,
     ExportOra,
     ExportTiff,
+    /// The animation as GIF, APNG or PNG files (frames.rs).
+    ExportFrames,
     PlaceImage,
     Close,
     Undo,
@@ -447,6 +451,8 @@ pub enum Action {
     SaveWorkspaceDialog,
     DeleteWorkspace(String),
     Color(crate::color::Cmd),
+    /// Timeline and animation (timeline.rs).
+    Time(crate::timeline::Act),
 }
 
 pub struct Thumb {
@@ -645,7 +651,7 @@ pub struct App {
     pub(crate) mods: winit::keyboard::ModifiersState,
     space: bool,
     rkey: bool,
-    save_tx: mpsc::Sender<SaveResult>,
+    pub(crate) save_tx: mpsc::Sender<SaveResult>,
     save_rx: mpsc::Receiver<SaveResult>,
     saving: bool,
     last_autosave: Instant,
@@ -653,6 +659,8 @@ pub struct App {
     last_busy: Instant,
     title: String,
     needs_fit: bool,
+    pub timeline: crate::timeline::Timeline,
+    pub(crate) frame_export: Option<crate::frames::Export>,
 }
 
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -961,6 +969,8 @@ impl App {
             last_busy: Instant::now(),
             title: String::new(),
             needs_fit: true,
+            timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
+            frame_export: None,
             settings,
             gpu,
         }
@@ -1116,6 +1126,8 @@ impl App {
 
     /// Advances the view animation. Returns true while it still runs.
     pub fn tick(&mut self) -> bool {
+        self.play_tick();
+        self.export_tick();
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1512,12 +1524,18 @@ impl App {
     }
 
     /// No drag is going on (pointer up, nothing being dragged on the canvas).
+    /// Space or R is held: a press moves the view.
+    pub(crate) fn view_keys_down(&self) -> bool {
+        self.space || self.rkey
+    }
+
     pub(crate) fn pointer_idle(&self) -> bool {
         matches!(self.drag, Drag::None)
     }
 
     pub(crate) fn pointer_down(&mut self, p: Pointer) {
         self.alt_tap = false;
+        self.play_yields_to_press(&p);
         let ppp = self.ppp();
         self.split_follow(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
         self.last_busy = Instant::now();
@@ -2711,6 +2729,7 @@ impl App {
         if self.canvas.stroke_active() && !matches!(a, Action::ToggleUi | Action::FlipView) {
             return;
         }
+        self.play_yields_to(&a);
         // The start screen has no document: only what leads to one, or out.
         if self.home
             && !matches!(
@@ -2849,6 +2868,7 @@ impl App {
             return;
         }
         match a {
+            Action::Time(t) => self.time_act(t),
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
                     self.say("Drag the box: corners scale (Shift: free), edges stretch, outside rotates. Enter applies, Esc cancels");
@@ -2963,6 +2983,7 @@ impl App {
                     self.export(io::ensure_ext(p, ext), ext);
                 }
             }
+            Action::ExportFrames => self.export_dialog(),
             Action::OpenReference => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
                     self.open_reference(&p);
@@ -3592,6 +3613,7 @@ impl App {
 
     /// Swaps in another document. Layer thumbnails belong to the old one, so free them.
     fn replace_canvas(&mut self, c: Canvas) {
+        self.stop_playing();
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
@@ -3745,6 +3767,9 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
+        if let Some(a) = doc.extra.anim {
+            c.set_anim_data(&self.gpu, a);
+        }
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
@@ -3912,7 +3937,8 @@ impl App {
                 }
             })
             .collect();
-        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None }
+        let extra = io::Extra { anim: self.canvas.anim_data() };
+        io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
     pub fn save_to(&mut self, path: PathBuf, recovery: bool) {
@@ -4253,7 +4279,7 @@ impl App {
             }
         }
         // Navigator: the whole picture, redrawn after each change (not during a stroke).
-        let rev = self.canvas.revision;
+        let rev = self.canvas.revision.wrapping_add(self.canvas.anim.as_ref().map_or(0, |a| (a.frame as u64) << 32));
         if ids.last() == Some(&NAV_THUMB) && self.thumbs.get(&NAV_THUMB).is_none_or(|t| t.rev != rev.wrapping_add(1)) && stroke_layer.is_none() {
             let [nw, nh] = NAV_SIZE;
             if !self.thumbs.contains_key(&NAV_THUMB) {
@@ -4367,7 +4393,9 @@ impl App {
                 self.window.request_redraw();
             }
             self.canvas.render(&mut self.gpu, &mut enc);
-            self.update_thumbs(&mut enc);
+            if !self.playing() {
+                self.update_thumbs(&mut enc);
+            }
         }
         let bind = (!self.home).then(|| {
             let vu = self.view_uniform();

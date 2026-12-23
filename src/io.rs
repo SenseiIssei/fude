@@ -42,6 +42,52 @@ pub struct DocData {
     pub profile: DocProfile,
     /// Something the reader has to say about the colours.
     pub note: Option<&'static str>,
+    pub extra: Extra,
+}
+
+/// What only Fude files hold. Each part is a block of its own after the layers: a tag of
+/// four letters, a length and the content. Readers skip tags they do not know, and files
+/// without any are the same as before, so this needs no new version number.
+#[derive(Default)]
+pub struct Extra {
+    /// "ANIM"
+    pub anim: Option<crate::anim::AnimData>,
+}
+
+impl Extra {
+    fn write(&self, out: &mut Vec<u8>) {
+        if let Some(a) = &self.anim {
+            block(out, b"ANIM", |out| a.write(out));
+        }
+    }
+
+    /// The parts, and a note when one is damaged: the picture opens all the same.
+    fn read(mut b: &[u8], w: u32, h: u32, layers: usize) -> (Self, Option<&'static str>) {
+        use crate::pack::{take, take_u32};
+        let (mut e, mut note) = (Self::default(), None);
+        while let Some(tag) = take(&mut b, 4) {
+            let data = take_u32(&mut b).and_then(|n| take(&mut b, n as usize));
+            if tag == b"ANIM" {
+                e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
+                if e.anim.is_none() {
+                    note = Some("its animation is damaged and was left out");
+                }
+            }
+            if data.is_none() {
+                break;
+            }
+        }
+        (e, note)
+    }
+}
+
+fn block(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
+    out.extend_from_slice(tag);
+    let at = out.len();
+    out.extend_from_slice(&[0; 4]);
+    f(out);
+    let n = (out.len() - at - 4) as u32;
+    out[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
 const MAGIC: &[u8; 4] = b"FUDE";
@@ -57,7 +103,7 @@ const NO_PARENT: u32 = u32::MAX;
 /// ICCP holds the document's colour profile, missing for sRGB.
 const TAG_PROFILE: &[u8; 4] = b"ICCP";
 
-fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     png_with(rgba, w, h, Vec::new())
 }
 
@@ -173,6 +219,7 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.extend_from_slice(&(p.bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&p.bytes);
     }
+    doc.extra.write(&mut out);
     write_atomic(path, &out)
 }
 
@@ -289,6 +336,7 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
             rgba,
         });
     }
+    let (extra, damaged) = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len());
     let mut color = Embedded::default();
     let mut at = c.position() as usize;
     while let Some(head) = bytes.get(at..at + 8) {
@@ -300,7 +348,7 @@ pub fn load_fude_ext(path: &Path) -> Result<(DocData, Vec<u8>), String> {
         at += 8 + len;
     }
     let ext = bytes[(c.position() as usize).min(bytes.len())..].to_vec();
-    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: color.note }, ext))
+    Ok((DocData { w, h, active: active.min(n.saturating_sub(1)), layers, profile: color.profile, note: damaged.or(color.note), extra }, ext))
 }
 
 pub fn unpremultiply(rgba: &mut [u8]) {
@@ -1287,7 +1335,7 @@ fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     for l in &mut layers {
         color.apply(&mut l.rgba);
     }
-    Ok((DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note }, notes))
+    Ok((DocData { w: w as u32, h: h as u32, active, layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.
@@ -1362,6 +1410,17 @@ pub fn ensure_ext(mut p: PathBuf, ext: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// A cut off or broken animation is named, never a reason not to open the picture.
+    #[test]
+    fn damaged_animation_is_left_out() {
+        for b in [&b"ANIM\xff\0\0\0xx"[..], b"ANIM\x02\0\0\0xx", b"ANIM"] {
+            let (e, note) = super::Extra::read(b, 4, 4, 1);
+            assert!(e.anim.is_none() && note.is_some());
+        }
+        let (e, note) = super::Extra::read(b"NEXT\0\0\0\0tail", 4, 4, 1);
+        assert!(e.anim.is_none() && note.is_none());
+    }
+
     use super::*;
 
     fn layer(name: &str, opacity: f32, blend: u32, visible: bool, clip: bool, parent: Option<usize>, rgba: Vec<u8>) -> LayerData {
@@ -1492,6 +1551,7 @@ mod tests {
         let mut detail = layer("Detail", 0.25, 3, true, true, Some(2), pattern(w, h, 3));
         detail.lock_alpha = true;
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 0,

@@ -158,7 +158,7 @@ impl Builder {
             }
         }
         let n = self.layers.len();
-        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None }
+        DocData { w: self.w, h: self.h, active: self.active.unwrap_or(n.saturating_sub(1)), layers: self.layers, profile: self.profile, note: None, extra: Default::default() }
     }
 }
 
@@ -739,6 +739,7 @@ mod tests {
             extra: Default::default(),
         };
         let doc = DocData {
+            extra: Default::default(),
             w,
             h,
             active: 1,

@@ -9,6 +9,7 @@ use std::time::Instant;
 use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
+mod anim;
 #[cfg(feature = "demo")]
 mod demo;
 mod files;
@@ -33,8 +34,9 @@ fn set_frame_size(w: u32, h: u32) {
 }
 
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
-// documents of their own, 3 the brush and selection tools. The parts need nothing from
-// each other, so three processes can share the work.
+// documents of their own, 3 the brush and selection tools, 4 layer styles, 5 colour profiles,
+// 6 animation. The parts need nothing from
+// each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_part(n: u8) {
@@ -241,6 +243,9 @@ impl App {
         }
         if part(5) {
             self.color_checks(dir, &mut r, &mut check);
+        }
+        if part(6) {
+            self.animation(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -1563,6 +1568,10 @@ impl App {
                         self.test_frame();
                         n += 1;
                     }
+                    self.timeline.open = true;
+                    idle(self, &format!("{tag}-timeline"), &mut busy);
+                    self.timeline.open = false;
+                    n += 1;
                     let dock = self.ui.dock.encode();
                     for g in 0..3 {
                         for t in 0..self.ui.dock.groups[g].len() {

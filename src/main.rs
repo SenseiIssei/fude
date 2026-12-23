@@ -5,9 +5,12 @@
 mod abr;
 mod abr_presets;
 mod adjust;
+mod anim;
 mod blendkeys;
 mod clone;
+mod onion;
 mod ora;
+mod pack;
 mod psd_adjust;
 mod tiff;
 mod zip;
@@ -19,6 +22,8 @@ mod brush;
 mod canvas;
 mod color;
 mod display;
+mod frames;
+mod gif;
 mod gpu;
 mod icc;
 mod io;
@@ -29,6 +34,7 @@ mod frame;
 mod lat;
 mod theme;
 mod tips;
+mod timeline;
 mod tone;
 mod pen;
 mod quickmask;
@@ -86,7 +92,7 @@ fn parse_args() -> Args {
         match arg.to_str() {
             Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
-            // Only one part of the self test (1 to 3); the parts can run at the same time.
+            // Only one part of the self test (1 to 6); the parts can run at the same time.
             Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
             #[cfg(feature = "demo")]
             Some("--demo") => a.demo = it.next().map(Into::into),
@@ -288,6 +294,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 if let Some(t) = app.compact_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.play_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.
