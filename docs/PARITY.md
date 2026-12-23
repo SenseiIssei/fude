@@ -67,7 +67,7 @@ line are the P2 items.
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
-| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white; with masks, clipping, blend modes; 1 KB each until painted on | Done |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | no | P3 |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | no | P2 |
 | Smart objects / file layers | yes | yes (file layers) | no | P3 |
@@ -122,6 +122,7 @@ line are the P2 items.
 | Krita files (KRA) | no | native | read: layers, groups, blend modes, opacity, transparency masks, 8 and 16 bit RGBA and grey; filter, fill and vector layers are named as left out | Done |
 | TIFF, WebP | yes | yes | no | P2 |
 | Crash recovery | yes | yes | yes, recovery copy every few minutes, offered on the next start, crash report | Done |
+| Histogram panel | yes | yes | yes: brightness, colours, each channel, mean, middle and clipped share, of the picture or the selection, from up to 512 x 512 evenly spaced pixels | Done |
 | Undo history panel | yes | yes | yes, with a name per step | Done |
 | Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |

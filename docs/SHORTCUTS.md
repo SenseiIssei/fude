@@ -95,6 +95,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Posterize | - | - | - | - |
 | New adjustment layer: Gradient map | - | - | - | - |
 | New adjustment layer: Black and white | - | - | - | - |
+| New adjustment layer: Colour balance | - | - | - | - |
+| New adjustment layer: Photo filter | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
 | Duplicate layer | Ctrl+J | Ctrl+J | Ctrl+J | Ctrl+J |
 | Delete layer | - | Shift+Delete | Shift+Delete | Shift+Delete |
@@ -128,6 +130,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Flip image horizontally | - | - | - | - |
 | Flip image vertically | - | - | - | - |
 | Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
+| Colour balance | Ctrl+B | Ctrl+B | Ctrl+B | Ctrl+B |
+| Photo filter | - | - | - | - |
 | Curves | Ctrl+M | Ctrl+M | Ctrl+M | Ctrl+M |
 | Hue / saturation | Ctrl+U | Ctrl+U (HSV adjustment) | Ctrl+U | Ctrl+U |
 | Brightness / contrast | - | - | - | - |

@@ -488,8 +488,9 @@ pub enum Filter {
     FlipV,
     Posterize { levels: f32 },
     Sharpen { amount: f32 },
-    /// Per channel table set with `set_lut` (levels, curves).
-    Lut,
+    /// Per channel table set with `set_lut` (levels, curves); `keep` puts the brightness
+    /// back afterwards (colour balance, photo filter).
+    Lut { keep: bool },
     /// Degrees and length in pixels.
     MotionBlur { angle: f32, distance: f32 },
     Noise { amount: f32, mono: bool, seed: f32 },
@@ -2639,7 +2640,7 @@ impl Canvas {
                     Filter::FlipV => FilterUniform { mode: 6, ..base },
                     Filter::Posterize { levels } => FilterUniform { mode: 7, params: [levels, 0.0, 0.0, 0.0], ..base },
                     Filter::Sharpen { amount } => FilterUniform { mode: 8, params: [amount, 0.0, 0.0, 0.0], ..base },
-                    Filter::Lut => FilterUniform { mode: 9, ..base },
+                    Filter::Lut { keep } => FilterUniform { mode: 9, params: [keep as u8 as f32, 0.0, 0.0, 0.0], ..base },
                     Filter::MotionBlur { angle, distance } => {
                         let (s, c) = angle.to_radians().sin_cos();
                         FilterUniform { mode: 10, params: [c, s, distance, 0.0], ..base }
