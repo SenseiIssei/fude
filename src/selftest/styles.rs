@@ -8,7 +8,7 @@ use crate::style::{self, Style};
 
 type Check<'a> = &'a mut dyn FnMut(&mut String, bool, &str);
 
-fn near(a: [u8; 4], b: [u8; 3], tol: u8) -> bool {
+pub(super) fn near(a: [u8; 4], b: [u8; 3], tol: u8) -> bool {
     a[..3].iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tol)
 }
 
@@ -28,13 +28,13 @@ fn blurred(x: f32, a: f32, b: f32, size: f32) -> f32 {
     v / sum
 }
 
-fn biggest_diff(a: &[u8], b: &[u8]) -> u8 {
+pub(super) fn biggest_diff(a: &[u8], b: &[u8]) -> u8 {
     a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)
 }
 
 impl App {
     /// A white page with a blue square from (150, 100) to (250, 200) on its own layer.
-    fn style_page(&mut self) {
+    pub(super) fn style_page(&mut self) {
         self.new_document(400, 300, Some([1.0, 1.0, 1.0]));
         self.test_frame();
         self.fill_rect([150.0, 100.0], [250.0, 200.0], [0.0, 0.0, 1.0]);

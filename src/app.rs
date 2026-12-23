@@ -225,6 +225,7 @@ const MASK_NO_TOOL: &str = "Paint the mask with a brush or the eraser (black hid
 const GROUP_NO_PIXELS: &str ="A group holds layers but has no pixels. Pick a layer inside it";
 const CLONE_NO_SOURCE: &str = "Alt+click where to copy from first";
 const ADJUST_NO_PIXELS: &str = "An adjustment layer has no pixels: paint on its mask with a brush or the eraser, or double-click it to change its settings";
+const FILL_NO_PIXELS: &str = "A fill layer has no pixels of its own. Paint on it to paint its mask, or rasterize it first";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
@@ -284,6 +285,8 @@ pub enum Dialog {
     Liquify,
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
+    /// The fill layer window with the settings shown.
+    Fill(Box<crate::fill::Fill>),
     /// Points per channel (0 all, 1 red, 2 green, 3 blue), the channel shown, the point
     /// being dragged.
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
@@ -330,6 +333,11 @@ pub enum Action {
     NewAdjust(u8),
     /// Opens the settings of the active adjustment layer.
     EditAdjust,
+    /// Fill layers (fillui.rs): a new one by kind, settings, pattern from the picture.
+    NewFill(u8),
+    EditFill,
+    DefinePattern,
+    RasterizeLayer,
     /// Layer styles (styleui.rs).
     StyleDialog,
     CopyStyle,
@@ -519,6 +527,9 @@ pub struct App {
     /// The same for the layer style window, and the style copied last.
     pub style_old: Option<(u64, Option<crate::style::Style>)>,
     pub style_clip: Option<Box<crate::style::Style>>,
+    /// The same for the fill window, and the pattern defined last (PNG data).
+    pub fill_old: Option<crate::fillui::FillEdit>,
+    pub pattern: Option<std::sync::Arc<[u8]>>,
     /// While the liquify window is open.
     pub liquify: Option<Box<LiquifySession>>,
     pub actions: Vec<Action>,
@@ -849,6 +860,8 @@ impl App {
             adj_old: None,
             style_old: None,
             style_clip: None,
+            fill_old: None,
+            pattern: None,
             liquify: None,
             actions: Vec::new(),
             thumbs: HashMap::new(),
@@ -1670,8 +1683,8 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        // An adjustment layer is painted on through its mask, made white on first use.
-        if !self.canvas.qm_on && self.canvas.active_adjust().is_some() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
+        // An adjustment or fill layer is painted on through its mask, made white on first use.
+        if !self.canvas.qm_on && self.canvas.active_computed() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal) {
             let paints = match tool {
                 Tool::Brush => !self.brush.smudge,
                 Tool::Eraser => true,
@@ -1679,7 +1692,7 @@ impl App {
                 _ => false,
             };
             if !paints {
-                self.say(ADJUST_NO_PIXELS);
+                self.say(self.no_pixels_msg());
                 self.drag_src = None;
                 self.window.request_redraw();
                 return;
@@ -2753,10 +2766,11 @@ impl App {
             self.filter_done(Some("Adjustment settings"));
             self.dialog = Dialog::None;
         }
-        if self.style_old.is_some()
+        if (self.style_old.is_some() || self.fill_old.is_some())
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView)
         {
             self.style_done(true);
+            self.fill_done(true);
         }
         // Quick mask: the film is the only thing being edited; filters would change the
         // layer behind it, limited by a selection that is half visible.
@@ -2791,7 +2805,7 @@ impl App {
             self.say(GROUP_NO_PIXELS);
             return;
         }
-        if self.canvas.active_adjust().is_some()
+        if self.canvas.active_computed()
             && matches!(
                 a,
                 Action::Transform
@@ -2811,7 +2825,7 @@ impl App {
                     | Action::ApplyMask
             )
         {
-            self.say(ADJUST_NO_PIXELS);
+            self.say(self.no_pixels_msg());
             return;
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
@@ -3031,6 +3045,7 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
             Action::StyleDialog | Action::CopyStyle | Action::PasteStyle | Action::ClearStyle | Action::ToggleStyle | Action::RasterizeStyle => self.style_action(&a),
             Action::LevelsDialog => {
                 let hist = raster::histogram(&self.canvas.read_layer(&self.gpu, self.canvas.active));
@@ -3561,7 +3576,7 @@ impl App {
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
-        if self.style_old.take().is_some() {
+        if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
         }
         self.goal = None;
@@ -3677,8 +3692,16 @@ impl App {
                 }
                 i
             } else {
-                let i = c.push_layer_raw(&self.gpu, &l.name);
-                c.upload_layer(&self.gpu, i, &l.rgba);
+                let i = if let Some(f) = &l.extra.fill {
+                    let g = c.create_fill(&self.gpu, &l.name, f.clone());
+                    c.layers.push(g);
+                    c.layers.len() - 1
+                } else {
+                    c.push_layer_raw(&self.gpu, &l.name)
+                };
+                if l.extra.fill.is_none() && !l.rgba.is_empty() {
+                    c.upload_layer(&self.gpu, i, &l.rgba);
+                }
                 if let Some(m) = &l.mask {
                     c.put_mask_raw(&self.gpu, i, m, l.mask_on);
                 }
@@ -3834,7 +3857,13 @@ impl App {
     }
 
     fn no_pixels_msg(&self) -> &'static str {
-        if self.canvas.active_adjust().is_some() { ADJUST_NO_PIXELS } else { GROUP_NO_PIXELS }
+        if self.canvas.active_fill().is_some() {
+            FILL_NO_PIXELS
+        } else if self.canvas.active_adjust().is_some() {
+            ADJUST_NO_PIXELS
+        } else {
+            GROUP_NO_PIXELS
+        }
     }
 
     pub fn collect_doc(&mut self) -> io::DocData {
@@ -3855,7 +3884,7 @@ impl App {
                     mask: self.canvas.read_mask(&self.gpu, i),
                     mask_on: l.mask_on,
                     adjust: l.adjust.as_deref().cloned(),
-                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), ..Default::default() },
+                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), ..Default::default() },
                 }
             })
             .collect();
@@ -3900,8 +3929,8 @@ impl App {
         let (w, h) = (self.canvas.w, self.canvas.h);
         let merged = self.canvas.read_composite(&mut self.gpu);
         let mut doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
-        if let Some(d) = doc.as_mut().filter(|_| ext == "ora") {
-            self.bake_for_ora(d);
+        if let Some(d) = doc.as_mut() {
+            self.bake_for_export(d, ext == "psd");
         }
         let tx = self.save_tx.clone();
         let window = self.window.clone();
@@ -4115,16 +4144,20 @@ impl App {
         let mut budget = 6;
         for i in 0..self.canvas.layers.len() {
             let l = &self.canvas.layers[i];
-            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!l.pixels() && l.mask.is_none()) {
+            // A pattern shows its tile.
+            let tile = crate::fillui::tile_view(l, tw as f32, th as f32);
+            let (pw, ph, k) = tile.unwrap_or((w, h, k));
+            let pixels = l.pixels() || tile.is_some();
+            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!pixels && l.mask.is_none()) {
                 continue;
             }
-            let key = if l.pixels() { l.id } else { l.id ^ MASK_THUMB };
+            let key = if pixels { l.id } else { l.id ^ MASK_THUMB };
             if self.thumbs.get(&key).map(|t| t.rev == l.rev).unwrap_or(false) {
                 continue;
             }
             budget -= 1;
             // An adjustment layer shows an icon; only its mask gets a picture.
-            if l.pixels() {
+            if pixels {
                 if !self.thumbs.contains_key(&l.id) {
                     let tex = Tex::new(
                         &self.gpu.device,
@@ -4139,10 +4172,10 @@ impl App {
                 }
                 // A layer kept small is drawn from its own corner, transparent around it.
                 let full = self.canvas.is_full(i);
-                let (o, size) = if full { ([0.0, 0.0], [w, h]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
+                let (o, size) = if full { ([0.0, 0.0], [pw, ph]) } else { ([l.origin[0] as f32, l.origin[1] as f32], [l.tex.w as f32, l.tex.h as f32]) };
                 let u = ViewUniform {
                     m: [k, 0.0, 0.0, k],
-                    t: [w * 0.5 - k * tw as f32 * 0.5 - o[0], h * 0.5 - k * th as f32 * 0.5 - o[1]],
+                    t: [pw * 0.5 - k * tw as f32 * 0.5 - o[0], ph * 0.5 - k * th as f32 * 0.5 - o[1]],
                     doc_size: size,
                     paste: [0.16, 0.165, 0.18, if full { 1.0 } else { 0.0 }],
                     target_size: [tw as f32, th as f32],

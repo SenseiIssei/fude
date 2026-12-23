@@ -38,6 +38,13 @@
   turned into pixels. Photoshop files keep them in both directions; bevel, satin and
   gradient or pattern effects are named when a file is opened. Only layers with a style take
   memory for it, and only as much as their paint and the effect cover.
+- Fill layers (Layer menu and the half circle in the Layers panel): a colour, a gradient
+  (linear, radial, angle, reflected, diamond, up to 16 stops with opacity) or a repeating
+  pattern, with ten built in patterns, a picture file, or a pattern defined from the selection
+  (Edit, Define pattern). Double click changes the settings, painting on one paints its mask,
+  and they can be rasterized. They are worked out while drawing: a colour takes 4 bytes, a
+  gradient 1 KB, a pattern one tile, whatever the size of the picture. Colour and gradient
+  fills stay fill layers in Photoshop files, in both directions, as long as they have no mask.
 
 ### Files
 

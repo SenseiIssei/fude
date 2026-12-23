@@ -997,6 +997,7 @@ impl App {
             if self.canvas.active_adjust().is_some_and(|a| a.editable()) {
                 self.item(ui, "Adjustment settings...", "", Action::EditAdjust);
             }
+            self.fill_menu(ui);
             self.style_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
@@ -2241,8 +2242,14 @@ ui.add_space(4.0);
             if theme::icon_button(ui, Icon::Folder, 26.0, false, &self.ka("Put the layer in a new group", Action::GroupLayer)).clicked() {
                 self.actions.push(Action::GroupLayer);
             }
-            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New adjustment layer: changes the colours of everything below without touching their pixels");
+            let r = theme::icon_button(ui, Icon::Adjust, 26.0, false, "New fill or adjustment layer: a colour, gradient or pattern, or a change to the colours of everything below without touching their pixels");
             egui::Popup::menu(&r).show(|ui| {
+                for (k, name) in crate::fill::KINDS.iter().enumerate() {
+                    if ui.button(format!("{name} fill")).clicked() {
+                        self.actions.push(Action::NewFill(k as u8));
+                    }
+                }
+                ui.separator();
                 for (k, name) in crate::adjust::KINDS.iter().enumerate() {
                     if ui.button(*name).clicked() {
                         self.actions.push(Action::NewAdjust(k as u8));
@@ -2359,6 +2366,7 @@ ui.add_space(4.0);
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
                     if self.canvas.layers[i].adjust.is_some() {
                         theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
+                    } else if self.canvas.layers[i].fill.as_deref().is_some_and(|f| crate::fillui::swatch(&p, thumb, f)) {
                     } else if let Some(t) = self.thumbs.get(&id) {
                         p.image(t.id, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
@@ -2456,6 +2464,9 @@ ui.add_space(4.0);
                     if self.canvas.layers[i].adjust.as_deref().is_some_and(|a| a.editable()) && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::EditAdjust);
+                    } else if self.canvas.layers[i].fill.is_some() && !on_name {
+                        self.canvas.active = i;
+                        self.actions.push(Action::EditFill);
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);
@@ -3375,6 +3386,7 @@ ui.add_space(4.0);
                 }
             }
             Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
+            Dialog::Fill(set) => keep = self.fill_dialog(ctx, set),
             Dialog::ImageSize { w, h, keep: ratio } => {
                 let b = modal(ctx, "imagesize", "Image size", 360.0, |ui| {
                     theme::hint(ui, &format!("Now {ow} x {oh} px. Every layer is resampled."));

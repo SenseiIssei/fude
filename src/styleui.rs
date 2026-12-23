@@ -9,7 +9,7 @@ use crate::style::{self, Fx, Style};
 use crate::theme::{self, Btn, Tip};
 use crate::ui::{c32, tool_dialog};
 
-fn percent(ui: &mut Ui, v: &mut f32, text: &str) {
+pub(crate) fn percent(ui: &mut Ui, v: &mut f32, text: &str) {
     ui.add(egui::Slider::new(v, 0.0..=1.0).text(text).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
 }
 
@@ -89,7 +89,7 @@ impl App {
     /// Opens the style window for the active layer.
     fn open_style(&mut self) {
         let Some(i) = self.canvas.style_index() else {
-            self.say("Layer styles need a layer with pixels");
+            self.say("Layer styles need a pixel or fill layer");
             return;
         };
         let l = &self.canvas.layers[i];
@@ -153,7 +153,7 @@ impl App {
             Action::PasteStyle => match self.style_clip.as_deref().cloned() {
                 Some(s) => {
                     if !self.canvas.apply_style(Some(s), "Paste layer style") {
-                        self.say("Layer styles need a layer with pixels");
+                        self.say("Layer styles need a pixel or fill layer");
                     }
                 }
                 None => self.say("Copy a layer style first"),
@@ -196,15 +196,5 @@ impl App {
                 self.item(ui, "Rasterize", "", Action::RasterizeStyle);
             }
         });
-    }
-
-    /// Bakes styles and masks into the pixels for OpenRaster, which knows neither.
-    pub(crate) fn bake_for_ora(&mut self, doc: &mut crate::io::DocData) {
-        for i in 0..doc.layers.len().min(self.canvas.layers.len()) {
-            if self.canvas.layers[i].style.as_ref().is_some_and(|s| s.set.live()) {
-                doc.layers[i].rgba = self.canvas.read_styled(&mut self.gpu, i);
-                doc.layers[i].mask = None;
-            }
-        }
     }
 }
