@@ -405,24 +405,31 @@ impl App {
 
     /// Reads what `guides_chunk` wrote; unknown or damaged chunks are skipped.
     pub(crate) fn load_guides_chunk(&mut self, ext: &[u8]) {
-        let mut rest = ext;
-        while rest.len() >= 8 {
-            let n = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as usize;
-            let Some(body) = rest.get(8..8 + n) else { return };
-            if &rest[..4] == b"ASST" {
-                if let Some((wrap, persp, vps, list)) = decode(body) {
-                    self.canvas.wrap = wrap;
-                    self.persp = persp;
-                    self.vps = vps;
-                    self.canvas.assists = list;
-                }
-            }
-            rest = &rest[8 + n..];
+        if let Some((wrap, persp, vps, list)) = find(ext) {
+            self.canvas.wrap = wrap;
+            self.persp = persp;
+            self.vps = vps;
+            self.canvas.assists = list;
         }
     }
 }
 
-type Guides = (bool, u8, [[f32; 2]; 3], Vec<Assist>);
+/// The guides among the blocks after a file's layers.
+pub(crate) fn find(ext: &[u8]) -> Option<Guides> {
+    let mut rest = ext;
+    let mut found = None;
+    while let Some(head) = rest.first_chunk::<8>() {
+        let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(body) = rest.get(8..8 + n) else { break };
+        if &head[..4] == b"ASST" {
+            found = decode(body).or(found);
+        }
+        rest = &rest[8 + n..];
+    }
+    found
+}
+
+pub(crate) type Guides = (bool, u8, [[f32; 2]; 3], Vec<Assist>);
 
 fn decode(b: &[u8]) -> Option<Guides> {
     let f = |i: usize| b.get(i..i + 4).map(|s| f32::from_le_bytes(s.try_into().unwrap())).filter(|v| v.is_finite());

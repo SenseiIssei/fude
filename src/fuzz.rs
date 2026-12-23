@@ -276,12 +276,30 @@ fn use_doc(d: DocData) {
 
 #[test]
 fn fude() {
-    let own = written("fude", |p| crate::io::save_fude(p, &doc()).unwrap());
+    // Tile mode, a perspective guide and two rulers, as assist.rs writes them.
+    let mut guides = vec![1u8, 1, 2];
+    guides.extend((0..6).flat_map(|v| (v as f32 * 9.0).to_le_bytes()));
+    guides.extend(2u16.to_le_bytes());
+    for _ in 0..2 {
+        guides.push(0);
+        guides.extend((0..8).flat_map(|v| (v as f32 * 5.0).to_le_bytes()));
+    }
+    let ext = [b"ASST", &(guides.len() as u32).to_le_bytes()[..], &guides].concat();
+    let own = written("fude", |p| crate::io::save_fude_ext(p, &doc(), &ext).unwrap());
+    // All of it is there before anything is damaged.
+    let (d, after) = crate::io::parse_fude(&own.1).unwrap();
+    assert!(d.note.is_none() && d.profile.is_some() && d.extra.anim.is_some() && d.extra.lapse.is_some() && d.layers[0].extra.style.is_some());
+    assert_eq!(crate::assist::find(&after).unwrap().3.len(), 2);
     run("fude", vec![own], 300, 1500, LIMIT, |b| {
-        if let Ok((d, _)) = crate::io::parse_fude(b) {
-            use_doc(d)
+        if let Ok((d, after)) = crate::io::parse_fude(b) {
+            use_doc(d);
+            if let Some((_, _, points, list)) = crate::assist::find(&after) {
+                assert!(points.iter().flatten().chain(list.iter().flat_map(|a| a.p.iter().flatten())).all(|v| v.is_finite()));
+            }
         }
     });
+    // The blocks once more on their own: here every field of them is hit.
+    run("blocks", vec![("guides".into(), ext)], 200, 1500, LIMIT, |b| drop(crate::assist::find(b)));
 }
 
 /// A CMYK picture with a printer's profile inside.
