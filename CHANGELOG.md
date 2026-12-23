@@ -32,6 +32,9 @@
   linear light, vivid light, pin light, hard mix, divide, darker and lighter colour, and
   dissolve join the others. The menu follows Photoshop's order and groups, and PSD files
   keep every mode in both directions.
+- Shortcuts for the blend modes: Shift+Alt with Photoshop's letters (M is multiply, S is
+  screen), Shift+Plus and Shift+Minus for the next and previous one. The Krita set steps with
+  Shift+Alt+Plus and Minus, as Krita does. Every mode is in the command palette too.
 
 ### Files
 
@@ -41,6 +44,13 @@
 - Krita files (.kra) open with their layers, groups, blend modes, opacity and transparency
   masks, 8 and 16 bit. Filter, fill and vector layers are named in the status line as
   left out.
+- TIFF opens and exports. Export is lossless and keeps transparency; opening reads 1 to 32
+  bit pictures in RGB, grey, palette and CMYK (without a colour profile), and TIFF pictures
+  can be reference images.
+- PSD files keep adjustment layers and layer masks in both directions: levels, curves, hue /
+  saturation, brightness / contrast, invert, posterize, gradient map and black and white.
+  Threshold and colorize open as gradient maps. What fude does not have is named in the
+  status line.
 
 ### Fixed
 

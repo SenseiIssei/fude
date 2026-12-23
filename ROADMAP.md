@@ -44,7 +44,7 @@ Painting and files:
 ## 0.3: non-destructive editing and better brushes
 
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
-- [ ] Adjustment layers in PSD files
+- [x] Adjustment layers and layer masks in PSD files
 - [x] Liquify
 - [x] ABR brush import
 - [x] Opacity from pressure, separate from flow
@@ -59,7 +59,8 @@ Painting and files:
 - [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [ ] Layer styles: stroke, drop shadow, glow
 - [ ] Colour management with ICC profiles, soft proofing
-- [ ] ORA and KRA, TIFF and WebP
+- [x] ORA and KRA, TIFF
+- [ ] WebP
 - [x] Second view of the same document
 - [ ] Frame animation with a timeline and onion skin
 

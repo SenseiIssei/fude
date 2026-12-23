@@ -62,6 +62,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
 | Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
+| Export OpenRaster ORA | - | - | - | - |
+| Export TIFF | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
 | Preferences | Ctrl+K | - | Ctrl+K | Ctrl+K |
 | Quit | Ctrl+Q | Ctrl+Q | Ctrl+Q | Ctrl+Q |
@@ -113,6 +115,42 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Delete layer mask | - | - | - | - |
 | Apply layer mask | - | - | - | - |
 | Invert layer mask | - | - | - | - |
+
+### Blend mode
+
+The blend mode of the active layer.
+
+| Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
+|---|---|---|---|---|
+| Next blend mode | Shift+Plus | Alt+Shift+Plus | Shift+Plus | Alt+Shift+Plus |
+| Previous blend mode | Shift+- | Alt+Shift+- | Shift+- | Alt+Shift+- |
+| Normal | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N | Alt+Shift+N |
+| Dissolve | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I | Alt+Shift+I |
+| Darken | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K |
+| Multiply | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M |
+| Color Burn | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B |
+| Linear Burn | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A |
+| Darker Color | - | - | - | - |
+| Lighten | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G |
+| Screen | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S |
+| Color Dodge | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D |
+| Add (Linear Dodge) | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W |
+| Lighter Color | - | - | - | - |
+| Overlay | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O |
+| Soft Light | Alt+Shift+F | Alt+Shift+F | Alt+Shift+F | Alt+Shift+F |
+| Hard Light | Alt+Shift+H | Alt+Shift+H | Alt+Shift+H | Alt+Shift+H |
+| Vivid Light | Alt+Shift+V | Alt+Shift+V | Alt+Shift+V | Alt+Shift+V |
+| Linear Light | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J |
+| Pin Light | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z |
+| Hard Mix | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L |
+| Difference | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E |
+| Exclusion | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X |
+| Subtract | - | - | - | - |
+| Divide | - | - | - | - |
+| Hue | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U |
+| Saturation | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T |
+| Color | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C |
+| Luminosity | Alt+Shift+Y | Alt+Shift+Y | Alt+Shift+Y | Alt+Shift+Y |
 
 ### Image
 
