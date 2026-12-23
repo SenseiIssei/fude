@@ -68,6 +68,11 @@ impl Track {
         Self { live_rev: u64::MAX, ..self.clone() }
     }
 
+    /// Memory of the drawings, each counted by its share.
+    pub fn bytes(&self) -> u64 {
+        self.keys.iter().map(|k| 24 + share(&k.cel)).sum()
+    }
+
     /// Whether key `id` is being worked on and newer than its packed copy.
     pub fn changed(&self, rev: u64, id: u32) -> bool {
         id == self.live && self.live_rev != rev
@@ -181,9 +186,14 @@ struct TrackState {
 impl AnimState {
     /// Packed drawings, each counted by its share: most are also in the timeline.
     pub fn bytes(&self) -> u64 {
-        let keys = self.tracks.iter().filter_map(|t| t.track.as_ref()).flat_map(|t| t.keys.iter());
-        64 + keys.map(|k| 24 + k.cel.bytes() / Arc::strong_count(&k.cel).max(1) as u64).sum::<u64>()
+        let still = |t: &TrackState| t.still.as_ref().map_or(0, share);
+        64 + self.tracks.iter().map(|t| still(t) + t.track.as_ref().map_or(0, |t| t.bytes())).sum::<u64>()
     }
+}
+
+/// A packed drawing's part of its memory when several places hold on to it.
+fn share(c: &Arc<Cel>) -> u64 {
+    c.bytes() / Arc::strong_count(c).max(1) as u64
 }
 
 /// Timeline commands, all on the active layer.

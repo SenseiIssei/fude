@@ -633,7 +633,10 @@ impl Op {
             Op::Pixels { tex, .. } | Op::Sel { tex, .. } => tex.bytes(),
             Op::SelMask { bytes, outlines, .. } => bytes.len() as u64 + outlines.iter().map(|o| o.len() as u64 * 8).sum::<u64>() + 64,
             Op::Mask { tex, .. } => tex.as_ref().map_or(64, |t| t.bytes()),
-            Op::Insert { layer, .. } => layer.tex.bytes() + layer.mask.as_ref().map_or(0, |m| m.bytes()),
+            Op::Insert { layer, .. } => {
+                let (mask, fill, track) = (layer.mask.as_ref(), layer.fill.as_ref(), layer.track.as_ref());
+                layer.tex.bytes() + mask.map_or(0, |m| m.bytes()) + fill.map_or(0, |f| f.bytes()) + track.map_or(0, |t| t.bytes())
+            }
             Op::Anim(s) => s.bytes(),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
             Op::Fill { fill, .. } => fill.bytes(),
