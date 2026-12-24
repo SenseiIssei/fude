@@ -170,7 +170,7 @@ P.compare = (T) => {
   const W = 1600, H = 700;
   const rows = [
     ["Window on screen", "after launch", 30, "30 ms", 4600, "4.6 s"],
-    ["Memory", "empty canvas", 170, "170 MB", 505, "505 MB"],
+    ["Memory", "empty canvas", 103, "103 MB", 505, "505 MB"],
     ["Size on disk", "everything installed", 15, "15 MB", 575, "575 MB"],
   ];
   const X0 = 560, BW = 820;

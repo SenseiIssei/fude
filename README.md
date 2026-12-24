@@ -29,25 +29,25 @@ I wanted a painting app I can open the moment an idea shows up. Krita and Clip S
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/compare-dark.svg">
-  <img src="docs/readme/compare-light.svg" alt="fude next to Krita 5.3.5: window on screen after 30 ms instead of 4.6 s, 170 MB of memory instead of 505 MB, 15 MB on disk instead of 575 MB" width="100%">
+  <img src="docs/readme/compare-light.svg" alt="fude next to Krita 5.3.5: window on screen after 30 ms instead of 4.6 s, 103 MB of memory instead of 505 MB, 15 MB on disk instead of 575 MB" width="100%">
 </picture>
 
 <details>
 <summary>All measurements and how they were taken</summary>
 
-Windows 11, RTX 4080, release build of fude 0.3, against Krita 5.3.5:
+Windows 11, RTX 4080, release build of fude 0.3.1, against Krita 5.3.5:
 
 | | fude | Krita |
 |---|---|---|
 | Main window on screen after launch | **30 ms** (about 0.1 s cold) | 4.6 s (13.9 s cold) |
-| Memory, empty (private bytes) | **170 MB** | 505 MB |
+| Memory, empty (private bytes) | **103 MB** | 505 MB |
 | CPU while idle | **0 %** | 0.2 to 0.8 % |
-| Threads | 19 | 61 to 76 |
+| Threads | 21 | 61 to 76 |
 | Size on disk | **15 MB**, one file | 575 MB |
 
-An empty DX12 window with nothing in it already takes about 150 MB on this driver, so fude's own share at start is around 20 MB. The very first start of a freshly downloaded exe takes about 205 MB, because the graphics driver prepares the shaders then and keeps that memory until fude closes. Every later start is back at 170 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 17 layers open, fude uses 484 MB.
+On NVIDIA cards fude runs on Vulkan, because the driver needs less memory for it. With DirectX 12, which fude uses on all other cards, the same PC shows 167 MB. The very first start of a freshly downloaded exe takes about 135 MB, because the graphics driver prepares the shaders then and keeps that memory until fude closes. Every later start is back at 103 MB. Private bytes on Windows include the layers held on the graphics card, which is why the number grows with the picture: with a 2400 x 1500 PSD of 17 layers open, fude uses 420 MB.
 
-Every pen sample goes straight into the frame: from the input event to the finished frame takes 0.9 ms on a simple 2400 x 1500 picture and 1.4 ms in that PSD (median, 95 % under 1.6 ms and 3 ms), and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
+Every pen sample goes straight into the frame: from the input event to the finished frame takes 1.1 ms on a simple 2400 x 1500 picture and 1.4 ms in that PSD (median, 95 % under 2.1 ms and 2.3 ms), and fude keeps at most one frame queued (mailbox present mode). When nothing changes, fude sleeps and uses no CPU at all.
 
 </details>
 

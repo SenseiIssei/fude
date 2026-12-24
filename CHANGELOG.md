@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,
   resized, turned or mirrored, and come back with undo. A guide set after a crop is kept
