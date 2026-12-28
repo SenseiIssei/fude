@@ -5,6 +5,8 @@
   </picture>
 </p>
 
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
+
 <p align="center"><b>A painting app for pen tablets that opens in a blink, keeps up with your pen and leaves your RAM alone.</b></p>
 
 <p align="center">
