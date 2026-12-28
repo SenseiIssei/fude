@@ -10,7 +10,9 @@ use std::sync::Arc;
 use crate::canvas::{Canvas, IRect, Op, Xform, apply3, homography, invert3};
 use crate::gpu::{self, Gpu, Tex, XformUniform};
 use crate::object::Contents;
-use crate::vector::Vector;
+use crate::rays::Rays;
+use crate::text::Text;
+use crate::vector::{Vector, render_all};
 
 pub const LOCKED: &str = "This layer is drawn from its source. Rasterize it first (Layer menu), or add a layer mask to paint on";
 
@@ -43,6 +45,8 @@ pub struct FileLayer {
 pub enum Source {
     File(FileLayer),
     Vector(Vector),
+    Text(Text),
+    Rays(Rays),
 }
 
 /// The corners when they make a parallelogram: top left, and the two edges from there.
@@ -127,6 +131,8 @@ impl Source {
         let f = match self {
             Source::File(f) => f,
             Source::Vector(v) => return v.bounds(),
+            Source::Text(t) => return t.bounds(),
+            Source::Rays(r) => return r.shape().bounds(),
         };
         // Enlarged pixels fade out over half their size around the edge.
         let whole = f.pts.iter().flatten().all(|v| v.fract() == 0.0);
@@ -170,6 +176,40 @@ impl Source {
         match self {
             Source::Vector(v) => v.map(f, k),
             Source::File(l) => l.pts.iter_mut().for_each(|p| *p = f(*p)),
+            Source::Text(t) => t.map(f),
+            Source::Rays(r) => r.map(f),
+        }
+    }
+
+    /// The pixels inside `clip` (premultiplied, 8 bit) and where they go. None for a file,
+    /// whose pixels are read elsewhere, and for something that does not show there.
+    pub fn drawn(&self, clip: IRect) -> Option<(IRect, Vec<u8>)> {
+        render_all(&self.parts()?, clip)
+    }
+
+    /// What it is drawn from, bottom to top (None: a file).
+    pub fn parts(&self) -> Option<Vec<Vector>> {
+        match self {
+            Source::File(_) => None,
+            Source::Vector(v) => Some(vec![v.clone()]),
+            Source::Rays(r) => Some(vec![r.shape()]),
+            Source::Text(t) => {
+                let mut fonts = crate::fonts::Open::default();
+                let laid = t.lay(&mut fonts);
+                Some(t.shapes(&mut fonts, &laid))
+            }
+        }
+    }
+
+    /// What the layers panel says it is.
+    pub fn kind(&self) -> String {
+        match self {
+            Source::File(f) => f.name(),
+            Source::Vector(v) if v.panel => "panel".into(),
+            Source::Vector(_) => "shape".into(),
+            Source::Text(t) if t.balloon.is_some() => "balloon".into(),
+            Source::Text(_) => "text".into(),
+            Source::Rays(r) => if r.speed { "speed lines" } else { "focus lines" }.into(),
         }
     }
 
@@ -180,8 +220,16 @@ impl Source {
                 out.push(1);
                 v.encode(&mut out);
             }
+            Source::Text(t) => {
+                out.push(2);
+                t.encode(&mut out);
+            }
+            Source::Rays(r) => {
+                out.push(3);
+                r.encode(&mut out);
+            }
             Source::File(f) => {
-                out.push(if f.embedded.is_some() { 2 } else { 0 });
+                out.push(if f.embedded.is_some() { 4 } else { 0 });
                 let path = f.path.to_string_lossy();
                 out.extend_from_slice(&(path.len() as u32).to_le_bytes());
                 out.extend_from_slice(path.as_bytes());
@@ -199,7 +247,7 @@ impl Source {
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut b = Bytes(b);
         match b.u8()? {
-            kind @ (0 | 2) => {
+            kind @ (0 | 4) => {
                 let n = b.u32()? as usize;
                 let path = PathBuf::from(std::str::from_utf8(b.take(n)?).ok()?);
                 let size = [b.u32()?, b.u32()?];
@@ -211,12 +259,14 @@ impl Source {
                 let pts = (0..n).map(|_| b.point()).collect::<Option<Vec<_>>>()?;
                 // Only its number is here; the document has the object itself.
                 let embedded = match kind {
-                    2 => Some(Arc::new(Contents { id: b.u64()?, rev: stamp.0, name: String::new(), size, bytes: Vec::new(), flat: Vec::new() })),
+                    4 => Some(Arc::new(Contents { id: b.u64()?, rev: stamp.0, name: String::new(), size, bytes: Vec::new(), flat: Vec::new() })),
                     _ => None,
                 };
                 Some(Source::File(FileLayer { path: path.into(), size, stamp, pts, stale: false, embedded }))
             }
             1 => Vector::decode(&mut b).map(Source::Vector),
+            2 => Text::decode(&mut b).map(Source::Text),
+            3 => Rays::decode(&mut b).map(Source::Rays),
             _ => None,
         }
     }
@@ -390,7 +440,7 @@ impl Canvas {
             match &mut **s {
                 _ if good => {}
                 Source::File(p) => p.stale = true,
-                Source::Vector(_) => drop(self.redraw_vector(gpu, i)),
+                _ => drop(self.redraw_source(gpu, i)),
             }
         }
         ops
@@ -447,6 +497,17 @@ impl Canvas {
         let Some(i) = self.index_of(x.layer) else { return };
         if matches!(self.layers[i].source.as_deref(), Some(Source::Vector(_))) {
             return self.apply_vector_transform(gpu, x);
+        }
+        if let Some(s @ (Source::Text(_) | Source::Rays(_))) = self.layers[i].source.as_deref() {
+            if x.identity() {
+                return;
+            }
+            let s = x.placed_source(s);
+            let t = self.draw_source(gpu, &s, self.full());
+            if let Some(op) = self.swap_source(gpu, x.layer, Some(Box::new(s)), Some(t)) {
+                self.push_history("Transform", vec![op]);
+            }
+            return;
         }
         let Some(Source::File(f)) = self.layers[i].source.as_deref() else { return };
         let mut f = f.clone();

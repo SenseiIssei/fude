@@ -11,7 +11,7 @@ use crate::vector::{Path, Vector};
 
 impl App {
     /// Presses at the first point, drags through the others and lets go.
-    fn path_drag(&mut self, pts: &[[f32; 2]]) {
+    pub(super) fn path_drag(&mut self, pts: &[[f32; 2]]) {
         self.pointer_down(self.pen(pts[0], 1.0));
         for q in pts {
             self.pointer_move(self.pen(*q, 1.0));
@@ -25,7 +25,7 @@ impl App {
         self.canvas.active_vector().cloned().unwrap_or_default()
     }
 
-    fn seen(&mut self) -> Vec<u8> {
+    pub(super) fn seen(&mut self) -> Vec<u8> {
         self.canvas.read_composite(&mut self.gpu)
     }
 

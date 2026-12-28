@@ -85,10 +85,7 @@ pub struct UiState {
     pub color_mode: u8,
     /// Start screen cards: preview texture and "3 days ago", loaded once per visit.
     pub home_cache: HashMap<PathBuf, HomeEntry>,
-    /// What the text tool last drew (text, font, size, colour, alignment), so it is only
-    /// drawn again when something changed.
-    pub text_sig: String,
-    /// The Japanese font is in the UI fonts (only while the text dialog needs it).
+    /// The Japanese font is in the UI fonts (only while the font search needs it).
     pub cjk_font: bool,
 }
 

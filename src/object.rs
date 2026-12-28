@@ -206,7 +206,7 @@ impl Source {
     pub fn contents(&self) -> Option<&Arc<Contents>> {
         match self {
             Source::File(f) => f.embedded.as_ref(),
-            Source::Vector(_) => None,
+            _ => None,
         }
     }
 }

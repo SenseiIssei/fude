@@ -10,7 +10,7 @@ use crate::theme::{self, Icon, th, Tip};
 use super::menus::TICK;
 
 /// What the filter can show, by `LayerUi::kind`.
-const KINDS: [&str; 9] = ["All kinds", "Pixels", "Groups", "Adjustment", "Fill", "Shape", "File or object", "With effects", "With mask"];
+const KINDS: [&str; 10] = ["All kinds", "Pixels", "Groups", "Adjustment", "Fill", "Shape", "File or object", "With effects", "With mask", "Text"];
 
 const SIZES: [(&str, [f32; 2], f32, f32); 3] = [("Small", [40.0, 28.0], 36.0, 32.0), ("Medium", [64.0, 44.0], 52.0, 40.0), ("Large", [128.0, 88.0], 96.0, 40.0)];
 
@@ -68,10 +68,11 @@ impl LayerUi {
             2 => l.group,
             3 => l.adjust.is_some(),
             4 => l.fill.is_some(),
-            5 => matches!(l.source.as_deref(), Some(crate::source::Source::Vector(_))),
+            5 => matches!(l.source.as_deref(), Some(crate::source::Source::Vector(_) | crate::source::Source::Rays(_))),
             6 => matches!(l.source.as_deref(), Some(crate::source::Source::File(_))),
             7 => l.style.is_some(),
             8 => l.mask.is_some(),
+            9 => matches!(l.source.as_deref(), Some(crate::source::Source::Text(_))),
             _ => true,
         };
         let find = self.find.trim().to_lowercase();

@@ -230,6 +230,17 @@ impl Canvas {
         }
     }
 
+    /// Something in the transform keeps its straight lines: letters and focus lines only move,
+    /// turn and scale.
+    pub fn transform_stiff(&self) -> bool {
+        let stiff = |l: &super::Layer| matches!(l.source.as_deref(), Some(Source::Text(_) | Source::Rays(_)));
+        match &self.xform {
+            Some(x) if !x.parts.is_empty() => x.parts.iter().filter_map(|p| self.index_of(p.id)).any(|i| stiff(&self.layers[i])),
+            Some(x) => self.index_of(x.layer).is_some_and(|i| stiff(&self.layers[i])),
+            None => false,
+        }
+    }
+
     /// Ends a transform of several layers as one history step.
     pub(super) fn apply_parts(&mut self, gpu: &mut Gpu, mut x: Xform) {
         if x.identity() {
@@ -251,6 +262,12 @@ impl Canvas {
                     let t = self.draw_vector(gpu, &v, self.full());
                     (Some(Box::new(Source::Vector(v))), t)
                 }
+                // Letters and focus lines too; they only move, turn and scale.
+                Some(s @ (Source::Text(_) | Source::Rays(_))) => {
+                    let s = x.placed_source(s);
+                    let t = self.draw_source(gpu, &s, self.full());
+                    (Some(Box::new(s)), t)
+                }
                 Some(Source::File(f)) => {
                     let mut f = f.clone();
                     f.pts = x.placed(&f.pts);
@@ -261,6 +278,11 @@ impl Canvas {
             };
             ops.extend(self.swap_source(gpu, p.id, source, Some(tex)));
         }
+        // The other half of a comic panel follows when only one of them was picked.
+        for (id, old) in ops.iter().filter_map(|o| if let Op::Source { id, source, .. } = o { Some((*id, source.clone())) } else { None }).collect::<Vec<_>>() {
+            let Some(i) = self.index_of(id) else { continue };
+            ops.extend(self.follow_panel(gpu, i, old.as_deref()));
+        }
         ops.extend(self.selection_follows(gpu, &x));
         self.full_dirty = true;
         self.push_history("Transform", ops);
@@ -268,6 +290,16 @@ impl Canvas {
 }
 
 impl Xform {
+    /// A text or focus lines after the transform.
+    pub(crate) fn placed_source(&self, s: &Source) -> Source {
+        let mut s = s.clone();
+        s.map(&|p| self.forward(p), self.growth());
+        if let Source::Text(t) = &mut s {
+            t.settle();
+        }
+        s
+    }
+
     /// Where the corner or warp points of a placed picture go. A warp bends straight edges,
     /// so four corners become a grid of their own.
     fn placed(&self, pts: &[[f32; 2]]) -> Vec<[f32; 2]> {

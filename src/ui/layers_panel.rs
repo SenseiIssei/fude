@@ -306,8 +306,7 @@ impl App {
                         info.push(if s.set.on { "fx" } else { "fx off" }.into());
                     }
                     match self.canvas.layers[i].source.as_deref() {
-                        Some(crate::source::Source::File(f)) => info.push(f.name()),
-                        Some(crate::source::Source::Vector(_)) => info.push("shape".into()),
+                        Some(s) => info.push(s.kind()),
                         None => {}
                     }
                     if !info.is_empty() {
@@ -332,7 +331,11 @@ impl App {
                         self.actions.push(if inside { Action::Object(crate::object::Cmd::Edit) } else { Action::OpenFile });
                     } else if self.canvas.layers[i].source.is_some() && !on_name {
                         self.canvas.active = i;
-                        self.tool = Tool::Path;
+                        self.tool = match self.canvas.layers[i].source.as_deref() {
+                            Some(crate::source::Source::Text(_)) => Tool::Text,
+                            Some(crate::source::Source::Rays(_)) => Tool::Panel,
+                            _ => Tool::Path,
+                        };
                     } else if self.canvas.layers[i].pixels() && !on_name {
                         self.canvas.active = i;
                         self.actions.push(Action::StyleDialog);

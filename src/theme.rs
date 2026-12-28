@@ -396,6 +396,12 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
                 p.vline(x, b.y_range().shrink(r.height() * 0.08), Stroke::new(s.width, col.gamma_multiply(1.0 - i as f32 * 0.22)));
             }
         }
+        Tool::Panel => {
+            // A page of three panels.
+            for (a, b, c, d) in [(0.1, 0.1, 0.9, 0.42), (0.1, 0.56, 0.44, 0.9), (0.58, 0.56, 0.9, 0.9)] {
+                p.rect_stroke(Rect::from_min_max(at(a, b), at(c, d)), CornerRadius::ZERO, s, StrokeKind::Middle);
+            }
+        }
         Tool::Text => {
             p.add(Shape::line(vec![at(0.16, 0.26), at(0.16, 0.12), at(0.84, 0.12), at(0.84, 0.26)], s));
             p.line_segment([at(0.5, 0.12), at(0.5, 0.9)], s);

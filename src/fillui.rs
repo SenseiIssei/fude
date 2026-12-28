@@ -10,6 +10,8 @@ use crate::styleui::percent;
 use crate::theme::{self, Btn, Tip};
 use crate::ui::{c32, tool_dialog};
 
+const TONES: [&str; 2] = ["Screentone: dots", "Screentone: lines"];
+
 /// The settings of a fill layer before its window opened, for cancel and the history.
 pub struct FillEdit {
     id: u64,
@@ -128,11 +130,16 @@ pub(crate) fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u
     ui.horizontal(|ui| {
         let name = match p.tile {
             Tile::Drawn(k) => PATTERNS[k as usize],
+            Tile::Tone { lines, .. } => TONES[lines as usize],
             Tile::Image(_) => "Picture",
         };
         egui::ComboBox::from_id_salt("fill pattern").width(150.0).selected_text(name).show_ui(ui, |ui| {
             for (i, n) in PATTERNS.iter().enumerate() {
                 ui.selectable_value(&mut p.tile, Tile::Drawn(i as u8), *n);
+            }
+            let density = if let Tile::Tone { density, .. } = p.tile { density } else { 30 };
+            for (k, n) in TONES.iter().enumerate() {
+                ui.selectable_value(&mut p.tile, Tile::Tone { lines: k == 1, density }, *n);
             }
             if let Some(d) = defined {
                 ui.selectable_value(&mut p.tile, Tile::Image(d.clone()), "Defined pattern");
@@ -140,7 +147,10 @@ pub(crate) fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u
         });
         pick = ui.button("Picture...").tip("Repeat a picture from a file").clicked();
     });
-    if matches!(p.tile, Tile::Drawn(_)) {
+    if let Tile::Tone { density, .. } = &mut p.tile {
+        ui.add(egui::Slider::new(density, 1..=99).suffix("%").text("Density"));
+    }
+    if matches!(p.tile, Tile::Drawn(_) | Tile::Tone { .. }) {
         ui.horizontal(|ui| {
             color_button(ui, &mut p.fg, "Colour of the marks");
             ui.label("Marks");
@@ -158,7 +168,7 @@ pub(crate) fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u
 }
 
 impl App {
-    fn open_fill(&mut self, fresh: bool) {
+    pub(crate) fn open_fill(&mut self, fresh: bool) {
         let Some(f) = self.canvas.active_fill().cloned() else {
             self.say("Pick a fill layer first");
             return;
@@ -304,6 +314,8 @@ impl App {
             }
         });
         self.file_menu(ui);
+        ui.menu_button("Paths and shapes", |ui| self.path_menu(ui));
+        ui.menu_button("Comic", |ui| self.comic_menu(ui));
         if self.canvas.active_fill().is_some() {
             self.item(ui, "Fill settings...", "", Action::EditFill);
         }

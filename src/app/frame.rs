@@ -32,6 +32,14 @@ impl App {
             Drag::Lasso { pts, .. } => (pts.iter().map(to).collect(), false),
             Drag::LassoFill { pts } => (pts.iter().map(to).collect(), true),
             Drag::Draw { a, b } if self.shape_fill || self.vector.shapes => (self.shape_path(*a, *b).iter().map(to).collect(), true),
+            Drag::Comic { a, b, what } => {
+                let (v, closed) = self.comic_outline(*a, *b, *what);
+                (v.iter().map(to).collect(), closed)
+            }
+            Drag::Text(_) => match self.text_box() {
+                Some((a, b)) => (raster::rect_poly(a, b).iter().map(to).collect(), true),
+                None => (Vec::new(), false),
+            },
             _ => (Vec::new(), false),
         };
         (outlines, active, closed)

@@ -76,7 +76,7 @@ impl Canvas {
         };
         for i in 0..self.layers.len() {
             // Shapes are drawn again in their new colours.
-            if t.is_identity() || !self.layers[i].pixels() || matches!(self.layers[i].source.as_deref(), Some(crate::source::Source::Vector(_))) {
+            if t.is_identity() || !self.layers[i].pixels() || self.layers[i].source.as_deref().is_some_and(|s| !matches!(s, crate::source::Source::File(_))) {
                 continue;
             }
             let mut px = self.read_raw(gpu, i);

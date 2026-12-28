@@ -103,6 +103,8 @@ pub enum Val {
     Flag(bool),
     Choice(String),
     Text(String),
+    /// Data of its own kind, such as the text engine's.
+    Raw(Vec<u8>),
     Other,
 }
 
@@ -233,7 +235,11 @@ impl<'a> R<'a> {
                 self.key()?;
                 Val::Other
             }
-            b"alis" | b"tdta" => {
+            b"tdta" => {
+                let n = self.u32()? as usize;
+                Val::Raw(self.take(n)?.to_vec())
+            }
+            b"alis" => {
                 let n = self.u32()? as usize;
                 self.take(n)?;
                 Val::Other

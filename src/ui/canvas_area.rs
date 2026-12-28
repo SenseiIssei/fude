@@ -148,6 +148,7 @@ impl App {
         }
 
         self.vec_overlay(&painter, &to);
+        self.text_overlay(&painter, &to);
 
         // Gradient being dragged
         if let Some(g) = &self.canvas.grad {

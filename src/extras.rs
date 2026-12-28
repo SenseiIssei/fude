@@ -122,6 +122,10 @@ impl Extras {
             b"vmsk" | b"vsms" => self.shaped = true,
             b"lclr" if d.len() >= 2 => self.tags.mark = u16::from_be_bytes([d[0], d[1]]).min(7) as u8,
             b"SoLd" | b"SoLE" | b"PlLd" => crate::objectpsd::take(key, d, self),
+            b"TySh" => match crate::textpsd::read(d, &crate::fonts::list) {
+                Ok(t) => self.source = Some(Source::Text(t)),
+                Err(why) => self.lost.push(why),
+            },
             _ => crate::stylepsd::take_block(key, d, rank, self),
         }
     }

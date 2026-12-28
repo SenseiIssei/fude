@@ -68,8 +68,13 @@ impl App {
     pub fn shape_path(&self, a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
         match self.shape {
             ShapeKind::Line => vec![a, b],
-            ShapeKind::Rect => vec![a, [b[0], a[1]], b, [a[0], b[1]]],
+            ShapeKind::Rect if self.vector.extra.round <= 0.0 => vec![a, [b[0], a[1]], b, [a[0], b[1]]],
             ShapeKind::Ellipse => raster::ellipse_poly(a, b),
+            _ => {
+                let mut p = self.shape_curve(a, b).flat(0.0);
+                p.pop();
+                p
+            }
         }
     }
 

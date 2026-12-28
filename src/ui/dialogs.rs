@@ -5,7 +5,7 @@ use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
 use crate::app::{Action, After, App, Dialog};
 use crate::depth::Depth;
 use crate::theme::{self, Btn, th, Tip};
-use super::{c32, draw_logo, ISSUES_URL, KOFI_URL, modal, open_url, REPO_URL, setup_fonts, tool_dialog, wants_cjk};
+use super::{draw_logo, ISSUES_URL, KOFI_URL, modal, open_url, REPO_URL, tool_dialog};
 
 /// Where the old picture's top left corner lands on a resized canvas with the given anchor
 /// (0..9, row major: 0 top left, 4 centre, 8 bottom right).
@@ -51,7 +51,6 @@ impl App {
             Dialog::Confirm { after } => keep = self.confirm_dialog(ctx, *after),
             Dialog::Recovery => self.recovery_dialog(ctx),
             Dialog::Preferences { tab } => keep = self.preferences_dialog(ctx, tab),
-            Dialog::Text { at, text, layer } => keep = self.text_dialog(ctx, at, text, layer),
             Dialog::About => keep = self.about_dialog(ctx),
             Dialog::Shortcuts => keep = self.shortcuts_dialog(ctx),
         }
@@ -62,26 +61,6 @@ impl App {
         }
         if keep && matches!(self.dialog, Dialog::None) {
             self.dialog = d;
-        }
-        // The text dialog is gone: the Japanese font goes with it (14 MB plus its glyphs).
-        if self.ui.cjk_font && !matches!(self.dialog, Dialog::Text { .. }) {
-            self.ui.cjk_font = false;
-            setup_fonts(ctx, false);
-        }
-    }
-
-    /// Ends the text tool: keeps its layer as one undo step, or throws it away.
-    pub(crate) fn finish_text(&mut self, place: bool, layer: Option<u64>) {
-        self.ui.text_sig.clear();
-        let Some(id) = layer else { return };
-        if place {
-            self.canvas.commit_temp_layer(id, "Text");
-            self.say("Text placed on its own layer");
-            if self.persist {
-                self.save_settings();
-            }
-        } else {
-            self.canvas.drop_temp_layer(id);
         }
     }
 
@@ -408,71 +387,6 @@ impl App {
             Btn::Extra(_) => self.actions.push(Action::DiscardRecovery),
             _ => {}
         }
-    }
-
-    /// Text being typed, shown live on its own new layer.
-    fn text_dialog(&mut self, ctx: &egui::Context, at: &mut [f32; 2], text: &mut String, layer: &mut Option<u64>) -> bool {
-        let mut keep = true;
-        let fonts = crate::text::fonts();
-        let (closed, b) = tool_dialog(ctx, "text", "Text", 320.0, Align2::RIGHT_TOP, vec2(-24.0, 70.0), true, |ui| {
-            let r = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Type here"));
-            if layer.is_none() && text.is_empty() && !r.has_focus() {
-                r.request_focus();
-            }
-            ui.horizontal(|ui| {
-                let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
-                egui::ComboBox::from_id_salt("text-font-dlg").selected_text(cur).width(170.0).show_ui(ui, |ui| {
-                    for (k, (n, _)) in fonts.iter().enumerate() {
-                        ui.selectable_value(&mut self.text_font, k, *n);
-                    }
-                });
-                ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.selectable_value(&mut self.text_align, 0, "Left");
-                ui.selectable_value(&mut self.text_align, 1, "Centre");
-                ui.selectable_value(&mut self.text_align, 2, "Right");
-                ui.add_space(8.0);
-                let (sw, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                ui.painter().rect_filled(sw, CornerRadius::same(2), c32(self.color));
-                theme::hint(ui, "foreground colour");
-            });
-            let b = theme::footer(ui, "Place", Some("Cancel"), &[]);
-            if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) { Btn::Primary } else { b }
-        });
-        let b = b.unwrap_or(Btn::None);
-        let (place, cancel) = (b == Btn::Primary, closed || b == Btn::Cancel);
-        // Draw again only when something that changes the picture changed.
-        let font = fonts.get(self.text_font).map(|f| f.1.clone());
-        let sig = format!("{text}\u{1}{:?}\u{1}{}\u{1}{:?}\u{1}{}", font, self.text_size, self.color, self.text_align);
-        if !cancel && sig != self.ui.text_sig {
-            self.ui.text_sig = sig;
-            let r = font.as_ref().and_then(|f| crate::text::render(f, text, self.text_size, self.color, self.text_align));
-            match r {
-                Some(r) => {
-                    let id = *layer.get_or_insert_with(|| self.canvas.add_temp_layer(&self.gpu, "Text"));
-                    let (x, y) = (at[0] - r.origin[0], at[1] - r.origin[1]);
-                    self.canvas.put_pixels(&self.gpu, id, [x.round() as i32, y.round() as i32], r.w, r.h, &r.rgba);
-                }
-                None => {
-                    if let Some(id) = layer.take() {
-                        self.canvas.drop_temp_layer(id);
-                    }
-                }
-            }
-        }
-        // Japanese in the text box: load the font that can show it, for this dialog only.
-        if !self.ui.cjk_font && wants_cjk(text) {
-            self.ui.cjk_font = true;
-            setup_fonts(ctx, true);
-            ctx.request_repaint();
-        }
-        if place || cancel {
-            self.finish_text(place, layer.take());
-            keep = false;
-        }
-        keep
     }
 
     /// About fude.

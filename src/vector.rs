@@ -31,11 +31,17 @@ pub struct Anchor {
     pub p: P,
     pub a: P,
     pub b: P,
+    /// How wide the line is here, 1 is the shape's own width.
+    pub w: f32,
 }
 
 impl Anchor {
     pub fn corner(p: P) -> Self {
-        Self { p, a: p, b: p }
+        Self { p, a: p, b: p, w: 1.0 }
+    }
+
+    pub fn curve(p: P, a: P, b: P) -> Self {
+        Self { p, a, b, w: 1.0 }
     }
 
     pub fn has_handles(&self) -> bool {
@@ -76,7 +82,7 @@ impl Path {
         // The handle length that makes four curves a circle.
         const K: f32 = 0.552_284_8;
         let at = |x: f32, y: f32| [m[0] + x * rx, m[1] + y * ry];
-        let pts = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)].map(|(x, y): (f32, f32)| Anchor { p: at(x, y), a: at(x + y * K, y - x * K), b: at(x - y * K, y + x * K) });
+        let pts = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)].map(|(x, y): (f32, f32)| Anchor::curve(at(x, y), at(x + y * K, y - x * K), at(x - y * K, y + x * K)));
         Self { pts: pts.to_vec(), closed: true }
     }
 
@@ -93,35 +99,60 @@ impl Path {
     /// The path as short straight lines. `r`: half the width of a line drawn along it.
     pub fn flat(&self, r: f32) -> Vec<P> {
         let mut out = Vec::with_capacity(self.pts.len() * 8);
-        out.extend(self.pts.first().map(|a| a.p));
+        self.walk(r, &mut |_, _, p| out.push(p));
+        out
+    }
+
+    /// The points of `flat` one by one, each with the curve it lies on and how far along.
+    pub fn walk(&self, r: f32, f: &mut dyn FnMut(usize, f32, P)) {
+        if let Some(a) = self.pts.first() {
+            f(0, 0.0, a.p);
+        }
         for i in 0..self.segs() {
             let c = self.seg(i);
             if c[0] == c[1] && c[2] == c[3] {
-                out.push(c[3]);
+                f(i, 1.0, c[3]);
                 continue;
             }
             let bend = |a: P, b: P, c: P| len([a[0] - 2.0 * b[0] + c[0], a[1] - 2.0 * b[1] + c[1]]);
             let d = bend(c[0], c[1], c[2]).max(bend(c[1], c[2], c[3]));
             // Off by at most a twentieth of a pixel, also along the edge of a wide line.
             let n = (d * 15.0).sqrt().max(1.8 * (r + 1.0).sqrt()).ceil().clamp(2.0, 400.0) as usize;
-            out.extend((1..=n).map(|k| point(&c, k as f32 / n as f32)));
+            (1..=n).map(|k| k as f32 / n as f32).for_each(|t| f(i, t, point(&c, t)));
         }
+    }
+
+    /// The points of `flat` with how wide the line is there.
+    fn flat_wide(&self, r: f32) -> Vec<(P, f32)> {
+        let mut out = Vec::with_capacity(self.pts.len() * 8);
+        let n = self.pts.len();
+        let even = self.pts.iter().all(|a| a.w == 1.0);
+        self.walk(r, &mut |i, t, p| {
+            let w = if even { 1.0 } else { self.pts[i].w + (self.pts[(i + 1) % n].w - self.pts[i].w) * t };
+            out.push((p, w));
+        });
         out
+    }
+
+    /// Length of the path, measured along its straight pieces.
+    pub fn length(&self) -> f32 {
+        self.flat(0.0).windows(2).map(|w| len(sub(w[1], w[0]))).sum()
     }
 
     /// Splits curve `i` at `t`, the shape stays the same. Returns the new point's place.
     pub fn split(&mut self, i: usize, t: f32) -> usize {
         let c = self.seg(i);
         let j = (i + 1) % self.pts.len();
+        let w = self.pts[i].w + (self.pts[j].w - self.pts[i].w) * t;
         if c[0] == c[1] && c[2] == c[3] {
-            self.pts.insert(i + 1, Anchor::corner(lerp(c[0], c[3], t)));
+            self.pts.insert(i + 1, Anchor { w, ..Anchor::corner(lerp(c[0], c[3], t)) });
             return i + 1;
         }
         let (ab, bc, cd) = (lerp(c[0], c[1], t), lerp(c[1], c[2], t), lerp(c[2], c[3], t));
         let (l, r) = (lerp(ab, bc, t), lerp(bc, cd, t));
         self.pts[i].b = ab;
         self.pts[j].a = cd;
-        self.pts.insert(i + 1, Anchor { p: lerp(l, r, t), a: l, b: r });
+        self.pts.insert(i + 1, Anchor { p: lerp(l, r, t), a: l, b: r, w });
         i + 1
     }
 
@@ -135,7 +166,7 @@ impl Path {
     }
 }
 
-fn point(c: &[P; 4], t: f32) -> P {
+pub(crate) fn point(c: &[P; 4], t: f32) -> P {
     let s = 1.0 - t;
     let k = [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t];
     [0, 1].map(|i| c[0][i] * k[0] + c[1][i] * k[1] + c[2][i] * k[2] + c[3][i] * k[3])
@@ -154,11 +185,27 @@ pub struct Vector {
     pub sharp: bool,
     /// Where paths overlap an even number of times there is a hole.
     pub holes: bool,
+    /// Holes are where outlines run the other way round instead (letters, and what the
+    /// path operations make). Only with `holes`.
+    pub wind: bool,
+    /// Ends of the line: 0 as `sharp` says, 1 round, 2 flat, 3 square.
+    pub cap: u8,
+    /// Dash and gap, in widths of the line. No gap: one line all along.
+    pub dash: [f32; 2],
+    /// An arrow at the start and at the end.
+    pub tips: [bool; 2],
+    /// The area of a comic panel: what is above it in its group shows only inside.
+    pub panel: bool,
 }
+
+/// Names of `Vector::cap`.
+pub const CAPS: [&str; 4] = ["Automatic", "Round", "Flat", "Square"];
+/// Length and half the breadth of an arrow, in widths of the line.
+const TIP: [f32; 2] = [3.6, 1.7];
 
 impl Default for Vector {
     fn default() -> Self {
-        Self { paths: Vec::new(), fill_on: false, fill: [1.0; 3], line_on: true, line: [0.0; 3], width: 4.0, sharp: false, holes: false }
+        Self { paths: Vec::new(), fill_on: false, fill: [1.0; 3], line_on: true, line: [0.0; 3], width: 4.0, sharp: false, holes: false, wind: false, cap: 0, dash: [0.0; 2], tips: [false; 2], panel: false }
     }
 }
 
@@ -228,14 +275,14 @@ impl Vector {
 
     /// The edges of the filled area and of the line.
     pub(crate) fn edges(&self) -> [Edges; 2] {
-        let (mut fill, mut line) = (Edges::new(self.holes), Edges::new(false));
+        let (mut fill, mut line) = (Edges::new(self.holes && !self.wind), Edges::new(false));
         let r = self.width * 0.5;
         for p in &self.paths {
             if self.fill_on && p.pts.len() > 1 {
                 fill.polygon(&p.flat(0.0), !self.holes);
             }
             if self.line_on && r > 0.0 {
-                line.along(p, r, self.sharp);
+                line.along(p, r, self);
             }
         }
         [fill, line]
@@ -250,35 +297,17 @@ impl Vector {
     /// The shape's pixels inside `clip` (premultiplied) and where they go, None when
     /// nothing of it shows there.
     pub fn render(&self, clip: IRect) -> Option<(IRect, Vec<u8>)> {
-        let mut e = self.edges();
-        let r = e[0].bounds().union(&e[1].bounds()).intersect(&clip);
-        if r.is_empty() {
-            return None;
-        }
-        let (w, h) = (r.w() as usize, r.h() as usize);
-        e.iter_mut().for_each(|e| e.place(&r));
-        let mut out = vec![0u8; w * h * 4];
-        let band = |y0: usize, out: &mut [u8]| self.rows(&e, [0, y0], w, out);
-        // Small shapes on this thread, big ones on up to four.
-        let n = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4)) };
-        let rows = h.div_ceil(n);
-        std::thread::scope(|s| {
-            let mut parts = out.chunks_mut(rows * w * 4).enumerate();
-            let first = parts.next();
-            for (k, part) in parts {
-                let band = &band;
-                s.spawn(move || band(k * rows, part));
-            }
-            if let Some((_, part)) = first {
-                band(0, part);
-            }
-        });
-        Some((r, out))
+        render_all(std::slice::from_ref(self), clip)
     }
 
     /// Works out the pixels of a box `w` wide with its corner at `at`, `out` has room for
     /// and holds nothing yet. The edges know their places already.
     pub(crate) fn rows(&self, e: &[Edges; 2], at: [usize; 2], w: usize, out: &mut [u8]) {
+        self.paint::<false>(e, at, w, out);
+    }
+
+    /// `rows`, or with `OVER` on top of what `out` holds already.
+    fn paint<const OVER: bool>(&self, e: &[Edges; 2], at: [usize; 2], w: usize, out: &mut [u8]) {
         let (fill, line) = (self.fill, self.line);
         let mut scans = e.each_ref().map(|e| Scan::new(e, at, w));
         for (k, row) in out.chunks_exact_mut(w * 4).enumerate() {
@@ -297,13 +326,25 @@ impl Vector {
                     let c = |k: usize| ((line[k] * lc + fill[k] * fc) * 255.0 + 0.5) as u8;
                     now = [c(0), c(1), c(2), ((lc + fc) * 255.0 + 0.5) as u8];
                 }
-                *px = now;
+                if !OVER || now[3] == 255 || (px[3] == 0 && now[3] > 0) {
+                    *px = now;
+                } else if now[3] > 0 {
+                    let k = 255 - now[3] as u32;
+                    (0..4).for_each(|c| px[c] = (now[c] as u32 + (px[c] as u32 * k + 127) / 255).min(255) as u8);
+                }
             }
         }
     }
 
+    /// Whether anything is set that versions before 0.4 did not have. They skip it, and
+    /// still find everything else.
+    fn more(&self) -> bool {
+        self.cap != 0 || self.dash[1] > 0.0 || self.tips != [false; 2] || self.panel || self.paths.iter().flat_map(|p| &p.pts).any(|a| a.w != 1.0)
+    }
+
     pub fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.fill_on as u8 | (self.line_on as u8) << 1 | (self.sharp as u8) << 2 | (self.holes as u8) << 3);
+        let more = self.more();
+        out.push(self.fill_on as u8 | (self.line_on as u8) << 1 | (self.sharp as u8) << 2 | (self.holes as u8) << 3 | (self.wind as u8) << 4 | (more as u8) << 5);
         for v in self.fill.iter().chain(&self.line).chain([&self.width]) {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -312,6 +353,12 @@ impl Vector {
             out.push(p.closed as u8);
             out.extend_from_slice(&(p.pts.len() as u32).to_le_bytes());
             for v in p.pts.iter().flat_map(|a| [a.p, a.a, a.b]).flatten() {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        if more {
+            out.extend_from_slice(&[self.cap, self.tips[0] as u8 | (self.tips[1] as u8) << 1 | (self.panel as u8) << 2]);
+            for v in self.dash.iter().chain(self.paths.iter().flat_map(|p| &p.pts).map(|a| &a.w)) {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -328,12 +375,115 @@ impl Vector {
             // Reading fails at the end of the data, so a wrong count cannot ask for more.
             let mut pts = Vec::new();
             for _ in 0..b.u32()? {
-                pts.push(Anchor { p: b.point()?, a: b.point()?, b: b.point()? });
+                pts.push(Anchor::curve(b.point()?, b.point()?, b.point()?));
             }
             paths.push(Path { pts, closed });
         }
-        Some(Self { paths, fill_on: on & 1 != 0, fill, line_on: on & 2 != 0, line, width, sharp: on & 4 != 0, holes: on & 8 != 0 })
+        let mut v = Self { paths, fill_on: on & 1 != 0, fill, line_on: on & 2 != 0, line, width, sharp: on & 4 != 0, holes: on & 8 != 0, wind: on & 16 != 0, ..Default::default() };
+        if on & 32 != 0 {
+            v.cap = b.u8()?.min(3);
+            let tips = b.u8()?;
+            (v.tips, v.panel) = ([tips & 1 != 0, tips & 2 != 0], tips & 4 != 0);
+            v.dash = [b.f32()?.clamp(0.0, 1000.0), b.f32()?.clamp(0.0, 1000.0)];
+            for a in v.paths.iter_mut().flat_map(|p| &mut p.pts) {
+                a.w = b.f32()?.clamp(0.0, 100.0);
+            }
+        }
+        Some(v)
     }
+}
+
+/// The pixels of several shapes on top of each other inside `clip` (premultiplied) and
+/// where they go, None when nothing of them shows there.
+pub(crate) fn render_all(parts: &[Vector], clip: IRect) -> Option<(IRect, Vec<u8>)> {
+    let mut e: Vec<[Edges; 2]> = parts.iter().map(|v| v.edges()).collect();
+    let r = e.iter().flatten().fold(IRect::EMPTY, |r, e| r.union(&e.bounds())).intersect(&clip);
+    if r.is_empty() {
+        return None;
+    }
+    let (w, h) = (r.w() as usize, r.h() as usize);
+    e.iter_mut().flatten().for_each(|e| e.place(&r));
+    let mut out = vec![0u8; w * h * 4];
+    let band = |y0: usize, out: &mut [u8]| {
+        for (k, (v, e)) in parts.iter().zip(&e).enumerate() {
+            if k == 0 { v.paint::<false>(e, [0, y0], w, out) } else { v.paint::<true>(e, [0, y0], w, out) }
+        }
+    };
+    // Small shapes on this thread, big ones on up to four.
+    let n = if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4)) };
+    let rows = h.div_ceil(n);
+    std::thread::scope(|s| {
+        let mut chunks = out.chunks_mut(rows * w * 4).enumerate();
+        let first = chunks.next();
+        for (k, part) in chunks {
+            let band = &band;
+            s.spawn(move || band(k * rows, part));
+        }
+        if let Some((_, part)) = first {
+            band(0, part);
+        }
+    });
+    Some((r, out))
+}
+
+/// Cuts `cut` off the start of a line.
+fn shorten(p: &mut Vec<(P, f32)>, mut cut: f32) {
+    while p.len() > 1 && cut > 0.0 {
+        let l = len(sub(p[1].0, p[0].0));
+        if l > cut {
+            let t = cut / l;
+            p[0] = (lerp(p[0].0, p[1].0, t), p[0].1 + (p[1].1 - p[0].1) * t);
+            return;
+        }
+        cut -= l;
+        p.remove(0);
+    }
+}
+
+/// The dashes of a line: `on` long with `off` between them. A closed line gets a whole
+/// number of them, so that no short one is left where it meets itself.
+fn dashes(p: &[(P, f32)], closed: bool, on: f32, off: f32) -> Vec<Vec<(P, f32)>> {
+    let total: f32 = p.windows(2).map(|w| len(sub(w[1].0, w[0].0))).sum();
+    let mut out: Vec<Vec<(P, f32)>> = Vec::new();
+    // Never more than a picture can show.
+    let least = total / 20000.0;
+    let (mut on, mut off) = (on.max(0.0), off.max(1e-3));
+    if on + off < least {
+        (on, off) = (least * 0.5, least * 0.5);
+    }
+    if closed && total > 0.0 {
+        let n = (total / (on + off)).round().max(1.0);
+        let k = total / n / (on + off);
+        (on, off) = (on * k, off * k);
+    }
+    let (mut left, mut drawing) = (on, true);
+    let mut now: Vec<(P, f32)> = p.first().copied().into_iter().collect();
+    for w in p.windows(2) {
+        let l = len(sub(w[1].0, w[0].0));
+        let mut done = 0.0;
+        while l - done > left {
+            done += left;
+            let t = done / l;
+            let at = (lerp(w[0].0, w[1].0, t), w[0].1 + (w[1].1 - w[0].1) * t);
+            if drawing {
+                now.push(at);
+                out.push(std::mem::take(&mut now));
+            } else {
+                now = vec![at];
+            }
+            drawing = !drawing;
+            left = if drawing { on } else { off };
+        }
+        left -= l - done;
+        if drawing {
+            now.push(w[1]);
+        }
+    }
+    // What is left of the last gap or dash of a closed line is only a rounding error.
+    if drawing && now.len() > 1 && !(closed && left > on * 0.99) {
+        out.push(now);
+    }
+    out
 }
 
 /// One straight edge going down, `dir` says which way it was drawn.
@@ -379,20 +529,125 @@ impl Edges {
     /// The line along a path, `r` to both sides: a box for every piece, and a piece of
     /// round or pointed corner where two of them meet. Along a curve the boxes grow
     /// together to one outline, which leaves far fewer edges to look at.
-    fn along(&mut self, path: &Path, r: f32, sharp: bool) {
-        let mut p = path.flat(r);
-        p.dedup_by(|a, b| len(sub(*a, *b)) < 1e-3);
-        if path.closed && p.len() > 2 && len(sub(p[0], p[p.len() - 1])) < 1e-3 {
+    fn along(&mut self, path: &Path, r: f32, look: &Vector) {
+        let cap = match (look.cap, look.sharp) {
+            (0, sharp) => 1 + sharp as u8,
+            (c, _) => c,
+        };
+        let plain = look.dash[1] <= 0.0 && look.tips == [false; 2];
+        if plain && path.pts.iter().all(|a| a.w == 1.0) {
+            return self.even(path.flat(r), path.closed, r, look.sharp, cap);
+        }
+        let mut p = path.flat_wide(r);
+        let shut = path.closed && p.len() > 2;
+        if !shut {
+            for (k, _) in look.tips.iter().enumerate().filter(|t| *t.1) {
+                if k == 1 {
+                    p.reverse();
+                }
+                self.arrow(&mut p, r * 2.0);
+                if k == 1 {
+                    p.reverse();
+                }
+            }
+        }
+        if look.dash[1] <= 0.0 {
+            return self.varied(p, shut, r, look.sharp, cap);
+        }
+        for d in dashes(&p, shut, look.dash[0] * r * 2.0, look.dash[1] * r * 2.0) {
+            self.varied(d, false, r, look.sharp, cap);
+        }
+    }
+
+    /// An arrow at the start of a line, which begins inside it from then on.
+    fn arrow(&mut self, p: &mut Vec<(P, f32)>, width: f32) {
+        let Some(&(tip, w)) = p.first() else { return };
+        let (l, b) = (TIP[0] * width * w, TIP[1] * width * w);
+        let last = p.last().map_or(tip, |q| q.0);
+        shorten(p, l * 0.9);
+        let foot = p.first().map_or(last, |q| q.0);
+        let d = sub(tip, foot);
+        let k = len(d);
+        if k < 1e-3 || l < 1e-3 {
+            return;
+        }
+        let d = mul(d, 1.0 / k);
+        let base = sub(tip, mul(d, l));
+        let side = [-d[1] * b, d[0] * b];
+        self.polygon(&[tip, add(base, side), sub(base, side)], true);
+    }
+
+    /// A line as wide as every point of it says, `r` times that to both sides.
+    fn varied(&mut self, mut p: Vec<(P, f32)>, closed: bool, r: f32, sharp: bool, cap: u8) {
+        if p.iter().all(|q| q.1 == 1.0) {
+            return self.even(p.into_iter().map(|q| q.0).collect(), closed, r, sharp, cap);
+        }
+        p.dedup_by(|a, b| len(sub(a.0, b.0)) < 1e-3);
+        if closed && p.len() > 2 && len(sub(p[0].0, p[p.len() - 1].0)) < 1e-3 {
             p.pop();
         }
         let n = p.len();
         if n < 2 {
-            if let Some(&c) = p.first().filter(|_| !sharp) {
+            if let Some(&(c, w)) = p.first().filter(|q| cap == 1 && q.1 > 0.0) {
+                self.fan(c, [r * w, 0.0], std::f32::consts::TAU);
+            }
+            return;
+        }
+        let closed = closed && n > 2;
+        let side: Vec<P> = (0..if closed { n } else { n - 1 })
+            .map(|i| {
+                let d = sub(p[(i + 1) % n].0, p[i].0);
+                let k = r / len(d);
+                [-d[1] * k, d[0] * k]
+            })
+            .collect();
+        for (i, &s) in side.iter().enumerate() {
+            let ((a, v), (b, w)) = (p[i], p[(i + 1) % n]);
+            let (s, t) = (mul(s, v), mul(s, w));
+            self.polygon(&[add(a, s), add(b, t), sub(b, t), sub(a, s)], true);
+        }
+        for i in if closed { 0..n } else { 1..n - 1 } {
+            let (c, w) = p[i];
+            if r * w > 1e-3 {
+                self.join(c, mul(side[(i + side.len() - 1) % side.len()], w), mul(side[i], w), sharp);
+            }
+        }
+        if !closed {
+            for (end, s) in [(p[0], side[0]), (p[n - 1], mul(side[n - 2], -1.0))] {
+                let (c, s) = (end.0, mul(s, end.1));
+                if len(s) < 1e-3 {
+                    continue;
+                }
+                match cap {
+                    1 => self.fan(c, s, std::f32::consts::PI),
+                    3 => {
+                        let out = [-s[1], s[0]];
+                        self.polygon(&[add(c, s), add(add(c, s), out), add(sub(c, s), out), sub(c, s)], true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn even(&mut self, mut p: Vec<P>, closed: bool, r: f32, sharp: bool, cap: u8) {
+        p.dedup_by(|a, b| len(sub(*a, *b)) < 1e-3);
+        if closed && p.len() > 2 && len(sub(p[0], p[p.len() - 1])) < 1e-3 {
+            p.pop();
+        }
+        let n = p.len();
+        if n < 2 {
+            if let Some(&c) = p.first().filter(|_| cap == 1) {
                 self.fan(c, [r, 0.0], std::f32::consts::TAU);
             }
             return;
         }
-        let closed = path.closed && n > 2;
+        let closed = closed && n > 2;
+        if cap == 3 && !closed {
+            // Square ends: the line goes on for half its width.
+            let (a, b) = (sub(p[0], p[1]), sub(p[n - 1], p[n - 2]));
+            (p[0], p[n - 1]) = (add(p[0], mul(a, r / len(a))), add(p[n - 1], mul(b, r / len(b))));
+        }
         // Towards the right of every piece, as long as the line is wide.
         let side: Vec<P> = (0..if closed { n } else { n - 1 })
             .map(|i| {
@@ -426,7 +681,7 @@ impl Edges {
             self.edge(add(p[0], a), sub(p[0], a));
             self.edge(sub(p[n - 1], b), add(p[n - 1], b));
         }
-        if !closed && !sharp {
+        if !closed && cap == 1 {
             let half = std::f32::consts::PI;
             self.fan(p[0], side[0], half);
             self.fan(p[n - 1], mul(side[n - 2], -1.0), half);
@@ -599,7 +854,16 @@ impl Canvas {
     }
 
     pub(crate) fn draw_vector(&self, gpu: &Gpu, v: &Vector, clip: IRect) -> (Tex, [i32; 2]) {
-        let Some((r, px)) = v.render(clip) else {
+        self.drawn_tex(gpu, v.render(clip))
+    }
+
+    /// The pixels of a shape, a text or lines as a texture.
+    pub(crate) fn draw_source(&self, gpu: &Gpu, s: &Source, clip: IRect) -> (Tex, [i32; 2]) {
+        self.drawn_tex(gpu, s.drawn(clip))
+    }
+
+    pub(crate) fn drawn_tex(&self, gpu: &Gpu, px: Option<(IRect, Vec<u8>)>) -> (Tex, [i32; 2]) {
+        let Some((r, px)) = px else {
             let tex = Tex::layer(&gpu.device, "layer", 1, 1, self.depth);
             gpu.write_raw(&tex.texture, 0, 0, 1, 1, &[0; 16][..self.depth.bytes()]);
             return (tex, [0, 0]);
@@ -616,34 +880,48 @@ impl Canvas {
         Some(self.swap_pixels(gpu, i, t))
     }
 
+    /// Draws layer `i` anew from its source. Returns the pixels it had.
+    pub(crate) fn redraw_source(&mut self, gpu: &Gpu, i: usize) -> Option<(Tex, [i32; 2])> {
+        let s = self.layers.get(i)?.source.as_deref().filter(|s| !matches!(s, Source::File(_)))?;
+        let t = self.draw_source(gpu, s, self.full());
+        Some(self.swap_pixels(gpu, i, t))
+    }
+
     /// A new shape layer, as one history step.
     pub fn add_vector(&mut self, gpu: &Gpu, v: Vector) -> u64 {
         let name = self.unique_name("Shape");
-        let i = self.add_in_slot(gpu, &name);
-        let t = self.draw_vector(gpu, &v, self.full());
-        self.swap_pixels(gpu, i, t);
-        self.layers[i].source = Some(Box::new(Source::Vector(v)));
-        self.active = i;
-        let id = self.layers[i].id;
-        self.push_history("New shape layer", vec![Op::Remove { id }]);
+        self.add_source(gpu, &name, Source::Vector(v), "New shape layer")
+    }
+
+    /// A new layer drawn from `s`, as one history step.
+    pub fn add_source(&mut self, gpu: &Gpu, name: &str, s: Source, label: &'static str) -> u64 {
+        let id = self.place_source(gpu, name, s);
+        self.push_history(label, vec![Op::Remove { id }]);
         id
     }
 
-    /// Starts a free transform of the active shape layer with all of the shape, also what
+    /// The same without a history step.
+    pub(crate) fn place_source(&mut self, gpu: &Gpu, name: &str, s: Source) -> u64 {
+        let i = self.add_in_slot(gpu, name);
+        let t = self.draw_source(gpu, &s, self.full());
+        self.swap_pixels(gpu, i, t);
+        self.layers[i].source = Some(Box::new(s));
+        self.active = i;
+        self.layers[i].id
+    }
+
+    /// Starts a free transform of the active layer drawn from a shape, a text or lines with all of it, also what
     /// is outside the canvas.
     pub fn begin_vector_transform(&mut self, gpu: &mut Gpu) -> bool {
         if self.xform.is_some() || self.stroke_active() || self.active_hidden() {
             return false;
         }
-        let Some(v) = self.active_vector() else { return false };
+        let Some(s) = self.active_source().filter(|s| !matches!(s, Source::File(_))) else { return false };
         let (w, h) = (self.w as i32, self.h as i32);
         let big = gpu.max_tex as i32;
         let clip = IRect::new((-w).max(-big / 3), (-h).max(-big / 3), (2 * w).min(big / 3 * 2), (2 * h).min(big / 3 * 2));
-        let r = v.bounds().intersect(&clip);
-        if r.is_empty() {
-            return false;
-        }
-        let (src, o) = self.draw_vector(gpu, v, clip);
+        let Some(px) = s.drawn(clip) else { return false };
+        let (src, o) = self.drawn_tex(gpu, Some(px));
         let rect = IRect::new(o[0], o[1], o[0] + src.w as i32, o[1] + src.h as i32);
         let id = self.layers[self.active].id;
         self.xform = Some(Xform::of_shape(id, src, rect));
@@ -658,7 +936,9 @@ impl Canvas {
         let v = x.vector(v);
         let t = self.draw_vector(gpu, &v, self.full());
         if let Some(op) = self.swap_source(gpu, x.layer, Some(Box::new(Source::Vector(v))), Some(t)) {
-            self.push_history("Transform", vec![op]);
+            let old = if let Op::Source { source, .. } = &op { source.clone() } else { None };
+            let twin = self.follow_panel(gpu, i, old.as_deref());
+            self.push_history("Transform", [op].into_iter().chain(twin).collect());
         }
     }
 }
@@ -691,7 +971,7 @@ impl Xform {
                     // A handle shows a direction: it follows the transform at its point.
                     let q = x.forward(a.p);
                     let turn = |h: P| if h == a.p { q } else { add(q, mul(sub(x.forward(lerp(a.p, h, 0.25)), q), 4.0)) };
-                    *a = Anchor { p: q, a: turn(a.a), b: turn(a.b) };
+                    *a = Anchor { p: q, a: turn(a.a), b: turn(a.b), w: a.w };
                 }
             }
             v.width *= k;
@@ -763,10 +1043,10 @@ mod tests {
         // Bends tighter than the line is wide, a loop and a point of return.
         let p = Path {
             pts: vec![
-                Anchor { p: [40.0, 60.0], a: [40.0, 60.0], b: [200.0, 40.0] },
-                Anchor { p: [60.0, 90.0], a: [180.0, 95.0], b: [-20.0, 85.0] },
-                Anchor { p: [150.0, 150.0], a: [30.0, 170.0], b: [240.0, 135.0] },
-                Anchor { p: [120.0, 140.0], a: [90.0, 220.0], b: [120.0, 140.0] },
+                Anchor::curve([40.0, 60.0], [40.0, 60.0], [200.0, 40.0]),
+                Anchor::curve([60.0, 90.0], [180.0, 95.0], [-20.0, 85.0]),
+                Anchor::curve([150.0, 150.0], [30.0, 170.0], [240.0, 135.0]),
+                Anchor::curve([120.0, 140.0], [90.0, 220.0], [120.0, 140.0]),
             ],
             closed: false,
         };

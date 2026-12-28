@@ -146,7 +146,7 @@ pub(crate) fn patches(was: &Vector, now: &Vector, clip: &IRect) -> (Vec<IRect>, 
 impl Vector {
     /// The same colours in the same way, so that only edges can make a difference.
     pub(crate) fn same_paint(&self, o: &Vector) -> bool {
-        (self.fill, self.line, self.holes) == (o.fill, o.line, o.holes)
+        (self.fill, self.line, self.holes, self.wind) == (o.fill, o.line, o.holes, o.wind)
     }
 }
 

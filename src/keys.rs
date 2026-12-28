@@ -65,6 +65,7 @@ pub fn commands() -> Vec<Cmd> {
     use Target::{Act, Tool as T};
     use crate::anim::Cmd as Frame;
     use crate::timeline::Act as Do;
+    use crate::pathui::Cmd as Shape;
     let t = |a| Act(A::Time(a));
     let c = |id, group, label, default, krita, target| Cmd { id, group, label, default, krita, target };
     vec![
@@ -73,6 +74,8 @@ pub fn commands() -> Vec<Cmd> {
         c("save", "File", "Save", "Ctrl+S", "=", Act(A::Save)),
         c("save_as", "File", "Save as", "Ctrl+Shift+S", "=", Act(A::SaveAs)),
         c("place", "File", "Place image as layer", "", "=", Act(A::PlaceImage)),
+        c("svg_place", "File", "Place SVG as shapes", "", "=", Act(A::Path(Shape::SvgOpen))),
+        c("svg_export", "File", "Export SVG (shapes)", "", "=", Act(A::Path(Shape::SvgSave))),
         c("export_png", "File", "Export PNG", "Ctrl+Alt+Shift+W", "=", Act(A::ExportPng)),
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
@@ -138,6 +141,28 @@ pub fn commands() -> Vec<Cmd> {
         c("object_split", "Layer", "Object: separate from its copies", "", "=", Act(A::Object(crate::object::Cmd::Split))),
         c("object_place", "Layer", "Place image or document as object", "", "=", Act(A::Object(crate::object::Cmd::Place))),
         c("raster_layer", "Layer", "Rasterize layer", "", "=", Act(A::RasterizeLayer)),
+        c("path_sel", "Layer", "Path to selection", "Ctrl+Enter", "", Act(A::Path(Shape::ToSelection))),
+        c("sel_path", "Layer", "Selection to path", "", "=", Act(A::Path(Shape::FromSelection))),
+        c("path_stroke", "Layer", "Draw along path with brush", "", "=", Act(A::Path(Shape::Stroke))),
+        c("path_fill", "Layer", "Fill path", "", "=", Act(A::Path(Shape::Fill))),
+        c("path_round", "Layer", "Round corners of a shape", "", "=", Act(A::Path(Shape::RoundCorners))),
+        c("shape_unite", "Layer", "Unite shapes", "", "=", Act(A::Path(Shape::Join(0)))),
+        c("shape_subtract", "Layer", "Subtract shapes", "", "=", Act(A::Path(Shape::Join(1)))),
+        c("shape_intersect", "Layer", "Intersect shapes", "", "=", Act(A::Path(Shape::Join(2)))),
+        c("shape_exclude", "Layer", "Exclude overlapping shapes", "", "=", Act(A::Path(Shape::Join(3)))),
+        c("to_shapes", "Layer", "Text or lines to shapes", "", "=", Act(A::Path(Shape::ToShapes))),
+        c("point_turn", "Layer", "Path point: corner or curve", "", "=", Act(A::Path(Shape::TurnPoint))),
+        c("point_delete", "Layer", "Delete path point", "", "=", Act(A::Path(Shape::DeletePoint))),
+        c("balloon_oval", "Layer", "Speech balloon: Oval", "", "=", Act(A::Path(Shape::Balloon(0)))),
+        c("balloon_round", "Layer", "Speech balloon: Rounded box", "", "=", Act(A::Path(Shape::Balloon(1)))),
+        c("balloon_box", "Layer", "Speech balloon: Box", "", "=", Act(A::Path(Shape::Balloon(2)))),
+        c("balloon_thought", "Layer", "Speech balloon: Thought", "", "=", Act(A::Path(Shape::Balloon(3)))),
+        c("balloon_shout", "Layer", "Speech balloon: Shout", "", "=", Act(A::Path(Shape::Balloon(4)))),
+        c("focus_lines", "Layer", "Focus lines", "", "=", Act(A::Path(Shape::Rays(false)))),
+        c("speed_lines", "Layer", "Speed lines", "", "=", Act(A::Path(Shape::Rays(true)))),
+        c("edit_lines", "Layer", "Settings of focus or speed lines", "", "=", Act(A::Path(Shape::EditRays))),
+        c("fill_tone", "Layer", "New fill layer: Screentone", "", "=", Act(A::Path(Shape::Tone))),
+        c("panel_grid", "Layer", "Panel grid", "", "=", Act(A::Path(Shape::Panels))),
         c("style", "Layer", "Layer style", "", "=", Act(A::StyleDialog)),
         c("style_copy", "Layer", "Copy layer style", "", "=", Act(A::CopyStyle)),
         c("style_paste", "Layer", "Paste layer style", "", "=", Act(A::PasteStyle)),
@@ -296,6 +321,7 @@ pub fn commands() -> Vec<Cmd> {
         c("t_shape", "Tools", "Line and shapes", "U", "=", T(Tool::Shape)),
         c("t_path", "Tools", "Path", "P", "", T(Tool::Path)),
         c("t_text", "Tools", "Text", "T", "", T(Tool::Text)),
+        c("t_panel", "Tools", "Comic panels", "", "=", T(Tool::Panel)),
         c("t_hand", "Tools", "Hand", "H", "=", T(Tool::Hand)),
         c("t_zoom", "Tools", "Zoom", "Z", "=", T(Tool::Zoom)),
         c("swap", "Colour", "Swap colours", "X", "=", Target::SwapColors),

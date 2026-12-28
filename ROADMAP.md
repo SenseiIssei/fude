@@ -75,6 +75,14 @@ Layers:
 - [x] Objects: layers inside a layer, and Photoshop's embedded smart objects
 - [x] Search, colour marks, locks, links and layer comps in the layers panel
 - [x] Align and distribute layers, auto-select with the move tool, stamps
+- [x] Text layers that stay text: written on the canvas, frames, vertical, on a path
+
+Paths and comic pages:
+
+- [x] Joining shapes, dashes, line ends, width along the line, polygons and stars
+- [x] Path to selection and back, brush along a path, SVG in and out
+- [x] Panels with gutters, speech balloons, focus and speed lines, screentone
+- [ ] OpenType features by hand, furigana, text layers written into PSD files
 
 Colour and files:
 

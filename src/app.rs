@@ -198,10 +198,8 @@ pub struct App {
     pub autosave_min: f32,
     pub undo_mb: u32,
     pub ui_scale: f32,
-    /// Text tool: font (index into `text::fonts()`), size in px, bold-ish outline.
-    pub text_font: usize,
-    pub text_size: f32,
-    pub text_align: u8,
+    /// The text tool and the text being written.
+    pub text: crate::textui::TextTool,
     /// Read the pen through Wintab (full pressure range) instead of Windows Ink.
     pub wintab: bool,
     /// Which tip and paper texture sit in video memory now, and whether they are used.
@@ -209,7 +207,7 @@ pub struct App {
     pub(crate) tools_on: [bool; 2],
 
     pub(crate) engine: StrokeEngine,
-    stamps: Vec<StampInstance>,
+    pub(crate) stamps: Vec<StampInstance>,
     pen_buf: Vec<PenEvent>,
     pub(crate) drag: Drag,
     pub(crate) drag_src: Option<Src>,
@@ -415,9 +413,7 @@ impl App {
             autosave_min: settings.f32("autosave_min", 2.0).clamp(0.5, 60.0),
             undo_mb: settings.usize("undo_mb", 320).clamp(64, 4096) as u32,
             ui_scale,
-            text_font: settings.usize("text_font", 0),
-            text_size: settings.f32("text_size", 48.0).clamp(4.0, 1000.0),
-            text_align: 0,
+            text: crate::textui::TextTool::load(&settings),
             wintab: {
                 let on = settings.usize("wintab", 1) == 1;
                 pen::set_wintab(on);
@@ -487,6 +483,7 @@ impl App {
 
     pub fn set_color(&mut self, c: [f32; 3]) {
         self.color = c;
+        self.text_color(c);
         let hsv = rgb_to_hsv(c);
         // Keep the hue when the colour is grey so the wheel does not jump.
         if hsv[1] > 0.001 && hsv[2] > 0.001 {

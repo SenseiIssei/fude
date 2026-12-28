@@ -3,7 +3,7 @@
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, vec2};
 
-use crate::app::{App, Drag, ShapeKind, Tool};
+use crate::app::{App, Drag, Tool};
 use crate::canvas::Op;
 use crate::gpu::Tex;
 use crate::source::Source;
@@ -28,6 +28,9 @@ pub struct VecTool {
     pub look: Vector,
     /// The shape tool makes shape layers.
     pub shapes: bool,
+    /// Sides, corners and pressure (pathui.rs), panels and lines (comic.rs).
+    pub extra: crate::pathui::Extra,
+    pub comic: crate::comic::Comic,
     /// The path being drawn: layer and place in its list.
     cur: Option<(u64, usize)>,
     /// The point whose handles show: layer, path, point.
@@ -89,7 +92,7 @@ impl App {
     }
 
     /// Shows the active shape layer as `v`. `vec_settle` makes a history step of it.
-    fn vec_show(&mut self, v: Vector) {
+    pub(crate) fn vec_show(&mut self, v: Vector) {
         let Some(id) = self.vec_id() else { return };
         if self.vector.before.as_ref().is_some_and(|b| b.id != id) {
             self.vec_settle("Edit shape");
@@ -141,7 +144,9 @@ impl App {
             if b.rough {
                 self.canvas.redraw_vector(&self.gpu, i);
             }
-            self.canvas.push_history(label, vec![Op::Source { id: b.id, source: b.source, tex: b.tex }]);
+            let twin = self.follow_panel(i, b.source.as_deref());
+            let ops = [Op::Source { id: b.id, source: b.source, tex: b.tex }].into_iter().chain(twin).collect();
+            self.canvas.push_history(label, ops);
         }
     }
 
@@ -185,13 +190,7 @@ impl App {
             Some(Hit::Anchor(p, _) | Hit::Seg(p, ..)) if shift => self.vec_grab(v, Grip::Path, id, p, 0, raw, "Move path"),
             Some(Hit::Handle(p, i, next)) => self.vec_grab(v, Grip::Handle(next), id, p, i, raw, "Edit path"),
             Some(Hit::Anchor(p, i)) if self.mods.alt_key() => {
-                let path = &mut v.paths[p];
-                if path.pts[i].has_handles() {
-                    let a = &mut path.pts[i];
-                    (a.a, a.b) = (a.p, a.p);
-                } else {
-                    round(path, i);
-                }
+                turn(&mut v.paths[p], i);
                 self.vec_grab(v, Grip::Anchor, id, p, i, raw, "Corner or curve");
             }
             Some(Hit::Anchor(p, i)) => self.vec_grab(v, Grip::Anchor, id, p, i, raw, "Move point"),
@@ -327,20 +326,9 @@ impl App {
             Key::Named(NamedKey::Enter | NamedKey::Escape) if self.vec_cur().is_some() => self.vec_finish(),
             Key::Named(NamedKey::Escape) if self.vec_sel().is_some() => self.vector.sel = None,
             Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
-                let Some((p, i)) = self.vec_sel() else { return false };
-                let Some(mut v) = self.canvas.active_vector().cloned() else { return false };
-                v.paths[p].pts.remove(i);
-                let left = v.paths[p].pts.len();
-                if left < 3 {
-                    v.paths[p].closed = false;
+                if !self.vec_point(true) {
+                    return false;
                 }
-                if left == 0 {
-                    v.paths.remove(p);
-                }
-                let id = self.vec_id().unwrap_or(0);
-                self.vector.sel = (left > 0).then(|| (id, p, i.saturating_sub(1)));
-                self.vec_show(v);
-                self.vec_settle("Delete point");
             }
             _ => return false,
         }
@@ -348,13 +336,32 @@ impl App {
         true
     }
 
+    /// Deletes the picked point, or turns it from a corner into a curve and back.
+    pub(crate) fn vec_point(&mut self, delete: bool) -> bool {
+        let Some((p, i)) = self.vec_sel() else { return false };
+        let Some(mut v) = self.canvas.active_vector().cloned() else { return false };
+        if !delete {
+            turn(&mut v.paths[p], i);
+            self.vec_put(v, "Corner or curve");
+            return true;
+        }
+        v.paths[p].pts.remove(i);
+        let left = v.paths[p].pts.len();
+        if left < 3 {
+            v.paths[p].closed = false;
+        }
+        if left == 0 {
+            v.paths.remove(p);
+        }
+        let id = self.vec_id().unwrap_or(0);
+        self.vector.sel = (left > 0).then(|| (id, p, i.saturating_sub(1)));
+        self.vec_put(v, "Delete point");
+        true
+    }
+
     /// The shape tool in shape layer mode: a layer from the dragged box or line.
     pub(crate) fn vec_shape(&mut self, a: [f32; 2], b: [f32; 2]) {
-        let path = match self.shape {
-            ShapeKind::Line => Path::line(a, b),
-            ShapeKind::Rect => Path::rect(a, b),
-            ShapeKind::Ellipse => Path::ellipse(a, b),
-        };
+        let path = self.shape_curve(a, b);
         self.canvas.add_vector(&self.gpu, Vector { paths: vec![path], fill: self.bg, line: self.color, ..self.vector.look.clone() });
         self.remember_color();
     }
@@ -374,10 +381,12 @@ impl App {
         color(ui, &mut v.line);
         ui.add_enabled(v.line_on, egui::Slider::new(&mut v.width, 0.5..=200.0).logarithmic(true).max_decimals(1).clamping(egui::SliderClamping::Edits).suffix(" px"));
         ui.checkbox(&mut v.sharp, "Sharp corners").tip("Pointed corners and flat ends instead of round ones");
+        self.look_bar(ui, &mut v);
         ui.separator();
         ui.checkbox(&mut v.fill_on, "Fill");
         color(ui, &mut v.fill);
         ui.checkbox(&mut v.holes, "Holes").tip("A path inside another one cuts a hole");
+        self.point_bar(ui, &mut v);
         if v != old {
             self.vector.look = Vector { paths: Vec::new(), ..v.clone() };
             if active.is_some() {
@@ -431,6 +440,16 @@ impl App {
                 p.add(Shape::line(next.flat(0.0).into_iter().map(to).collect(), Stroke::new(1.0, accent.gamma_multiply(0.7))));
             }
         }
+    }
+}
+
+/// A corner becomes a curve, a curve a corner.
+fn turn(path: &mut Path, i: usize) {
+    if path.pts[i].has_handles() {
+        let a = &mut path.pts[i];
+        (a.a, a.b) = (a.p, a.p);
+    } else {
+        round(path, i);
     }
 }
 

@@ -24,6 +24,7 @@ pub fn id(p: &Pattern) -> String {
         match &p.tile {
             Tile::Image(b) => b.hash(&mut h),
             Tile::Drawn(k) => (k, p.fg.map(f32::to_bits), p.bg.map(f32::to_bits)).hash(&mut h),
+            Tile::Tone { lines, density } => (lines, density, p.fg.map(f32::to_bits), p.bg.map(f32::to_bits)).hash(&mut h),
         }
         h.finish()
     };
@@ -34,6 +35,7 @@ pub fn id(p: &Pattern) -> String {
 pub fn name(p: &Pattern) -> &'static str {
     match p.tile {
         Tile::Drawn(k) => PATTERNS[(k as usize).min(PATTERNS.len() - 1)],
+        Tile::Tone { .. } => "Screentone",
         Tile::Image(_) => "Pattern",
     }
 }

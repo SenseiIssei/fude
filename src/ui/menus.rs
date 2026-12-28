@@ -145,12 +145,14 @@ impl App {
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
             self.item(ui, "Place as object...", "", Action::Object(crate::object::Cmd::Place));
+            self.item(ui, "Place SVG as shapes...", "", Action::Path(crate::pathui::Cmd::SvgOpen));
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
                 for (a, entry, ..) in crate::app::EXPORTS {
                     self.item(ui, entry, "", a);
                 }
+                self.item(ui, "SVG, shapes and text only...", "", Action::Path(crate::pathui::Cmd::SvgSave));
                 self.item(ui, "For print (CMYK)...", "", Action::Color(crate::color::Cmd::Press));
                 ui.separator();
                 self.item(ui, "Animation...", "", Action::ExportFrames);

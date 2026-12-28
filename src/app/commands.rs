@@ -119,7 +119,6 @@ impl App {
             }
         }
         let a = match key {
-            Key::Named(NamedKey::Enter) if matches!(self.dialog, Dialog::Text { .. }) && !repeat => None,
             Key::Named(NamedKey::Enter) if self.canvas.xform.is_some() && !repeat => Some(Action::TransformApply),
             Key::Named(NamedKey::Escape) => {
                 let ui_focus = self.ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&self.ctx);
@@ -151,6 +150,7 @@ impl App {
                         self.canvas.touch();
                     }
                     self.vec_cancel();
+                    self.rays_cancel();
                     self.canvas.cancel_gradient();
                     self.canvas.cancel_stroke();
                     self.canvas.move_offset = None;
@@ -201,6 +201,29 @@ impl App {
             return false;
         }
         self.vec_settle("Shape settings");
+        self.rays_settle();
+        if self.text.on() {
+            match a {
+                Action::Undo => {
+                    self.text_undo();
+                    return false;
+                }
+                Action::Redo => {
+                    self.text_redo();
+                    return false;
+                }
+                Action::Paste => {
+                    self.text_paste();
+                    return false;
+                }
+                // Looking around does not end the writing.
+                Action::Fit | Action::ActualSize | Action::ZoomIn | Action::ZoomOut | Action::ResetRotation | Action::RotateBy(_) | Action::FlipView | Action::SplitView | Action::ToggleUi | Action::ToggleGrid | Action::ToggleGuides
+                | Action::ToggleRulers | Action::ToggleNavigator | Action::OpenReference | Action::Theme(_) | Action::ToggleDock | Action::FocusMode | Action::Workspace(_) | Action::CommandPalette => {}
+                _ => self.text_done(),
+            }
+        } else {
+            self.text_done();
+        }
         // A running transform: undo throws it away, view changes leave it alone,
         // everything else commits it first.
         if self.canvas.xform.is_some() {
@@ -401,7 +424,7 @@ impl App {
                 }
             }
             Action::Transform if self.canvas.active_computed() => self.say(self.no_pixels_msg()),
-            Action::Transform if self.canvas.active_vector().is_some() => {
+            Action::Transform if matches!(self.canvas.active_source(), Some(s) if !matches!(s, crate::source::Source::File(_))) => {
                 if self.canvas.begin_vector_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
                 } else {
@@ -586,6 +609,7 @@ impl App {
                 self.edit_adjust();
             }
             Action::EditAdjust => self.edit_adjust(),
+            Action::Path(c) => self.path_act(c),
             Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
             Action::Object(c) => self.object_action(c),
             Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),

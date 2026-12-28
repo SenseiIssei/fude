@@ -64,6 +64,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Save | Ctrl+S | Ctrl+S | Ctrl+S | Ctrl+S |
 | Save as | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S | Ctrl+Shift+S |
 | Place image as layer | - | - | - | - |
+| Place SVG as shapes | - | - | - | - |
+| Export SVG (shapes) | - | - | - | - |
 | Import brushes (ABR) | - | - | - | - |
 | Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
 | Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
@@ -132,6 +134,28 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | File layer: load again | - | - | - | - |
 | File layer: choose another file | - | - | - | - |
 | Rasterize layer | - | - | - | - |
+| Path to selection | Ctrl+Enter | - | Ctrl+Enter | - |
+| Selection to path | - | - | - | - |
+| Draw along path with brush | - | - | - | - |
+| Fill path | - | - | - | - |
+| Round corners of a shape | - | - | - | - |
+| Unite shapes | - | - | - | - |
+| Subtract shapes | - | - | - | - |
+| Intersect shapes | - | - | - | - |
+| Exclude overlapping shapes | - | - | - | - |
+| Text or lines to shapes | - | - | - | - |
+| Path point: corner or curve | - | - | - | - |
+| Delete path point | - | - | - | - |
+| Speech balloon: Oval | - | - | - | - |
+| Speech balloon: Rounded box | - | - | - | - |
+| Speech balloon: Box | - | - | - | - |
+| Speech balloon: Thought | - | - | - | - |
+| Speech balloon: Shout | - | - | - | - |
+| Focus lines | - | - | - | - |
+| Speed lines | - | - | - | - |
+| Settings of focus or speed lines | - | - | - | - |
+| New fill layer: Screentone | - | - | - | - |
+| Panel grid | - | - | - | - |
 | Layer style | double-click the layer | - | - | - |
 | Copy layer style | - | - | - | - |
 | Paste layer style | - | - | - | - |
@@ -379,6 +403,7 @@ The blend mode of the active layer.
 | Line and shapes | U | - | U | U |
 | Path | P | - | P | - |
 | Text | T | - | T | - |
+| Comic panels | - | - | - | - |
 | Hand | H | - | H | H |
 | Zoom | Z | - | Z | Z |
 

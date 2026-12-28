@@ -97,7 +97,15 @@ impl Canvas {
 
     /// Where a new layer goes: inside the active group at its top, otherwise right above
     /// the active layer next to it. Returns (index, parent id).
+    /// `new_slot` for the parts of the app that build groups.
+    pub(crate) fn slot(&self) -> (usize, u64) {
+        self.new_slot()
+    }
+
     pub(super) fn new_slot(&self) -> (usize, u64) {
+        if let Some(s) = self.panel_slot() {
+            return s;
+        }
         match self.layers.get(self.active) {
             Some(l) if l.group => (self.active, l.id),
             Some(l) => (self.active + 1, l.parent),
