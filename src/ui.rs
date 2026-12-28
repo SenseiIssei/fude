@@ -11,6 +11,7 @@ mod filter_dialogs;
 mod history_panel;
 mod home;
 mod layers_panel;
+mod layerui;
 mod links;
 mod look;
 mod menus;
@@ -67,8 +68,15 @@ pub struct UiState {
     /// Title bar of this frame: whole bar, maximize button, fude's controls (points).
     pub caption: Option<(Rect, Rect, Vec<Rect>)>,
     pub rename: Option<(u64, String)>,
-    pub props_before: Option<(u64, crate::canvas::LayerProps)>,
+    /// The settings of the picked layers before the opacity slider was moved.
+    pub props_before: Option<Vec<(u64, crate::canvas::LayerProps)>>,
+    /// The rows of the layer list in the last frame: layer and place.
+    pub layer_rows: Vec<(usize, Rect)>,
+    /// Where Shift+click counts from in the layer list.
+    pub pick_from: Option<u64>,
     pub layer_drag: Option<usize>,
+    /// Filter, preview size and comps of the layers panel.
+    pub layers: layerui::LayerUi,
     pub hex: String,
     pub hex_for: [u8; 3],
     pub wheel_zone: u8,
@@ -106,7 +114,7 @@ pub const TITLE_H: f32 = 32.0;
 
 impl UiState {
     pub fn new(s: &crate::settings::Settings) -> Self {
-        Self { dock: Dock::load(s), ..Default::default() }
+        Self { dock: Dock::load(s), layers: layerui::LayerUi::load(s), ..Default::default() }
     }
 }
 
@@ -233,6 +241,7 @@ impl App {
             self.timeline_panel(ui);
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas_area(ui));
+        self.object_bar(&ctx);
         self.string_overlay(&ctx);
         self.popup_palette(&ctx);
         self.command_palette(&ctx);

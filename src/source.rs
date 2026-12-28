@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::canvas::{Canvas, IRect, Op, Xform, apply3, homography, invert3};
 use crate::gpu::{self, Gpu, Tex, XformUniform};
+use crate::object::Contents;
 use crate::vector::Vector;
 
 pub const LOCKED: &str = "This layer is drawn from its source. Rasterize it first (Layer menu), or add a layer mask to paint on";
@@ -34,6 +35,8 @@ pub struct FileLayer {
     pub pts: Vec<[f32; 2]>,
     /// The pixels want drawing anew from the file (scaled, or cut off before).
     pub stale: bool,
+    /// The file is inside this document (object.rs); `path` only stands for it then.
+    pub embedded: Option<Arc<Contents>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,10 +71,13 @@ impl FileLayer {
         let k = (doc[0] as f32 / w).min(doc[1] as f32 / h).min(1.0);
         let (w, h) = (w * k, h * k);
         let (x, y) = (((doc[0] as f32 - w) * 0.5).floor(), ((doc[1] as f32 - h) * 0.5).floor());
-        Self { path: path.into(), size, stamp, pts: vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]], stale: false }
+        Self { path: path.into(), size, stamp, pts: vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]], stale: false, embedded: None }
     }
 
     pub fn name(&self) -> String {
+        if let Some(c) = &self.embedded {
+            return format!("object {}", c.stem());
+        }
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
@@ -175,7 +181,7 @@ impl Source {
                 v.encode(&mut out);
             }
             Source::File(f) => {
-                out.push(0);
+                out.push(if f.embedded.is_some() { 2 } else { 0 });
                 let path = f.path.to_string_lossy();
                 out.extend_from_slice(&(path.len() as u32).to_le_bytes());
                 out.extend_from_slice(path.as_bytes());
@@ -184,6 +190,7 @@ impl Source {
                 out.extend_from_slice(&f.stamp.1.to_le_bytes());
                 out.push(f.pts.len() as u8);
                 f.pts.iter().flatten().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+                f.embedded.iter().for_each(|c| out.extend_from_slice(&c.id.to_le_bytes()));
             }
         }
         out
@@ -192,7 +199,7 @@ impl Source {
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut b = Bytes(b);
         match b.u8()? {
-            0 => {
+            kind @ (0 | 2) => {
                 let n = b.u32()? as usize;
                 let path = PathBuf::from(std::str::from_utf8(b.take(n)?).ok()?);
                 let size = [b.u32()?, b.u32()?];
@@ -202,7 +209,12 @@ impl Source {
                     return None;
                 }
                 let pts = (0..n).map(|_| b.point()).collect::<Option<Vec<_>>>()?;
-                Some(Source::File(FileLayer { path: path.into(), size, stamp, pts, stale: false }))
+                // Only its number is here; the document has the object itself.
+                let embedded = match kind {
+                    2 => Some(Arc::new(Contents { id: b.u64()?, rev: stamp.0, name: String::new(), size, bytes: Vec::new(), flat: Vec::new() })),
+                    _ => None,
+                };
+                Some(Source::File(FileLayer { path: path.into(), size, stamp, pts, stale: false, embedded }))
             }
             1 => Vector::decode(&mut b).map(Source::Vector),
             _ => None,
@@ -213,7 +225,7 @@ impl Source {
     /// beside the document, with as much of its old folders as fits.
     pub fn find_from(&mut self, dir: &Path) {
         let Source::File(f) = self else { return };
-        if f.path.exists() {
+        if f.embedded.is_some() || f.path.exists() {
             return;
         }
         let parts: Vec<_> = f.path.components().collect();
@@ -270,7 +282,7 @@ impl Canvas {
 
     /// Draws a file's picture where the layer has it. The texture is only as big as what
     /// shows of it.
-    fn draw_file(&self, gpu: &mut Gpu, f: &FileLayer, src: &Tex) -> (Tex, [i32; 2]) {
+    pub(crate) fn draw_file(&self, gpu: &mut Gpu, f: &FileLayer, src: &Tex) -> (Tex, [i32; 2]) {
         let r = Source::File(f.clone()).bounds().intersect(&self.full());
         let (o, w, h) = if r.is_empty() { ([0, 0], 1, 1) } else { ([r.x0, r.y0], r.w(), r.h()) };
         let tex = Tex::layer(&gpu.device, "layer", w, h, self.depth);
@@ -475,7 +487,7 @@ mod tests {
     use super::*;
 
     fn file(pts: Vec<[f32; 2]>) -> FileLayer {
-        FileLayer { path: Path::new("C:/a/b ü.png").into(), size: [40, 20], stamp: (5, 1 << 40), pts, stale: false }
+        FileLayer { path: Path::new("C:/a/b ü.png").into(), size: [40, 20], stamp: (5, 1 << 40), pts, stale: false, embedded: None }
     }
 
     #[test]

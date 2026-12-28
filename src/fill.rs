@@ -14,7 +14,7 @@ pub const SHAPES: [&str; 5] = ["Linear", "Radial", "Angle", "Reflected", "Diamon
 /// Built-in patterns, drawn in two colours.
 pub const PATTERNS: [&str; 10] = ["Dots", "Lines", "Grid", "Checks", "Hatching", "Cross hatching", "Bricks", "Canvas", "Paper fibres", "Sponge"];
 /// The first pattern that comes from the brush textures (`tips::paper_pixels`).
-const PAPERS: usize = 7;
+pub const PAPERS: usize = 7;
 /// Side of a drawn tile in texels, and how many of them make one pixel at 100 %.
 const DRAWN: u32 = 128;
 const DRAWN_PX: f32 = 4.0;
@@ -191,7 +191,7 @@ impl Fill {
     }
 
     /// The texture of `self` is the same as that of `o` (only its placing may differ).
-    fn same_table(&self, o: &Fill) -> bool {
+    pub(crate) fn same_table(&self, o: &Fill) -> bool {
         match (self, o) {
             (Fill::Gradient(a), Fill::Gradient(b)) => a.stops == b.stops && a.reverse == b.reverse,
             (Fill::Pattern(a), Fill::Pattern(b)) => a.tile == b.tile && a.fg == b.fg && a.bg == b.bg,
@@ -381,7 +381,7 @@ impl Canvas {
         l
     }
 
-    fn fill_tex(&self, gpu: &Gpu, fill: &Fill) -> Tex {
+    pub(crate) fn fill_tex(&self, gpu: &Gpu, fill: &Fill) -> Tex {
         let d = fill.table_depth(self.depth);
         let (w, h, px) = fill.table(gpu.max_tex, d);
         let tex = Tex::layer(&gpu.device, "fill", w, h, d);
@@ -503,7 +503,7 @@ impl Canvas {
         new.group = false;
         new.tex = tex;
         let l = &self.layers[i];
-        (new.name, new.opacity, new.blend, new.visible, new.lock_alpha, new.clip, new.parent, new.mask_on) = l.props();
+        (new.name, new.opacity, new.blend, new.visible, new.lock_alpha, new.clip, new.parent, new.mask_on, new.tags) = l.props();
         if keep {
             new.style = l.style.as_ref().map(|s| crate::stylegpu::Styled::new(s.set.clone()));
             if let Some(m) = &l.mask {

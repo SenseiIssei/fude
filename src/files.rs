@@ -12,6 +12,7 @@ use crate::canvas::Canvas;
 use crate::depth::Depth;
 use crate::gpu::Tex;
 use crate::icc::DocProfile;
+use crate::object::Contents;
 use crate::source::{FileLayer, Source, Stamp, stamp};
 
 /// A picture as a layer needs it: its colours are those of the profile it was read for.
@@ -45,9 +46,11 @@ pub struct Files {
 
 /// Reads a picture for a document with `profile` and `depth`, small enough for a texture: a bigger
 /// one is averaged down.
-fn load(p: &Path, max: u32, profile: &DocProfile, depth: Depth) -> Result<Picture, String> {
-    let stamp = stamp(p).ok_or("the file is missing")?;
-    let pic = crate::io::import_image(p)?;
+fn load(p: &Path, inner: Option<&Contents>, max: u32, profile: &DocProfile, depth: Depth) -> Result<Picture, String> {
+    let (stamp, pic) = match inner {
+        Some(c) => (c.stamp(), c.picture()?),
+        None => (stamp(p).ok_or("the file is missing")?, crate::io::import_image(p)?),
+    };
     let (w, h, note) = (pic.w, pic.h, pic.color.note);
     let px = pic.fit(depth, profile);
     let profile = profile.clone();
@@ -79,6 +82,11 @@ fn load(p: &Path, max: u32, profile: &DocProfile, depth: Depth) -> Result<Pictur
 }
 
 impl Files {
+    /// Whether files are being watched at all.
+    pub(crate) fn watches(&self) -> bool {
+        self.watch.is_some()
+    }
+
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         Self { watch: None, tx, rx, seen: Vec::new(), busy: Vec::new(), bad: Vec::new(), grab: None }
@@ -95,8 +103,10 @@ impl Files {
         self.busy.push(path.clone());
         let (tx, window, profile) = (self.tx.clone(), window.clone(), canvas.profile.clone());
         let depth = canvas.depth;
+        // An object's file is in the document.
+        let inner = canvas.file_layers().find(|(_, f)| f.path == path).and_then(|(_, f)| f.embedded.clone());
         let _ = std::thread::Builder::new().name("file layer".into()).spawn(move || {
-            let r = load(&path, max, &profile, depth);
+            let r = load(&path, inner.as_deref(), max, &profile, depth);
             let _ = tx.send(Msg::Loaded(path, r));
             window.request_redraw();
         });
@@ -114,8 +124,8 @@ impl App {
             return;
         }
         let mut files = self.files.take().unwrap_or_else(|| Box::new(Files::new()));
-        if self.canvas.file_layers().any(|(_, f)| files.watch.as_ref().is_none_or(|w| !w.paths.contains(&f.path))) {
-            let mut paths: Vec<Arc<Path>> = self.canvas.file_layers().map(|(_, f)| f.path.clone()).collect();
+        if self.canvas.file_layers().any(|(_, f)| f.embedded.is_none() && files.watch.as_ref().is_none_or(|w| !w.paths.contains(&f.path))) {
+            let mut paths: Vec<Arc<Path>> = self.canvas.file_layers().filter(|(_, f)| f.embedded.is_none()).map(|(_, f)| f.path.clone()).collect();
             paths.sort();
             paths.dedup();
             files.watch = Some(Watch::start(paths, files.tx.clone(), self.window.clone()));
@@ -143,7 +153,7 @@ impl App {
                             let src = Tex::layer(&self.gpu.device, "file", w, h, self.canvas.depth);
                             self.gpu.write_raw(&src.texture, 0, 0, w, h, &px);
                             drop(px);
-                            if self.canvas.show_file(&mut self.gpu, &p, s, [w, h], &src) {
+                            if self.canvas.show_file(&mut self.gpu, &p, s, [w, h], &src) && p.is_absolute() {
                                 self.say(format!("{} changed and was loaded again", short(&p)));
                             }
                             let active = self.canvas.layers.get(self.canvas.active).map(|l| l.id);
@@ -155,7 +165,7 @@ impl App {
                             }
                         }
                         Err(e) => {
-                            if let Some(s) = files.known(&p).or_else(|| stamp(&p)) {
+                            if let Some(s) = files.known(&p).or_else(|| self.inner_stamp(&p)).or_else(|| stamp(&p)) {
                                 files.bad.retain(|b| b.0 != p);
                                 files.bad.push((p.clone(), s));
                             }
@@ -169,13 +179,18 @@ impl App {
         let due: Vec<Arc<Path>> = self
             .canvas
             .file_layers()
-            .filter(|(_, f)| files.known(&f.path).is_some_and(|s| (f.stale || f.stamp != s) && !files.bad.iter().any(|b| b.0 == f.path && b.1 == s)))
+            .filter(|(_, f)| f.embedded.as_ref().map(|c| c.stamp()).or_else(|| files.known(&f.path)).is_some_and(|s| (f.stale || f.stamp != s) && !files.bad.iter().any(|b| b.0 == f.path && b.1 == s)))
             .map(|(_, f)| f.path.clone())
             .collect();
         for p in due {
             files.read(p, self.max_texture(), &self.canvas, &self.window);
         }
         self.files = Some(files);
+    }
+
+    /// The version of the object `p` stands for.
+    fn inner_stamp(&self, p: &Path) -> Option<Stamp> {
+        self.canvas.file_layers().find(|(_, f)| &*f.path == p)?.1.embedded.as_ref().map(|c| c.stamp())
     }
 
     fn max_texture(&self) -> u32 {
@@ -199,7 +214,7 @@ impl App {
 
     pub(crate) fn file_action(&mut self, a: &Action) {
         let link = match self.canvas.active_source() {
-            Some(Source::File(f)) => Some(f.path.clone()),
+            Some(Source::File(f)) if f.embedded.is_none() => Some(f.path.clone()),
             _ => None,
         };
         let pick = || rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file();
@@ -238,7 +253,7 @@ impl App {
 
     /// Adds a layer that shows a file.
     pub(crate) fn place_file(&mut self, p: &Path) {
-        match load(p, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
+        match load(p, None, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
             Ok(Picture { stamp, size, px, note, .. }) => {
                 let f = FileLayer::new(p, size, stamp, [self.canvas.w, self.canvas.h]);
                 self.canvas.add_file_layer(&mut self.gpu, f, &px);
@@ -249,7 +264,7 @@ impl App {
     }
 
     pub(crate) fn relink_file(&mut self, p: &Path) {
-        match load(p, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
+        match load(p, None, self.max_texture(), &self.canvas.profile, self.canvas.depth) {
             Ok(Picture { stamp, size, px, .. }) => self.canvas.relink(&mut self.gpu, p, stamp, size, &px),
             Err(e) => self.say(format!("Could not read the file: {e}")),
         }
@@ -257,7 +272,8 @@ impl App {
 
     /// The file layer entries of the Layer menu.
     pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
-        if !matches!(self.canvas.active_source(), Some(Source::File(_))) {
+        self.object_menu(ui);
+        if !matches!(self.canvas.active_source(), Some(Source::File(f)) if f.embedded.is_none()) {
             return;
         }
         ui.menu_button("File layer", |ui| {

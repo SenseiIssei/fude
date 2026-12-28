@@ -45,6 +45,8 @@ const ATOP: u32 = 32768u;
 const FILL: u32 = 65536u;
 // With OUT_LAYER: cuts colours above full off (a float layer on its way down).
 const CUT: u32 = 131072u;
+// The picture of a group: its mask starts at u.clip_off.
+const GROUP: u32 = 262144u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -115,6 +117,16 @@ fn blend_ch(mode: u32, b: f32, s: f32) -> f32 {
         case 23u: { // divide
             if (s <= 0.0) { return select(0.0, 1.0, b > 0.0); }
             return min(1.0, b / s);
+        }
+        case 27u: { return clamp(b + s - 0.5, 0.0, 1.0); } // grain merge
+        case 28u: { return clamp(b - s + 0.5, 0.0, 1.0); } // grain extract
+        case 29u: { // easy dodge
+            if (s >= 1.0) { return 1.0; }
+            return pow(clamp(b, 0.0, 1.0), (1.0 - s) * 1.04);
+        }
+        case 30u: { // gamma dark
+            if (s <= 0.0 || b <= 0.0) { return 0.0; }
+            return pow(min(b, 1.0), 1.0 / max(s, 1e-4));
         }
         default: { return s; }
     }
@@ -337,10 +349,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // layer's table is not.
     var mv = 1.0;
     if ((u.flags & LMASK) != 0u) {
-        mv = 0.0;
-        if (all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(lmask_tex)))) {
-            mv = textureLoad(lmask_tex, lp, 0).r;
-        }
+        // Beyond its edges a mask goes on as it ends there (a layer being moved).
+        let mp = select(lp, p - u.clip_off, (u.flags & GROUP) != 0u);
+        mv = textureLoad(lmask_tex, clamp(mp, vec2(0), vec2<i32>(textureDimensions(lmask_tex)) - 1), 0).r;
     }
     if ((u.flags & STROKE_MASK) != 0u) {
         // Painting on the layer mask: the stroke changes the mask value, grey from the colour.
@@ -412,6 +423,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cb = unpremul(below);
         var cs = u.color.rgb;
+        // A gradient or pattern laid into the layer brings its own colour.
+        if ((u.flags & FILL) != 0u) { cs = unpremul(l); }
         if (adjust) { cs = adjusted(unit(cb)); }
         if (u.mode != 0u && u.mode != 26u) {
             cs = blend_rgb(u.mode, unit(cb), unit(cs));

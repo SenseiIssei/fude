@@ -3,7 +3,7 @@
 use crate::adjust::Adjust;
 use crate::gpu::{self, cflag, CompUniform, Gpu, Tex};
 use crate::stylegpu::Styled;
-use super::{Canvas, IRect, Layer, LayerProps, node_depth, Op, Place, premul, StrokeStyle};
+use super::{Canvas, IRect, Layer, LayerProps, node_depth, Op, Place, premul, StrokeStyle, Tags};
 
 impl Canvas {
     pub fn create_layer(&mut self, gpu: &Gpu, name: &str, fill: Option<([f32; 3], f32)>) -> Layer {
@@ -16,14 +16,14 @@ impl Canvas {
         };
         gpu::clear_pass(&mut enc, &tex.view, color);
         gpu.queue.submit(std::iter::once(enc.finish()));
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: false, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None, tags: Tags::default() }
     }
 
     /// A group entry: no pixels, so only a 1 x 1 placeholder texture.
     pub fn create_group(&mut self, gpu: &Gpu, name: &str) -> Layer {
         let id = self.new_id();
         let tex = Tex::layer(&gpu.device, "group", 1, 1, self.depth);
-        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None }
+        Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None, tags: Tags::default() }
     }
 
     /// An adjustment layer: no pixels, only its 256 entry table.
@@ -266,16 +266,12 @@ impl Canvas {
                 (_, Some(f)) => self.create_fill(gpu, &name, f),
                 _ => self.create_layer(gpu, &name, None),
             };
-            if !group {
-                if self.layers[j].pixels() {
-                    gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
-                }
-                if let Some(m) = &self.layers[j].mask {
-                    let copy = Tex::mask(&gpu.device, "layer mask", m.w, m.h);
-                    gpu::copy_region(&mut enc, &m.texture, (0, 0), &copy.texture, (0, 0), m.w, m.h);
-                    layer.mask = Some(copy);
-                    layer.mask_on = self.layers[j].mask_on;
-                }
+            if self.layers[j].pixels() {
+                gpu::copy_region(&mut enc, &self.layers[j].tex.texture, (0, 0), &layer.tex.texture, (0, 0), self.w, self.h);
+            }
+            if let Some(m) = &self.layers[j].mask {
+                layer.mask = Some(super::groupfx::copy_mask(gpu, &mut enc, m));
+                layer.mask_on = self.layers[j].mask_on;
             }
             layer.opacity = opacity;
             layer.blend = blend;
@@ -286,6 +282,7 @@ impl Canvas {
             layer.parent = parent;
             layer.style = self.layers[j].style.as_ref().map(|s| Styled::new(s.set.clone()));
             layer.source = self.layers[j].source.clone();
+            layer.tags = self.layers[j].tags;
             layer.track = self.layers[j].track.as_ref().map(|t| Box::new(t.copied()));
             map.push((old_id, layer.id));
             copies.push(layer);
@@ -455,7 +452,7 @@ impl Canvas {
     }
 
     pub fn toggle_clip(&mut self) {
-        let Some(i) = self.mask_index() else { return };
+        let Some(i) = self.mask_index().filter(|&i| !self.layers[i].group) else { return };
         let l = &self.layers[i];
         let before = l.props();
         let id = l.id;
@@ -566,6 +563,16 @@ impl Canvas {
         layer.blend = blend;
         layer.visible = visible;
         layer.parent = parent;
+        // Its mask and style stay what they are.
+        let gl = &self.layers[g];
+        layer.tags = gl.tags;
+        layer.style = gl.style.as_ref().map(|s| Styled::new(s.set.clone()));
+        if let Some(m) = &gl.mask {
+            let mut enc = gpu.encoder("group mask");
+            layer.mask = Some(super::groupfx::copy_mask(gpu, &mut enc, m));
+            layer.mask_on = gl.mask_on;
+            gpu.submit(enc);
+        }
         let id = layer.id;
         let mut ops = Vec::with_capacity(g + 2 - start);
         for j in (start..=g).rev() {

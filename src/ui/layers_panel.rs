@@ -23,12 +23,16 @@ fn draw_eye(p: &egui::Painter, r: Rect, open: bool, col: Color32) {
     }
 }
 
+/// The rim of a picture, blue where painting goes.
+fn frame(on: bool) -> Stroke {
+    if on { Stroke::new(2.0, th().accent) } else { Stroke::new(1.0, th().line) }
+}
+
 impl App {
     pub(super) fn layers_panel(&mut self, ui: &mut Ui) {
         // Properties of the active layer
         let active = self.canvas.active;
         if let Some(l) = self.canvas.layers.get(active) {
-            let id = l.id;
             let snapshot = l.props();
             let mut blend = l.blend;
             let mut opacity = l.opacity;
@@ -49,35 +53,37 @@ impl App {
                 ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
                 let r = ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 if r.changed() && self.ui.props_before.is_none() {
-                    self.ui.props_before = Some((id, snapshot.clone()));
+                    self.ui.props_before = Some(self.canvas.picks().into_iter().map(|i| (self.canvas.layers[i].id, self.canvas.layers[i].props())).collect());
                 }
             });
             let group = l.group;
             let pixels = l.pixels();
             ui.horizontal(|ui| {
-                ui.add_enabled(pixels, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
-                ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
-                    .tip(self.ka("Clipping mask: show this layer only where the layer below has paint", Action::ToggleClip));
+                self.lock_row(ui, &mut lock, &mut clip, pixels, active > 0 && !group);
             });
-            let changed = blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5;
             // One history step per opacity drag, written once the pointer is released.
-            if self.ui.props_before.is_some() && !ui.input(|i| i.pointer.any_down()) {
-                if let Some((bid, before)) = self.ui.props_before.take() {
-                    if bid == id && before.1 != opacity {
-                        self.canvas.record_props(id, before);
-                    }
-                }
+            if !ui.input(|i| i.pointer.any_down()) && let Some(before) = self.ui.props_before.take() {
+                self.canvas.record_changes("Layer properties", before);
             }
-            let l = &mut self.canvas.layers[active];
-            if l.opacity != opacity || changed {
-                l.opacity = opacity;
-                l.blend = blend;
-                l.lock_alpha = lock;
-                l.clip = clip;
+            // Every picked layer gets what was changed here.
+            if opacity != snapshot.1 {
+                for i in self.canvas.picks() {
+                    self.canvas.layers[i].opacity = opacity;
+                }
                 self.canvas.mark_all_dirty();
             }
-            if changed {
-                self.canvas.record_props(id, snapshot);
+            if blend != snapshot.2 || lock != snapshot.4 || clip != snapshot.5 {
+                self.canvas.change_picks("Layer properties", |l| {
+                    if blend != snapshot.2 {
+                        l.blend = blend;
+                    }
+                    if lock != snapshot.4 {
+                        l.lock_alpha = lock && l.pixels();
+                    }
+                    if clip != snapshot.5 {
+                        l.clip = clip && !l.group;
+                    }
+                });
             }
         }
 
@@ -107,7 +113,7 @@ impl App {
             if theme::icon_button(ui, Icon::Duplicate, 26.0, false, &self.ka("Duplicate", Action::DuplicateLayer)).clicked() {
                 self.actions.push(Action::DuplicateLayer);
             }
-            let merge_tip = self.ka(if self.canvas.active_is_group() { "Flatten the group into one layer" } else { "Merge down" }, Action::MergeDown);
+            let merge_tip = self.ka(if self.canvas.several() { "Merge the selected layers" } else if self.canvas.active_is_group() { "Flatten the group into one layer" } else { "Merge down" }, Action::MergeDown);
             if theme::icon_button(ui, Icon::Merge, 26.0, false, &merge_tip).clicked() {
                 self.actions.push(Action::MergeDown);
             }
@@ -124,8 +130,11 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        self.filter_row(ui);
+        let flat = self.ui.layers.filters();
 
-        let mut rows: Vec<(usize, Rect)> = Vec::new();
+        let mut rows = std::mem::take(&mut self.ui.layer_rows);
+        rows.clear();
         let mut dropped: Option<(usize, Pos2)> = None;
         egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
             let n = self.canvas.layers.len();
@@ -141,6 +150,11 @@ impl App {
                 }
             }
             for i in (0..n).rev() {
+                if flat {
+                    // What was found shows as a plain list, also from closed groups.
+                    depth[i] = 0;
+                    folded[i] = !self.ui.layers.shows(&self.canvas.layers[i]);
+                }
                 if folded[i] {
                     continue;
                 }
@@ -150,21 +164,25 @@ impl App {
                 };
                 let nest = depth[i] as f32 * 14.0;
                 let w = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, if group { 40.0 } else { 52.0 }), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, self.ui.layers.row_height(group)), Sense::click_and_drag());
                 rows.push((i, rect));
                 let selected = i == self.canvas.active;
+                let picked = !selected && self.canvas.is_picked(i);
                 let p = ui.painter().clone();
                 let bg = if selected {
                     th().select
+                } else if picked {
+                    th().select.gamma_multiply(0.6)
                 } else if resp.hovered() {
                     th().hover
                 } else {
                     Color32::TRANSPARENT
                 };
                 p.rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
-                if !selected {
+                if !selected && !picked {
                     p.hline(rect.x_range().shrink(4.0), rect.bottom() - 0.5, Stroke::new(1.0, th().line.gamma_multiply(0.5)));
                 }
+                super::layerui::row_signs(&p, rect, &self.canvas.layers[i]);
                 // Guide lines show which group a row belongs to.
                 for d in 0..depth[i] {
                     let x = rect.min.x + 40.0 + d as f32 * 14.0;
@@ -180,6 +198,7 @@ impl App {
                 }
                 let x0 = rect.min.x + 34.0 + nest;
                 let mut arrow_resp = None;
+                let mut thumb_at = Rect::NOTHING;
                 let text_x = if group {
                     // Open/close arrow and a folder in place of the thumbnail.
                     let ar = Rect::from_center_size(pos2(x0 + 9.0, rect.center().y), vec2(18.0, 22.0));
@@ -197,21 +216,30 @@ impl App {
                     }
                     arrow_resp = Some(r);
                     theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::crisp_width(ui.ctx().pixels_per_point()), th().text_dim));
-                    x0 + 54.0
+                    if self.canvas.layers[i].mask.is_some() {
+                        let k = rect.height() - 8.0;
+                        let mr = Rect::from_min_size(pos2(x0 + 50.0, rect.min.y + 4.0), vec2(k, k));
+                        self.mask_box(ui, i, mr, selected, self.canvas.layers[i].mask_on);
+                        mr.max.x + 10.0
+                    } else {
+                        x0 + 54.0
+                    }
                 } else {
                     // Thumbnail, indented with a hook arrow when clipped to the layer below
                     let indent = if clipped { 14.0 } else { 0.0 };
                     if clipped {
                         let x = x0 + 4.0;
-                        let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
+                        let (y0, y1) = (rect.max.y - 38.0_f32.min(rect.height() - 8.0), rect.max.y - 4.0);
                         let st = Stroke::new(1.5, th().accent);
                         p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
                         p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                     }
-                    let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
+                    let [tw, tall] = self.ui.layers.thumb();
+                    let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(tw - indent, tall));
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
+                    thumb_at = thumb;
                     if self.canvas.layers[i].adjust.is_some() {
                         theme::icon(&p, Rect::from_center_size(thumb.center(), vec2(26.0, 26.0)), Icon::Adjust, th().text_dim);
                     } else if self.canvas.layers[i].fill.as_deref().is_some_and(|f| crate::fillui::swatch(&p, thumb, f)) {
@@ -223,34 +251,16 @@ impl App {
                         (l.mask.is_some(), l.mask_on)
                     };
                     let on_mask = selected && has_mask && self.canvas.edit_mask;
-                    let frame = |on: bool| if on { Stroke::new(2.0, th().accent) } else { Stroke::new(1.0, th().line) };
                     p.rect_stroke(thumb, CornerRadius::same(3), frame(selected && has_mask && !on_mask), StrokeKind::Outside);
                     if has_mask {
                         // Click the picture to paint pixels, the mask to paint the mask.
                         let tr = ui.interact(thumb, ui.scope_id().with(("pix", id)), Sense::click());
                         if tr.clicked() {
-                            self.canvas.active = i;
+                            self.click_layer(ui, i, true);
                             self.actions.push(Action::EditMask(false));
                         }
-                        let mr = Rect::from_min_size(pos2(thumb.max.x + 5.0, thumb.min.y), vec2(44.0, 44.0));
-                        p.rect_filled(mr, CornerRadius::same(3), Color32::BLACK);
-                        if let Some(t) = self.thumbs.get(&(id ^ crate::app::MASK_THUMB)) {
-                            p.image(t.id, mr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        }
-                        p.rect_stroke(mr, CornerRadius::same(3), frame(on_mask), StrokeKind::Outside);
-                        if !mask_on {
-                            p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
-                            p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
-                        }
-                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on");
-                        if r.clicked() {
-                            self.canvas.active = i;
-                            if ui.input(|i| i.modifiers.shift) {
-                                self.canvas.toggle_mask_on();
-                            } else {
-                                self.actions.push(Action::EditMask(true));
-                            }
-                        }
+                        let mr = Rect::from_min_size(pos2(thumb.max.x + 5.0, thumb.min.y), vec2(tall, tall));
+                        self.mask_box(ui, i, mr, on_mask, mask_on);
                         mr.max.x + 10.0
                     } else {
                         thumb.max.x + 10.0
@@ -258,7 +268,7 @@ impl App {
                 };
                 let arrow_hovered = arrow_resp.as_ref().is_some_and(|r| r.hovered());
                 // Name or rename field
-                let ty = if group { rect.min.y + 6.0 } else { rect.min.y + 12.0 };
+                let ty = rect.center().y - 14.0;
                 let renaming = matches!(&self.ui.rename, Some((rid, _)) if *rid == id);
                 if renaming {
                     let tr = Rect::from_min_size(pos2(text_x, ty - 4.0), vec2(rect.max.x - text_x - 6.0, 22.0));
@@ -305,11 +315,7 @@ impl App {
                     }
                 }
                 if resp.clicked() && !eye_resp.hovered() && !arrow_hovered {
-                    self.canvas.active = i;
-                    // Ctrl+click loads the layer's pixels as a selection, as in Photoshop.
-                    if ui.input(|inp| inp.modifiers.command) && !group {
-                        self.actions.push(Action::SelectLayerPixels);
-                    }
+                    self.click_layer(ui, i, resp.interact_pointer_pos().is_some_and(|q| thumb_at.contains(q)));
                 }
                 if resp.double_clicked() {
                     // Like Photoshop: an adjustment layer opens its settings, its name renames.
@@ -322,7 +328,8 @@ impl App {
                         self.actions.push(Action::EditFill);
                     } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
                         self.canvas.active = i;
-                        self.actions.push(Action::OpenFile);
+                        let inside = self.canvas.active_object().is_some();
+                        self.actions.push(if inside { Action::Object(crate::object::Cmd::Edit) } else { Action::OpenFile });
                     } else if self.canvas.layers[i].source.is_some() && !on_name {
                         self.canvas.active = i;
                         self.tool = Tool::Path;
@@ -333,7 +340,11 @@ impl App {
                         self.ui.rename = Some((id, name.clone()));
                     }
                 }
-                if resp.drag_started() {
+                if resp.secondary_clicked() && !self.canvas.is_picked(i) {
+                    self.canvas.pick_only(i);
+                }
+                resp.context_menu(|ui| self.row_menu(ui));
+                if resp.drag_started() && !flat {
                     self.ui.layer_drag = Some(i);
                 }
                 if resp.drag_stopped() {
@@ -353,8 +364,53 @@ impl App {
         }
         if let Some((src, pos)) = dropped {
             if let Some((dst, _)) = rows.iter().find(|(_, r)| r.contains(pos)) {
-                self.canvas.drop_layer(src, *dst);
+                self.canvas.drop_picks(src, *dst);
             }
         }
+        self.ui.layer_rows = rows;
+    }
+
+    /// The picture of layer `i`'s mask: a click paints on it, Shift+click switches it off.
+    fn mask_box(&mut self, ui: &mut Ui, i: usize, mr: Rect, active: bool, on: bool) {
+        let (id, p) = (self.canvas.layers[i].id, ui.painter().clone());
+        p.rect_filled(mr, CornerRadius::same(3), Color32::BLACK);
+        if let Some(t) = self.thumbs.get(&(id ^ crate::app::MASK_THUMB)) {
+            p.image(t.id, mr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        p.rect_stroke(mr, CornerRadius::same(3), frame(active), StrokeKind::Outside);
+        if !on {
+            p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
+            p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
+        }
+        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on");
+        if r.clicked() {
+            self.canvas.pick_only(i);
+            if ui.input(|i| i.modifiers.shift) {
+                self.canvas.toggle_mask_on();
+            } else {
+                self.actions.push(Action::EditMask(true));
+            }
+        }
+    }
+
+    /// A click on row `i`: alone, with Ctrl one more or less, with Shift everything from the
+    /// last one clicked. Ctrl on the thumbnail loads the pixels as a selection instead.
+    fn click_layer(&mut self, ui: &Ui, i: usize, thumb: bool) {
+        let m = ui.input(|inp| inp.modifiers);
+        let id = self.canvas.layers[i].id;
+        if m.command && thumb && !self.canvas.layers[i].group {
+            self.canvas.pick_only(i);
+            self.actions.push(Action::SelectLayerPixels);
+        } else if m.command {
+            self.canvas.pick_toggle(i);
+        } else if m.shift {
+            let from = self.ui.pick_from.and_then(|f| self.canvas.index_of(f)).unwrap_or(self.canvas.active);
+            let rows = self.canvas.open_rows();
+            self.canvas.pick_range(from, i, &rows);
+            return;
+        } else {
+            self.canvas.pick_only(i);
+        }
+        self.ui.pick_from = Some(id);
     }
 }

@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- Several layers at once: Ctrl+click and Shift+click pick them in the layers panel, Ctrl+Alt+A
+  picks all. They move, change order, go into a group, are duplicated, deleted and merged
+  (Ctrl+E) together, and blend mode, opacity, lock and clip change for all of them, each in
+  one undo step. Ctrl+click on the thumbnail loads a layer as a selection.
+- Free transform works on several layers and on whole groups at once, in all three modes.
+- Layer masks move and transform along with their layer.
+- Groups can have a mask and a layer style. The style follows the outline of everything in
+  the group together. Both are kept in Fude and PSD files; other formats get the finished look.
+- More layer effects: bevel and emboss, satin, gradient overlay, pattern overlay, and strokes
+  with a gradient or a pattern. An effect can be there several times, such as two strokes.
+  All of them are read and written in PSD files. Styles can be saved as presets, and six come
+  with fude.
+- Objects: Layer, Convert to object puts the selected layers into one layer that is scaled,
+  turned and bent without loss. A double click opens what is in it as a picture of its own,
+  and saving that brings every copy up to date. A PNG, PSD or Fude file can be put into one or taken
+  out of it. Photoshop's embedded smart objects open as objects and are written as such;
+  those with smart filters or linked files keep their pixels, and fude says so.
+- Photoshop's large document format (.psb) opens.
+- The layers panel can search by name, kind and colour mark. A right click on a layer has its
+  commands, colour marks, locks and the size of the previews.
+- Lock the pixels, the position or all of a layer, and link layers that should move together.
+  Marks, locks and links are kept in Fude and PSD files.
+- Layer comps keep which layers show, with their opacity, blend mode and style, and bring it
+  back with a click. They are saved in the `.fude` file.
+- Align layers with each other, the selection or the canvas, and spread them evenly. The move
+  tool can pick the layer or group it is put on (Auto-select, Ctrl turns it around).
+- Stamp visible (Ctrl+Alt+Shift+E) makes a new layer with the picture of all layers, Stamp this
+  and below only of those up to the active one.
+- Four of Krita's blend modes: Grain Merge and Grain Extract for textures, Easy Dodge for soft
+  light and Gamma Dark for shadows. A PSD file gets the nearest of Photoshop's modes instead,
+  and fude names them.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,

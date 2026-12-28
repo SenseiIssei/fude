@@ -1,15 +1,20 @@
 //! The document on the GPU: layers, the stroke mask, compositing, selection and history.
 
+mod arrange;
+pub mod comps;
 mod compose;
 mod filters;
+mod groupfx;
 mod history;
 mod layers;
 mod masks;
+mod multi;
 mod pixels;
 mod rect;
 mod size;
 mod stroke;
 mod transform;
+mod together;
 mod tree;
 mod types;
 mod xform;
@@ -18,6 +23,7 @@ use crate::depth::Depth;
 use crate::gpu::{self, Gpu, StampInstance, Tex};
 
 use history::UNDO_BUDGET;
+pub use arrange::{ALIGN, LOCKED_ALL, LOCKED_PIXELS, LOCKED_PLACE};
 pub use pixels::*;
 pub use rect::*;
 pub use types::*;
@@ -28,6 +34,13 @@ pub struct Canvas {
     pub h: u32,
     pub layers: Vec<Layer>,
     pub active: usize,
+    /// Layers picked together in the panel, the active one among them; empty for one alone
+    /// (multi.rs).
+    pub picked: Vec<u64>,
+    /// Group buffers the pictures of styled groups needed, until nothing happens.
+    pub(crate) flat_need: usize,
+    /// Collects the steps of `as_one`.
+    batch: Option<Vec<Op>>,
     /// What the colours mean, None is sRGB.
     pub profile: crate::icc::DocProfile,
     /// Bits per channel of layers and composites.
@@ -83,6 +96,8 @@ pub struct Canvas {
     pub steps_total: u64,
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
+    /// Kept states of the layer list (canvas/comps.rs).
+    pub comps: Vec<comps::Comp>,
     pub skins: crate::onion::Skins,
     /// The time lapse being recorded (lapse.rs).
     pub lapse: Option<Box<crate::lapse::Rec>>,
@@ -97,6 +112,9 @@ impl Canvas {
             h,
             layers: Vec::new(),
             active: 0,
+            picked: Vec::new(),
+            flat_need: 0,
+            batch: None,
             profile: None,
             depth,
             next_id: 1,
@@ -133,6 +151,7 @@ impl Canvas {
             full_dirty: true,
             style_tmp: None,
             move_offset: None,
+            comps: Vec::new(),
             preview: None,
             xform: None,
             xform_due: false,

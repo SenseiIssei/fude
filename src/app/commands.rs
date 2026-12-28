@@ -22,18 +22,10 @@ impl App {
 
     /// The next layer up or down the layer list, as shown: rows inside folded groups are skipped.
     fn step_layer(&mut self, up: bool) {
-        let n = self.canvas.layers.len();
-        let mut folded = vec![false; n];
-        for i in (0..n).rev() {
-            let p = self.canvas.layers[i].parent;
-            if let Some(j) = self.canvas.index_of(p).filter(|&j| p != 0 && j > i) {
-                folded[i] = folded[j] || !self.canvas.layers[j].open;
-            }
-        }
-        let a = self.canvas.active;
-        let next = if up { (a + 1..n).find(|&i| !folded[i]) } else { (0..a).rev().find(|&i| !folded[i]) };
+        let (rows, a) = (self.canvas.open_rows(), self.canvas.active);
+        let next = if up { rows.iter().find(|&&i| i > a) } else { rows.iter().rev().find(|&&i| i < a) }.copied();
         if let Some(i) = next {
-            self.canvas.active = i;
+            self.canvas.pick_only(i);
             self.canvas.edit_mask = false;
         }
     }
@@ -307,8 +299,7 @@ impl App {
         if self.canvas.active_is_group()
             && matches!(
                 a,
-                Action::Transform
-                    | Action::Copy
+                Action::Copy
                     | Action::Cut
                     | Action::ClearLayer
                     | Action::FillFg
@@ -323,19 +314,20 @@ impl App {
                     | Action::LevelsDialog
                     | Action::CurvesDialog
                     | Action::Tint(_)
-                    | Action::AddMask
                     | Action::ApplyMask
-                    | Action::InvertMask
             )
         {
             self.say(GROUP_NO_PIXELS);
             return false;
         }
+        if let Some(why) = self.lock_refuses(a) {
+            self.say(why);
+            return false;
+        }
         if self.canvas.active_computed()
             && matches!(
                 a,
-                Action::Transform
-                    | Action::Copy
+                Action::Copy
                     | Action::Cut
                     | Action::ClearLayer
                     | Action::FillFg
@@ -392,6 +384,14 @@ impl App {
             return;
         }
         match a {
+            Action::Transform if self.canvas.transforms_several() => {
+                if self.canvas.begin_transform_all(&mut self.gpu) {
+                    self.say(TRANSFORM_HELP);
+                } else {
+                    self.say("Nothing to transform on these layers");
+                }
+            }
+            Action::Transform if self.canvas.active_computed() => self.say(self.no_pixels_msg()),
             Action::Transform if self.canvas.active_vector().is_some() => {
                 if self.canvas.begin_vector_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
@@ -456,6 +456,15 @@ impl App {
                     self.say(if on { "Clipped to the layer below" } else { "Clipping released" });
                 }
             }
+            // Out of the object being edited first; its changes were asked about already.
+            Action::New | Action::Open | Action::OpenPath(_) | Action::Quit if !self.outer.is_empty() && !self.is_dirty() => {
+                self.leave_object();
+                self.run_action(a);
+            }
+            Action::Save | Action::SaveAs if !self.outer.is_empty() => match self.keep_object() {
+                Ok(()) => self.say("The object in the picture is up to date"),
+                Err(e) => self.say(format!("Could not put the object back: {e}")),
+            },
             Action::New => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::New };
@@ -508,14 +517,30 @@ impl App {
                 None => self.say("Nothing to redo"),
             },
             Action::NewLayer => self.canvas.add_layer(&self.gpu),
+            Action::PickLayers => self.canvas.pick_every(),
+            Action::Layers(c) => self.layer_cmd(c),
+            Action::DuplicateLayer if self.canvas.several() => self.canvas.duplicate_picks(&self.gpu),
             Action::DuplicateLayer => self.canvas.duplicate_layer(&self.gpu),
+            Action::DeleteLayer if self.canvas.several() => {
+                if !self.canvas.delete_picks() {
+                    self.say("One layer has to stay");
+                }
+            }
             Action::DeleteLayer => self.canvas.delete_layer(),
+            Action::MergeDown if self.canvas.several() => match self.canvas.merge_picks(&mut self.gpu) {
+                Ok(()) => self.say("Layers merged"),
+                Err(e) => self.say(e),
+            },
             Action::MergeDown => {
                 let group = self.canvas.active_is_group();
                 match self.canvas.merge_down(&mut self.gpu) {
                     Ok(()) => self.say(if group { "Group flattened into one layer" } else { "Merged down" }),
                     Err(e) => self.say(e),
                 }
+            }
+            Action::GroupLayer if self.canvas.several() => {
+                self.canvas.group_picks(&self.gpu);
+                self.say("Grouped. Ctrl+Shift+G ungroups");
             }
             Action::GroupLayer => {
                 if self.canvas.group_layer(&self.gpu) {
@@ -527,6 +552,7 @@ impl App {
                     self.say("Pick a group to ungroup");
                 }
             }
+            Action::MoveLayerUp | Action::MoveLayerDown if self.canvas.several() => self.canvas.step_picks(a == Action::MoveLayerUp),
             Action::MoveLayerUp => self.canvas.move_up(),
             Action::MoveLayerDown => self.canvas.move_down(),
             Action::Reorient(how) => self.reorient_image(how),
@@ -552,6 +578,7 @@ impl App {
             }
             Action::EditAdjust => self.edit_adjust(),
             Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
+            Action::Object(c) => self.object_action(c),
             Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
             Action::Tint(k) => {
                 self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));

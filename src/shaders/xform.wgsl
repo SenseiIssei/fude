@@ -9,11 +9,12 @@ struct U {
     center: vec2<f32>,
     // Size of the floating pixels.
     size: vec2<f32>,
+    // 1: over base_tex. 2: a layer mask, which goes on beyond its edges.
     has_base: u32,
     // 0 free, 1 perspective, 2 warp.
     mode: u32,
-    p0: u32,
-    p1: u32,
+    // Where the floating pixels start in src_tex, when that holds more than them.
+    shift: vec2<i32>,
     // Inverse homography, rows: document point to the unit square (perspective, and the
     // first guess for warp).
     h0: vec4<f32>,
@@ -34,8 +35,10 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     return vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-fn texel(p: vec2<i32>) -> vec4<f32> {
+fn texel(at: vec2<i32>) -> vec4<f32> {
     let d = vec2<i32>(textureDimensions(src_tex));
+    var p = at + u.shift;
+    if (u.has_base == 2u) { p = clamp(p, vec2(0), d - 1); }
     if (any(p < vec2(0)) || any(p >= d)) {
         return vec4(0.0);
     }
@@ -118,7 +121,7 @@ fn source(pos: vec2<f32>) -> vec2<f32> {
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var base = vec4(0.0);
-    if (u.has_base != 0u) {
+    if (u.has_base == 1u) {
         base = textureLoad(base_tex, vec2<i32>(pos.xy), 0);
     }
     let q = source(pos.xy);
@@ -130,7 +133,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var c: vec4<f32>;
     if (s > 1.5) {
         // Nothing of the source in reach: most of a layer showing a big picture small.
-        if (any(q < vec2(-2.0 * s)) || any(q > u.size + 2.0 * s)) {
+        if (u.has_base != 2u && (any(q < vec2(-2.0 * s)) || any(q > u.size + 2.0 * s))) {
             return base;
         }
         let n = clamp(i32(ceil(s * 0.5)), 2, 16);

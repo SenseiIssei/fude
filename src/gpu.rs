@@ -192,6 +192,7 @@ pub struct Gpu {
     offered: [bool; 3],
     /// The composite pass writing one channel: bakes strokes into a layer mask.
     pub comp_pipeline_r8: wgpu::RenderPipeline,
+    xform_r8: OnceCell<wgpu::RenderPipeline>,
     pub comp_ubind: wgpu::BindGroup,
 
     pub view_layout: wgpu::BindGroupLayout,
@@ -378,6 +379,8 @@ pub mod cflag {
     pub const FILL: u32 = 65536;
     /// With `OUT_LAYER`: cuts colours above full off (a float layer on its way down).
     pub const CUT: u32 = 131072;
+    /// The picture of a group, whose mask starts at `clip_off`.
+    pub const GROUP: u32 = 262144;
 }
 
 #[repr(C)]
@@ -408,10 +411,12 @@ pub struct XformUniform {
     pub inv: [f32; 4],
     pub center: [f32; 2],
     pub size: [f32; 2],
+    /// 1: over what stays behind; 2: a mask, whose edges go on outside of it.
     pub has_base: u32,
     /// 0 free, 1 perspective, 2 warp.
     pub mode: u32,
-    pub pad: [u32; 2],
+    /// Where the box starts in the source texture.
+    pub shift: [i32; 2],
     /// Inverse homography rows (document point to the unit square).
     pub hinv: [[f32; 4]; 3],
     /// Warp control points, two per entry, row by row.
@@ -421,7 +426,7 @@ pub struct XformUniform {
 impl XformUniform {
     /// Scale and rotate only (image size, free transform).
     pub fn affine(inv: [f32; 4], center: [f32; 2], size: [f32; 2], has_base: bool) -> Self {
-        Self { inv, center, size, has_base: has_base as u32, mode: 0, pad: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
+        Self { inv, center, size, has_base: has_base as u32, mode: 0, shift: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
     }
 }
 
@@ -813,6 +818,7 @@ impl Gpu {
             layer_pipes,
             offered,
             comp_pipeline_r8,
+            xform_r8: OnceCell::new(),
             comp_ubind,
             view_layout,
             view_pipeline,
@@ -829,6 +835,19 @@ impl Gpu {
     /// The pipelines that draw into layers of `d`.
     pub fn pipes(&self, d: Depth) -> &LayerPipes {
         self.layer_pipes[d as usize].get_or_init(|| LayerPipes::new(&self.device, &self.layouts, &comp_module(&self.device), d))
+    }
+
+    pub fn xform_mask_made(&self) -> bool {
+        self.xform_r8.get().is_some()
+    }
+
+    /// The transform for layer masks.
+    pub fn xform_mask(&self) -> &wgpu::RenderPipeline {
+        self.xform_r8.get_or_init(|| {
+            let source = wgpu::ShaderSource::Wgsl(include_str!("shaders/xform.wgsl").into());
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("transform mask"), source });
+            pipeline_with(&self.device, "transform mask", &module, &[Some(&self.layouts.pair)], SEL_FORMAT, None, "fs_main", &[])
+        })
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {

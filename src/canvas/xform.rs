@@ -2,6 +2,7 @@
 
 use crate::gpu::Tex;
 use super::IRect;
+use super::together::Part;
 
 /// Free transform in progress: floating pixels shown scaled and rotated over the rest.
 pub struct Xform {
@@ -27,6 +28,8 @@ pub struct Xform {
     pub(super) sel_mask: Option<Vec<u8>>,
     /// The layer has a source, which takes the change (source.rs).
     pub(super) sourced: bool,
+    /// Several layers and masks at once: `layer` is 0 then and `src` empty (together.rs).
+    pub(super) parts: Vec<Part>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +109,7 @@ impl Xform {
             mesh: [[0.0; 2]; 16],
             sel_mask: None,
             sourced: true,
+            parts: Vec::new(),
         };
         if p.len() == 16 {
             x.mode = XMode::Warp;
@@ -124,10 +128,35 @@ impl Xform {
 
     /// A shape layer's pixels, which sit at `rect`.
     pub(crate) fn of_shape(layer: u64, src: Tex, rect: IRect) -> Self {
+        Xform { sourced: true, ..Self::over(layer, src, rect, None) }
+    }
+
+    /// Pixels that sit at `rect`, still untouched.
+    pub(super) fn over(layer: u64, src: Tex, rect: IRect, sel_mask: Option<Vec<u8>>) -> Self {
         let f = |v: i32| v as f32;
         let quad = [[f(rect.x0), f(rect.y0)], [f(rect.x1), f(rect.y0)], [f(rect.x1), f(rect.y1)], [f(rect.x0), f(rect.y1)]];
         let center = [(quad[0][0] + quad[2][0]) * 0.5, (quad[0][1] + quad[2][1]) * 0.5];
-        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask: None, sourced: true }
+        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask, sourced: false, parts: Vec::new() }
+    }
+
+    /// What the transform shader needs, without anything that stays behind.
+    pub(super) fn uniform(&self) -> crate::gpu::XformUniform {
+        let (s, c) = self.rot.sin_cos();
+        let some = |v: f32| if v.abs() < 1e-4 { 1e-4 } else { v };
+        let (sx, sy) = (some(self.sx), some(self.sy));
+        let mut u = crate::gpu::XformUniform::affine([c / sx, -s / sy, s / sx, c / sy], self.center, self.size(), false);
+        if self.mode != XMode::Free {
+            u.mode = if self.mode == XMode::Perspective { 1 } else { 2 };
+            let h = self.hinv();
+            u.hinv = [[h[0], h[1], h[2], 0.0], [h[3], h[4], h[5], 0.0], [h[6], h[7], h[8], 0.0]];
+            if self.mode == XMode::Warp {
+                for k in 0..8 {
+                    let (a, b) = (self.mesh[k * 2], self.mesh[k * 2 + 1]);
+                    u.mesh[k] = [a[0], a[1], b[0], b[1]];
+                }
+            }
+        }
+        u
     }
 
     /// Where a document point goes.

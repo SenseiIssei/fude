@@ -13,11 +13,16 @@ use super::{ADJUST_NO_PIXELS, Action, App, BarrelAction, Dialog, Drag, EXPORTS, 
 impl App {
     /// Swaps in another document. Layer thumbnails belong to the old one, so free them.
     fn replace_canvas(&mut self, c: Canvas) {
+        drop(self.swap_canvas(c));
+    }
+
+    /// The same, and returns the canvas that was open.
+    pub(crate) fn swap_canvas(&mut self, c: Canvas) -> Canvas {
         self.stop_playing();
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
-        self.canvas = c;
+        let was = std::mem::replace(&mut self.canvas, c);
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
@@ -32,6 +37,7 @@ impl App {
         self.drag_src = None;
         self.last_end = None;
         self.saved_revision = 0;
+        was
     }
 
     pub fn new_document(&mut self, w: u32, h: u32, bg: Option<[f32; 3]>) {
@@ -51,6 +57,9 @@ impl App {
 
     /// Back to the start screen, with only a tiny placeholder canvas in memory.
     pub fn go_home(&mut self) {
+        if !self.outer.is_empty() {
+            return self.leave_object();
+        }
         self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None, Depth::U8));
         self.path = None;
         self.home = true;
@@ -133,8 +142,17 @@ impl App {
     }
 
     /// Returns something to say about it, mostly nothing.
-    pub(super) fn load_doc(&mut self, mut doc: io::DocData) -> &'static str {
+    pub(super) fn load_doc(&mut self, doc: io::DocData) -> &'static str {
         self.replace_canvas(Canvas::new(&self.gpu, 16, 16, None, Depth::U8));
+        let (c, less) = self.canvas_of(doc);
+        self.replace_canvas(c);
+        self.home = false;
+        self.fit_view();
+        less
+    }
+
+    /// The document as a canvas, and something to say about it, mostly nothing.
+    pub(crate) fn canvas_of(&self, mut doc: io::DocData) -> (Canvas, &'static str) {
         let (depth, less) = self.depth_here(doc.depth);
         if depth != doc.depth {
             doc.convert(depth);
@@ -146,7 +164,11 @@ impl App {
             let i = if l.group {
                 let g = c.create_group(&self.gpu, &l.name);
                 c.layers.push(g);
-                c.layers.len() - 1
+                let i = c.layers.len() - 1;
+                if let Some(m) = &l.mask {
+                    c.put_mask_raw(&self.gpu, i, m, l.mask_on);
+                }
+                i
             } else if let Some(a) = &l.adjust {
                 let g = c.create_adjust(&self.gpu, &l.name, a.clone());
                 c.layers.push(g);
@@ -178,7 +200,8 @@ impl App {
             layer.lock_alpha = l.lock_alpha;
             layer.clip = l.clip;
             layer.open = l.open;
-            layer.style = l.extra.style.clone().filter(|_| !l.group).map(crate::stylegpu::Styled::new);
+            layer.tags = l.extra.tags;
+            layer.style = l.extra.style.clone().map(crate::stylegpu::Styled::new);
             layer.source = l.extra.source.clone().filter(|_| layer.pixels()).map(Box::new);
         }
         // Parents are stored as positions in the file; the canvas links by id.
@@ -192,19 +215,17 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
+        c.set_comp_data(std::mem::take(&mut doc.extra.comps));
         if let Some(a) = doc.extra.anim.filter(|_| depth == Depth::U8) {
             c.set_anim_data(&self.gpu, a);
         }
         if let Some(l) = doc.extra.lapse {
             c.set_lapse_data(l);
         }
-        self.replace_canvas(c);
-        self.home = false;
-        self.fit_view();
-        less
+        (c, less)
     }
 
-    pub(super) fn fits(&self, w: u32, h: u32) -> Result<(), String> {
+    pub(crate) fn fits(&self, w: u32, h: u32) -> Result<(), String> {
         crate::guard::fits(w, h, self.gpu.max_tex)
     }
 
@@ -225,7 +246,7 @@ impl App {
                 }
                 Err(e) => self.say(format!("Could not open: {e}")),
             }
-        } else if ext == "psd" {
+        } else if ext == "psd" || ext == "psb" {
             match io::load_psd(&p).and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
                 Ok((doc, notes)) => {
                     let n = doc.layers.len();
@@ -377,30 +398,31 @@ impl App {
         }
     }
 
+    /// Layer `i` as files hold it.
+    pub(crate) fn layer_data(&self, i: usize) -> io::LayerData {
+        let l = &self.canvas.layers[i];
+        io::LayerData {
+            name: l.name.clone(),
+            opacity: l.opacity,
+            blend: l.blend,
+            visible: l.visible,
+            lock_alpha: l.lock_alpha,
+            clip: l.clip,
+            group: l.group,
+            open: l.open,
+            parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
+            rgba: if l.pixels() { self.canvas.read_raw(&self.gpu, i) } else { Vec::new() },
+            mask: self.canvas.read_mask(&self.gpu, i),
+            mask_on: l.mask_on,
+            adjust: l.adjust.as_deref().cloned(),
+            extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), source: l.source.as_deref().cloned(), tags: l.tags, ..Default::default() },
+        }
+    }
+
     pub fn collect_doc(&mut self) -> io::DocData {
-        let layers = (0..self.canvas.layers.len())
-            .map(|i| {
-                let l = &self.canvas.layers[i];
-                io::LayerData {
-                    name: l.name.clone(),
-                    opacity: l.opacity,
-                    blend: l.blend,
-                    visible: l.visible,
-                    lock_alpha: l.lock_alpha,
-                    clip: l.clip,
-                    group: l.group,
-                    open: l.open,
-                    parent: self.canvas.index_of(l.parent).filter(|_| l.parent != 0),
-                    rgba: if l.pixels() { self.canvas.read_raw(&self.gpu, i) } else { Vec::new() },
-                    mask: self.canvas.read_mask(&self.gpu, i),
-                    mask_on: l.mask_on,
-                    adjust: l.adjust.as_deref().cloned(),
-                    extra: crate::extras::Extras { style: l.style.as_ref().map(|s| s.set.clone()), fill: l.fill.as_deref().cloned(), source: l.source.as_deref().cloned(), ..Default::default() },
-                }
-            })
-            .collect();
+        let layers = (0..self.canvas.layers.len()).map(|i| self.layer_data(i)).collect();
         self.canvas.lapse_flush(&self.gpu, true);
-        let extra = io::Extra { anim: self.canvas.anim_data(), lapse: self.canvas.lapse_data() };
+        let extra = io::Extra { anim: self.canvas.anim_data(), comps: self.canvas.comp_data(), lapse: self.canvas.lapse_data(), ..Default::default() };
         io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, depth: self.canvas.depth, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
@@ -416,8 +438,8 @@ impl App {
             self.add_recent(&path);
             self.thumb_due = Some(path.clone());
         }
-        let doc = self.collect_doc();
-        let ext = self.guides_chunk();
+        // The recovery copy is the whole picture, whatever object of it is open.
+        let levels = self.levels();
         let tx = self.save_tx.clone();
         let window = self.window.clone();
         let revision = self.canvas.revision;
@@ -428,8 +450,7 @@ impl App {
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let r = io::save_fude_ext(&path, &doc, &ext);
-            drop(doc);
+            let r = crate::object::fold(levels).and_then(|(doc, ext)| io::save_fude_ext(&path, &doc, &ext));
             let res = match r {
                 Ok(()) => SaveResult { message: format!("Saved {}", path.display()), ok: true, path: Some(path), revision, recovery, export: false },
                 Err(e) => SaveResult { message: format!("Save failed: {e}"), ok: false, path: None, revision, recovery, export: false },
@@ -446,16 +467,21 @@ impl App {
         let mut doc = if ext == "psd" || ext == "ora" { Some(self.collect_doc()) } else { None };
         if let Some(d) = doc.as_mut() {
             self.bake_for_export(d, ext == "psd");
+            if let Err(e) = if ext == "psd" { self.objects_for_psd(d) } else { Ok(()) } {
+                self.say(format!("Export failed: {e}"));
+                return;
+            }
         }
         let ext = ext.to_string();
         let profile = self.canvas.profile.clone();
-        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.is_some());
+        // Objects are the one source a PSD can hold.
+        let linked = doc.is_some() && self.canvas.layers.iter().any(|l| l.source.as_ref().is_some_and(|s| ext != "psd" || s.contents().is_none()));
         let left = move |t: Option<String>| {
             let what = "files and shapes of layers (kept as pixels)";
             if linked { Some(t.map_or(what.to_string(), |t| format!("{t}, {what}"))) } else { t }
         };
         self.export_job(path, move |path| match (ext.as_str(), doc) {
-            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| left(None)),
+            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| left(io::psd_swaps(&doc))),
             ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| left(n.text())),
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
@@ -570,6 +596,7 @@ impl App {
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);
+        self.ui.layers.store(s);
         s.set("autosave_min", self.autosave_min);
         s.set("monitor_colors", self.display.on as u8);
         s.set("undo_mb", self.undo_mb);
@@ -596,7 +623,7 @@ impl App {
     }
 
     pub fn update_title(&mut self) {
-        let name = self.path.as_deref().map(io::file_stem).unwrap_or_else(|| "Untitled".into());
+        let name = self.doc_name();
         let t = format!("{}{} - Fude", name, if self.is_dirty() { " *" } else { "" });
         if t != self.title {
             self.window.set_title(&t);
@@ -607,9 +634,9 @@ impl App {
     /// Asks which file to open.
     pub(super) fn ask_open(&mut self) {
         let file = rfd::FileDialog::new()
-            .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
+            .add_filter("Images", &["fude", "psd", "psb", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
             .add_filter("Fude", &["fude"])
-            .add_filter("Photoshop", &["psd"])
+            .add_filter("Photoshop", &["psd", "psb"])
             .add_filter("OpenRaster", &["ora"])
             .add_filter("Krita", &["kra"])
             .pick_file();

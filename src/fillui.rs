@@ -65,7 +65,7 @@ fn scale(ui: &mut Ui, v: &mut f32) {
     ui.add(egui::Slider::new(v, 0.1..=10.0).logarithmic(true).text("Scale").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
 }
 
-fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
+pub(crate) fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
     let solid = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("fill preset").width(180.0).selected_text("Presets").show_ui(ui, |ui| {
@@ -123,7 +123,7 @@ fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
 }
 
 /// Returns true when a picture should be picked from a file.
-fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u8]>>) -> bool {
+pub(crate) fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u8]>>) -> bool {
     let mut pick = false;
     ui.horizontal(|ui| {
         let name = match p.tile {
@@ -194,16 +194,7 @@ impl App {
             theme::footer(ui, "Apply", Some("Cancel"), &[])
         });
         if pick {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file() {
-                match self.load_tile(&f) {
-                    Ok(png) => {
-                        if let Fill::Pattern(p) = set {
-                            p.tile = Tile::Image(png);
-                        }
-                    }
-                    Err(e) => self.say(format!("Could not use the picture: {e}")),
-                }
-            }
+            self.pick_tile(set);
         }
         match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
             Btn::Primary => {
@@ -225,8 +216,21 @@ impl App {
         true
     }
 
+    /// Asks for a picture file and puts it into the pattern.
+    pub(crate) fn pick_tile(&mut self, set: &mut Fill) {
+        let Some(f) = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file() else { return };
+        match self.load_tile(&f) {
+            Ok(png) => {
+                if let Fill::Pattern(p) = set {
+                    p.tile = Tile::Image(png);
+                }
+            }
+            Err(e) => self.say(format!("Could not use the picture: {e}")),
+        }
+    }
+
     /// A picture file as pattern data: PNG, no larger than a texture can be.
-    fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
+    pub(crate) fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
         let pic = crate::io::import_image(path)?;
         let (w, h) = (pic.w, pic.h);
         let max = self.gpu.max_tex.min(4096);
@@ -313,6 +317,9 @@ impl App {
         for i in 0..doc.layers.len().min(self.canvas.layers.len()) {
             let l = &self.canvas.layers[i];
             let styled = l.style.as_ref().is_some_and(|s| s.set.live());
+            if l.group {
+                continue;
+            }
             let fill = l.fill.is_some();
             if !psd && (styled || fill) {
                 doc.layers[i].rgba = self.canvas.read_styled(&mut self.gpu, i);
@@ -321,6 +328,37 @@ impl App {
                 doc.layers[i].rgba = self.canvas.read_fill(&mut self.gpu, i);
             }
         }
+        if !psd {
+            self.bake_groups(doc);
+        }
+    }
+
+    /// Groups with a mask or a style become one layer of pixels.
+    fn bake_groups(&mut self, doc: &mut crate::io::DocData) {
+        let n = doc.layers.len().min(self.canvas.layers.len());
+        let mut gone = vec![false; doc.layers.len()];
+        for i in (0..n).rev() {
+            let l = &self.canvas.layers[i];
+            if gone[i] || !l.group || !(self.canvas.styled_group(i) || l.live_mask().is_some()) {
+                continue;
+            }
+            let tex = self.canvas.group_picture(&mut self.gpu, i);
+            let out = &mut doc.layers[i];
+            out.rgba = self.gpu.read_raw(&tex.texture, 0, 0, self.canvas.w, self.canvas.h);
+            (out.group, out.mask, out.extra) = (false, None, Default::default());
+            gone[self.canvas.block_start(i)..i].fill(true);
+        }
+        if !gone.contains(&true) {
+            return;
+        }
+        let place: Vec<usize> = gone.iter().scan(0, |at, &g| Some(std::mem::replace(at, *at + !g as usize))).collect();
+        let mut i = 0;
+        doc.layers.retain_mut(|l| {
+            l.parent = l.parent.map(|p| place[p]);
+            i += 1;
+            !gone[i - 1]
+        });
+        doc.active = place.get(doc.active).copied().unwrap_or(0).min(doc.layers.len().saturating_sub(1));
     }
 }
 

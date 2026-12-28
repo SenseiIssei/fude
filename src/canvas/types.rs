@@ -11,7 +11,7 @@ use super::IRect;
 
 /// Layer blend modes. The index is what files store, so new modes go at the end;
 /// `BLEND_MENU` gives Photoshop's order for the menu.
-pub const BLEND_NAMES: [&str; 27] = [
+pub const BLEND_NAMES: [&str; 31] = [
     "Normal",
     "Multiply",
     "Screen",
@@ -39,10 +39,27 @@ pub const BLEND_NAMES: [&str; 27] = [
     "Darker Color",
     "Lighter Color",
     "Dissolve",
+    // From here on Krita's own, which Photoshop does not have.
+    "Grain Merge",
+    "Grain Extract",
+    "Easy Dodge",
+    "Gamma Dark",
 ];
 
+/// What Krita's modes become where only Photoshop's 27 are known, from index 27 on. Grain
+/// Merge is the same as Linear Light at half the opacity, wherever something opaque lies below.
+const STANDINS: [u32; 4] = [19, 13, 6, 7];
+
+/// Mode and opacity for a file that knows Photoshop's modes only.
+pub fn standin(blend: u32, opacity: f32) -> (u32, f32) {
+    match (blend as usize).checked_sub(27).and_then(|k| STANDINS.get(k)) {
+        Some(&m) => (m, if m == 19 { opacity * 0.5 } else { opacity }),
+        None => (blend.min(26), opacity),
+    }
+}
+
 /// The blend menu in Photoshop's order and groups.
-pub const BLEND_MENU: [&[u32]; 6] = [&[0, 26], &[4, 1, 7, 18, 24], &[5, 2, 6, 12, 25], &[3, 9, 8, 20, 19, 21, 22], &[10, 11, 13, 23], &[14, 15, 16, 17]];
+pub const BLEND_MENU: [&[u32]; 6] = [&[0, 26], &[4, 1, 7, 18, 30, 24], &[5, 2, 6, 12, 29, 25], &[3, 9, 8, 20, 19, 21, 22, 27], &[10, 11, 13, 23, 28], &[14, 15, 16, 17]];
 
 pub struct Layer {
     pub id: u64,
@@ -82,15 +99,27 @@ pub struct Layer {
     pub source: Option<Box<Source>>,
     /// An animated layer's drawings (anim.rs); `tex` holds the one under the playhead.
     pub track: Option<Box<crate::anim::Track>>,
+    pub tags: Tags,
 }
 
-/// Name, opacity, blend, visible, lock alpha, clip, parent, mask on: what a "Layer
+/// What the layers panel keeps about a layer besides its look (ui/layerui.rs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Tags {
+    /// Colour mark, 0 for none.
+    pub mark: u8,
+    /// `lock::` bits.
+    pub lock: u8,
+    /// Layers with the same number move together, 0 for none.
+    pub link: u32,
+}
+
+/// Name, opacity, blend, visible, lock alpha, clip, parent, mask on, tags: what a "Layer
 /// properties" step restores.
-pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool);
+pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool, Tags);
 
 impl Layer {
     pub fn props(&self) -> LayerProps {
-        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on)
+        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on, self.tags)
     }
 
     /// Holds pixels of its own (not a group, not an adjustment or fill layer).
@@ -224,12 +253,30 @@ pub struct Gradient {
     pub opacity: f32,
 }
 
+/// What the locks of a layer keep from changing.
+pub mod lock {
+    pub const PIXELS: u8 = 1;
+    pub const POSITION: u8 = 2;
+    pub const ALL: u8 = 4;
+}
+
 pub struct Selection {
     pub tex: Tex,
     pub mask: Vec<u8>,
     pub bounds: IRect,
     /// Outlines in document pixels, drawn as marching ants.
     pub outlines: Vec<Vec<[f32; 2]>>,
+}
+
+impl Selection {
+    /// The rows inside `r` of a selection `w` wide, so it can follow a transform.
+    pub(super) fn part(&self, r: IRect, w: u32) -> Vec<u8> {
+        let mut m = Vec::with_capacity((r.w() * r.h()) as usize);
+        for y in r.y0 as usize..r.y1 as usize {
+            m.extend_from_slice(&self.mask[y * w as usize + r.x0 as usize..y * w as usize + r.x1 as usize]);
+        }
+        m
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -292,6 +339,8 @@ pub enum Op {
     Depth { depth: Depth, texs: Vec<(u64, Tex, [i32; 2])> },
     /// The timeline: which drawing shows when.
     Anim(crate::anim::AnimState),
+    /// The layer comps.
+    Comps(Vec<super::comps::Comp>),
 }
 
 impl Op {
@@ -309,6 +358,8 @@ impl Op {
             Op::Depth { texs, .. } => texs.iter().map(|(_, t, _)| t.bytes()).sum(),
             Op::Fill { fill, .. } => fill.bytes(),
             Op::Source { tex: Some((t, _)), .. } => t.bytes(),
+            Op::Comps(l) => 64 + l.iter().map(|c| c.layers.len() as u64 * 48).sum::<u64>(),
+            Op::Style { style: Some(s), .. } => 64 + s.size(),
             Op::Assist { list } => 64 + list.len() as u64 * 36,
             _ => 64,
         }

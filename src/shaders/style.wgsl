@@ -21,7 +21,12 @@ struct U {
     grow: f32,
     // Blur radius on the reduced grid.
     radius: f32,
-    pad: vec2<f32>,
+    // Kind of bevel, or 1 for an inverted satin.
+    kind: u32,
+    // 1: the lit side of a bevel, 0 the dark one.
+    lit: u32,
+    // Where a bevel's light comes from, and how high its edge is in pixels.
+    light: vec4<f32>,
 };
 
 const SEED: u32 = 0u;
@@ -32,6 +37,10 @@ const BLUR_X: u32 = 1u;
 const BLUR_Y: u32 = 2u;
 const PLACE: u32 = 3u;
 const EDGE: u32 = 4u;
+const DEEP: u32 = 5u;
+const HEIGHT: u32 = 6u;
+const SHADE: u32 = 7u;
+const SATIN: u32 = 8u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -105,6 +114,26 @@ fn coarse(p: vec2<i32>) -> f32 {
     return textureLoad(blur, clamp(p, vec2(0), u.dim - 1), 0).r;
 }
 
+// The reduced grid at window position d, smoothed between its cells.
+fn level(d: vec2<i32>) -> f32 {
+    if (u.f == 1) { return coarse(d); }
+    let q = (vec2<f32>(d) + 0.5) / f32(u.f) - 0.5;
+    let b = vec2<i32>(floor(q));
+    let t = q - floor(q);
+    return mix(mix(coarse(b), coarse(b + vec2(1, 0)), t.x), mix(coarse(b + vec2(0, 1)), coarse(b + vec2(1, 1)), t.x), t.y);
+}
+
+// Mean distance to the edge in one cell of the reduced grid, at most the bevel's size.
+fn cell_dist(p: vec2<i32>) -> f32 {
+    var v = 0.0;
+    for (var j = 0; j < u.f; j++) {
+        for (var i = 0; i < u.f; i++) {
+            v += clamp(edge_dist(p * u.f + vec2(i, j)), 0.0, u.grow);
+        }
+    }
+    return v / f32(u.f * u.f);
+}
+
 @fragment
 fn fs_cover(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
@@ -131,14 +160,39 @@ fn fs_cover(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             v = v / sum;
         }
         case PLACE: {
-            let d = p + u.org - u.shift - u.win;
-            if (u.f == 1) {
-                v = coarse(d);
+            v = level(p + u.org - u.shift - u.win);
+        }
+        case SATIN: {
+            let d = p + u.org - u.win;
+            v = abs(level(d - u.shift) - level(d + u.shift));
+            if (u.kind == 1u) { v = 1.0 - v; }
+        }
+        // How deep inside the layer, in pixels.
+        case DEEP: { v = cell_dist(p); }
+        // The bevel's height, 0 to 1. Kinds: 0 outer, 1 inner, 2 emboss, 3 pillow emboss.
+        case HEIGHT: {
+            var d = 0.0;
+            if (u.kind != 0u) { d = coarse(p); }
+            if (u.kind != 1u) { d -= cell_dist(p); }
+            switch u.kind {
+                case 0u: { v = d / u.grow + 1.0; }
+                case 1u: { v = d / u.grow; }
+                case 2u: { v = d / u.grow + 0.5; }
+                default: { v = abs(d) * 2.0 / u.grow; }
+            }
+            v = clamp(v, 0.0, 1.0);
+        }
+        case SHADE: {
+            let d = p + u.org - u.win;
+            let s = u.f;
+            let g = vec2(level(d + vec2(s, 0)) - level(d - vec2(s, 0)), level(d + vec2(0, s)) - level(d - vec2(0, s))) * u.light.w / f32(2 * s);
+            let n = normalize(vec3(-g, 1.0));
+            // Flat ground is neither lit nor dark.
+            let k = dot(n, u.light.xyz) - u.light.z;
+            if (u.lit == 1u) {
+                v = clamp(k / max(1.0 - u.light.z, 0.05), 0.0, 1.0);
             } else {
-                let q = (vec2<f32>(d) + 0.5) / f32(u.f) - 0.5;
-                let b = vec2<i32>(floor(q));
-                let t = q - floor(q);
-                v = mix(mix(coarse(b), coarse(b + vec2(1, 0)), t.x), mix(coarse(b + vec2(0, 1)), coarse(b + vec2(1, 1)), t.x), t.y);
+                v = clamp(-k / max(u.light.z, 0.05), 0.0, 1.0);
             }
         }
         default: {

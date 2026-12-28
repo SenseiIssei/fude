@@ -106,6 +106,9 @@ pub struct App {
     /// The same for the layer style window, and the style copied last.
     pub style_old: Option<(u64, Option<crate::style::Style>)>,
     pub style_clip: Option<Box<crate::style::Style>>,
+    pub style_lib: crate::stylelib::Lib,
+    /// The documents around the object being edited, outermost first.
+    pub outer: Vec<crate::object::Outer>,
     /// The same for the fill window, and the pattern defined last (PNG data).
     pub fill_old: Option<crate::fillui::FillEdit>,
     pub pattern: Option<std::sync::Arc<[u8]>>,
@@ -347,6 +350,8 @@ impl App {
             adj_old: None,
             style_old: None,
             style_clip: None,
+            style_lib: Default::default(),
+            outer: Vec::new(),
             fill_old: None,
             pattern: None,
             files: None,

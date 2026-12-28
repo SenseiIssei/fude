@@ -13,7 +13,7 @@ fn tall_menu<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Marks a menu label as ticked; `item` draws the check mark.
-const TICK: &str = "\u{1}";
+pub(super) const TICK: &str = "\u{1}";
 
 impl App {
     /// A tooltip with the command's current key, so it follows any change in the
@@ -144,6 +144,7 @@ impl App {
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
+            self.item(ui, "Place as object...", "", Action::Object(crate::object::Cmd::Place));
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
@@ -248,6 +249,7 @@ impl App {
             }
             self.fill_menu(ui);
             self.style_menu(ui);
+            self.arrange_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();
@@ -255,6 +257,7 @@ impl App {
             self.item(ui, "Merge visible", "", Action::MergeVisible);
             self.item(ui, "Flatten image", "", Action::FlattenImage);
             ui.separator();
+            self.item(ui, "Select all layers", "Ctrl+Alt+A", Action::PickLayers);
             self.item(ui, "Group", "Ctrl+G", Action::GroupLayer);
             if group {
                 self.item(ui, "Ungroup", "Ctrl+Shift+G", Action::Ungroup);
@@ -283,7 +286,7 @@ impl App {
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
             let qm = if self.canvas.qm_on { format!("{TICK}Quick mask") } else { "    Quick mask".to_string() };
             self.item(ui, &qm, "Q", Action::QuickMask);
-            self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
+            self.item(ui, "Layer pixels", "Ctrl+click thumbnail", Action::SelectLayerPixels);
             self.item(ui, "Colour range...", "", Action::ColourRange);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
