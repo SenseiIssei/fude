@@ -157,7 +157,7 @@ impl LayerPipes {
 fn comp_module(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("composite"),
-        source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/composite.wgsl"), no_rich!()).into()),
+        source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/composite.wgsl"), no_rich!(), "fn filtered(below: vec4<f32>, to: vec4<f32>, k: f32) -> vec4<f32> { return below; }").into()),
     })
 }
 
@@ -849,11 +849,11 @@ impl Gpu {
 
     /// The composite pass for a layer's adjustment (None: any other layer).
     pub fn comp_for(&self, d: Depth, a: Option<&crate::adjust::Adjust>) -> &wgpu::RenderPipeline {
-        if a.is_none_or(|a| a.shade() < crate::rich::SHADE) {
+        if a.is_none_or(|a| a.shade() < crate::rich::SHADE && a.fx().is_none()) {
             return &self.pipes(d).comp;
         }
         self.rich_pipes[d as usize][0].get_or_init(|| {
-            let source = concat!(include_str!("shaders/composite.wgsl"), include_str!("shaders/adjust.wgsl"));
+            let source = concat!(include_str!("shaders/composite.wgsl"), include_str!("shaders/adjust.wgsl"), include_str!("shaders/filtered.wgsl"));
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite rich"), source: wgpu::ShaderSource::Wgsl(source.into()) });
             layer_pipeline(&self.device, "composite rich", &module, &[Some(&self.layouts.comp_u), Some(&self.layouts.comp_t)], d, true)
         })

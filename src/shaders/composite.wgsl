@@ -411,12 +411,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (k <= 0.0) {
             return below;
         }
-        var to = textureLoad(layer_tex, p - u.pad, 0);
-        if (u.mode != 0u && u.mode != 26u && to.a > 0.0 && below.a > 0.0) {
-            let c = unpremul(to);
-            to = vec4(((1.0 - below.a) * c + below.a * blend_rgb(u.mode, unit(unpremul(below)), unit(c))) * to.a, to.a);
-        }
-        return mix(below, to, k);
+        return filtered(below, textureLoad(layer_tex, p - u.pad, 0), k);
     }
     let atop = (u.flags & ATOP) != 0u;
     if (adjust || atop) {

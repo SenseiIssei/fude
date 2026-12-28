@@ -138,7 +138,7 @@ impl Canvas {
             let off = gpu.arena.push(&u);
             let bind = self.comp_bind(gpu, below, &band.view, base, lmask.map(|m| &m.view));
             let mut pass = gpu::load_pass(enc, target, "filter layer");
-            pass.set_pipeline(gpu.comp_for(self.depth, None));
+            pass.set_pipeline(gpu.comp_for(self.depth, layer.adjust.as_deref()));
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.set_scissor_rect(r.x0 as u32, r.y0 as u32, r.w(), r.h());
