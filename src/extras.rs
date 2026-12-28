@@ -12,6 +12,9 @@ pub struct Extras {
     pub style: Option<Style>,
     pub fill: Option<Fill>,
     pub source: Option<Source>,
+    /// Reading only: an adjustment of a kind older versions do not have. They find one that
+    /// comes close in the place adjustments always had.
+    pub adjust: Option<crate::adjust::Adjust>,
     /// The layer is cut out by a vector shape (Photoshop files only).
     pub shaped: bool,
     /// Effects of the style that follow the document's light direction (one bit each,
@@ -41,6 +44,18 @@ impl Extras {
         out
     }
 
+    /// `encode` with the settings of an adjustment layer older versions do not know.
+    pub fn encode_with(&self, a: Option<&crate::adjust::Adjust>) -> Vec<u8> {
+        let mut out = self.encode();
+        if let Some(a) = a.filter(|a| a.older().is_some()) {
+            let data = a.encode();
+            out.extend_from_slice(b"adjs");
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&data);
+        }
+        out
+    }
+
     /// Reads what `encode` wrote. Damaged or unknown blocks are left out.
     pub fn decode(mut b: &[u8]) -> Self {
         let mut e = Self::default();
@@ -51,6 +66,7 @@ impl Extras {
                 b"styl" => e.style = Style::decode(data),
                 b"fill" => e.fill = Fill::decode(data),
                 b"srce" => e.source = Source::decode(data),
+                b"adjs" => e.adjust = crate::adjust::Adjust::decode(data),
                 _ => {}
             }
             b = &b[8 + len..];

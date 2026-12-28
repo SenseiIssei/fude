@@ -113,6 +113,12 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Black and white | - | - | - | - |
 | New adjustment layer: Colour balance | - | - | - | - |
 | New adjustment layer: Photo filter | - | - | - | - |
+| New adjustment layer: Threshold | - | - | - | - |
+| New adjustment layer: Exposure | - | - | - | - |
+| New adjustment layer: Vibrance | - | - | - | - |
+| New adjustment layer: Channel mixer | - | - | - | - |
+| New adjustment layer: Selective colour | - | - | - | - |
+| New adjustment layer: Colour lookup | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
 | New fill layer: Colour | - | - | - | - |
 | New fill layer: Gradient | - | - | - | - |
@@ -202,6 +208,13 @@ The blend mode of the active layer.
 | Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
 | Colour balance | Ctrl+B | Ctrl+B | Ctrl+B | Ctrl+B |
 | Photo filter | - | - | - | - |
+| Black and white mix | Ctrl+Alt+Shift+B | - | Ctrl+Alt+Shift+B | Ctrl+Alt+Shift+B |
+| Threshold | - | - | - | - |
+| Exposure | - | - | - | - |
+| Vibrance | - | - | - | - |
+| Channel mixer | - | - | - | - |
+| Selective colour | - | - | - | - |
+| Colour lookup | - | - | - | - |
 | Curves | Ctrl+M | Ctrl+M | Ctrl+M | Ctrl+M |
 | Hue / saturation | Ctrl+U | Ctrl+U (HSV adjustment) | Ctrl+U | Ctrl+U |
 | Brightness / contrast | - | - | - | - |

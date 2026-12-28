@@ -172,7 +172,7 @@ impl App {
         keep
     }
 
-    /// Colour balance or photo filter.
+    /// Colour balance, photo filter and the kinds of rich.rs.
     pub(super) fn tint_dialog(&mut self, ctx: &egui::Context, a: &mut crate::adjust::Adjust, preview: &mut bool) -> bool {
         let mut keep = true;
         let hint = if self.canvas.sel.is_some() && self.adj_old.is_none() { "Applies inside the selection" } else { "" };
@@ -225,7 +225,6 @@ impl App {
     pub(super) fn filter_dialog(&mut self, ctx: &egui::Context, kind: &mut FilterKind, [a, b, c]: [&mut f32; 3], preview: &mut bool) -> bool {
         let mut keep = true;
         let title = match kind {
-            FilterKind::HueSat => "Hue / Saturation",
             FilterKind::BrightContrast => "Brightness / Contrast",
             FilterKind::Blur => "Gaussian blur",
             FilterKind::Posterize => "Posterize",
@@ -243,11 +242,6 @@ impl App {
                 changed |= ui.add(egui::Slider::new(v, r).text(t).max_decimals(1)).changed();
             };
             match kind {
-                FilterKind::HueSat => {
-                    s(ui, a, -180.0..=180.0, "Hue");
-                    s(ui, b, -100.0..=100.0, "Saturation");
-                    s(ui, c, -100.0..=100.0, "Lightness");
-                }
                 FilterKind::BrightContrast => {
                     s(ui, a, -100.0..=100.0, "Brightness");
                     s(ui, b, -100.0..=100.0, "Contrast");

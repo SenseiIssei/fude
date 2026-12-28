@@ -1,6 +1,7 @@
 //! Colour balance and photo filter: the sums behind their tables and their window. Both
 //! work as adjustment layers (adjust.rs) and on a layer's pixels. Each is a table per
-//! channel; "Keep brightness" puts the brightness back afterwards in the shader.
+//! channel; "Keep brightness" puts the brightness back afterwards in the shader. The window
+//! also serves the kinds in rich.rs (their rows are in richui.rs).
 
 use egui::{Align2, Context, Ui};
 
@@ -66,10 +67,10 @@ pub fn window(ctx: &Context, a: &mut Adjust, fg: [f32; 3], hint: &str) -> (Btn, 
     let title = a.name();
     let (closed, b) = crate::ui::tool_dialog(ctx, "tint", title, 340.0, Align2::CENTER_TOP, egui::vec2(0.0, 70.0), true, |ui| {
         ui.spacing_mut().slider_width = 170.0;
-        match a {
+        match &mut *a {
             Adjust::ColourBalance { v, keep } => changed |= balance_rows(ui, v, keep),
             Adjust::PhotoFilter { color, density, keep } => changed |= filter_rows(ui, color, density, keep, fg),
-            _ => {}
+            a => changed |= crate::richui::rows(ui, a, fg),
         }
         if !hint.is_empty() {
             theme::hint(ui, hint);

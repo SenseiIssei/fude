@@ -219,10 +219,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
             out = acc / f32(k * k);
         }
-        case 14u: { // gradient map: brightness picks a colour from the table
+        case 14u: { // gradient map: brightness picks a colour from the table, whose steps
+            // stay sharp when params.x is set (threshold)
             if (c.a > 0.0) {
                 let y = dot(clamp(c.rgb / c.a, vec3(0.0), vec3(1.0)), vec3(0.299, 0.587, 0.114));
-                let rgb = look(y);
+                var rgb = look(y);
+                if (f.params.x > 0.5) { rgb = textureLoad(lut, vec2(i32(y * 255.0 + 0.5), 0), 0).rgb; }
                 out = vec4(rgb * c.a, c.a);
             }
         }
@@ -249,6 +251,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let e = load_or_clear(src, q0 + vec2(1, 1));
                 out = mix(mix(a, b, w.x), mix(cc, e, w.x), w.y);
             }
+        }
+        case 16u: { // adjust.wgsl, params.x says which
+            if (c.a > 0.0) { out = vec4(rich(i32(f.params.x), c.rgb / c.a, lut) * c.a, c.a); }
         }
         default: {}
     }

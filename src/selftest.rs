@@ -17,6 +17,7 @@ mod color;
 mod depth;
 mod files;
 mod fills;
+mod filters;
 mod lapse;
 mod lapsefuzz;
 mod linked;
@@ -42,7 +43,7 @@ fn set_frame_size(w: u32, h: u32) {
 
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
 // documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
-// shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together. The parts need nothing
+// shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together, 10 adjustments and filters. The parts need nothing
 // from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -301,6 +302,9 @@ impl App {
         }
         if part(8) {
             self.seams(dir, &mut r, &mut check);
+        }
+        if part(10) {
+            self.filter_checks(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -1581,7 +1585,7 @@ impl App {
                 ("feather", Some(A::SelModifyDialog(2))),
                 ("levels", Some(A::LevelsDialog)),
                 ("curves", Some(A::CurvesDialog)),
-                ("hue-sat", Some(A::Filter(FilterKind::HueSat))),
+                ("hue-sat", Some(A::Tint(2))),
                 ("blur", Some(A::Filter(FilterKind::Blur))),
                 ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
                 ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),

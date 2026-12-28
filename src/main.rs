@@ -58,6 +58,8 @@ mod patch;
 mod patchmatch;
 mod pen;
 mod quickmask;
+mod rich;
+mod richui;
 mod selhist;
 mod source;
 mod splitview;
@@ -117,7 +119,7 @@ fn parse_args() -> Args {
         match arg.to_str() {
             Some("--version" | "-V") => a.version = true,
             Some("--selftest") => a.selftest = it.next().map(Into::into),
-            // Only one part of the self test (1 to 8); the parts can run at the same time.
+            // Only one part of the self test (numbers in selftest.rs); the parts can run at the same time.
             Some("--part") => selftest::set_part(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0)),
             Some("--depth") => selftest::set_depth(it.next().and_then(|v| v.to_str()?.parse().ok()).unwrap_or(8)),
             #[cfg(feature = "demo")]

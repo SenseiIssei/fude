@@ -13,8 +13,9 @@ struct U {
     // Document position of the clipping base's texture.
     clip_off: vec2<i32>,
     // x: how an adjustment layer (ADJUST) uses its table: 0 per channel, 1 by
-    // brightness, 2 hue / saturation / lightness from color.yzw. y: 1 when the table
-    // has steps that must not be smoothed (posterize).
+    // brightness, 2 hue / saturation / lightness from color.yzw, 3 per channel with the
+    // brightness from before, 4 and up adjust.wgsl. y: 1 when the table has steps that
+    // must not be smoothed (posterize).
     pad: vec2<i32>,
 };
 
@@ -412,7 +413,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cb = unpremul(below);
         var cs = u.color.rgb;
-        if (adjust) { cs = adjusted(unit(cb)); }
+        if (adjust) {
+            // The kinds from 4 on need more than a table (adjust.wgsl).
+            if (u.pad.x >= 4) { cs = rich(u.pad.x, cb, layer_tex); } else { cs = adjusted(unit(cb)); }
+        }
         if (u.mode != 0u && u.mode != 26u) {
             cs = blend_rgb(u.mode, unit(cb), unit(cs));
         }

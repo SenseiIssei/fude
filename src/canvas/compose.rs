@@ -167,6 +167,7 @@ impl Canvas {
         for (k, node) in nodes.iter().enumerate() {
             let target = k % 2;
             let below = 1 - target;
+            let mut adjust = None;
             let (src, base, mut u, lmask) = match node {
                 Node::Layer(li) | Node::Fx(li, _) => {
                     let layer = &self.layers[*li];
@@ -205,6 +206,7 @@ impl Canvas {
                         u.pad = [a.shade(), a.steps() as i32];
                         let [h, s, l] = a.hsl();
                         u.color[1..4].copy_from_slice(&[h, s, l]);
+                        adjust = Some(&**a);
                     }
                     (view, base, u, lmask.map(|m| &m.view))
                 }
@@ -248,7 +250,7 @@ impl Canvas {
             let off = gpu.arena.push(&u);
             let bind = self.comp_bind(gpu, &pair[below].view, src, base, lmask);
             let mut pass = gpu::load_pass(enc, &pair[target].view, "composite");
-            pass.set_pipeline(&gpu.pipes(self.depth).comp);
+            pass.set_pipeline(gpu.comp_for(self.depth, adjust));
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.set_scissor_rect(region.x0 as u32, region.y0 as u32, region.w(), region.h());

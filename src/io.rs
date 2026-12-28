@@ -224,7 +224,7 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
-        let extra = l.extra.encode();
+        let extra = l.extra.encode_with(l.adjust.as_ref());
         if l.group {
             out.extend_from_slice(&0u32.to_le_bytes());
             out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
@@ -232,7 +232,7 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
             continue;
         }
         if let Some(a) = &l.adjust {
-            let b = a.encode();
+            let b = a.older().as_ref().unwrap_or(a).encode();
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
             out.extend_from_slice(&b);
         } else if l.rgba.is_empty() {
@@ -376,6 +376,9 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
             extra = crate::extras::Extras::decode(&bytes[start..end]);
             c.set_position(end as u64);
+            if let Some(a) = extra.adjust.take().filter(|_| adjust.is_some()) {
+                adjust = Some(a);
+            }
         }
         layers.push(LayerData {
             extra,

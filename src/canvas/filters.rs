@@ -26,7 +26,7 @@ impl Canvas {
             ],
         });
         let mut pass = gpu::load_pass(enc, dst, "filter");
-        pass.set_pipeline(&gpu.pipes(self.depth).filter);
+        pass.set_pipeline(if u.mode == 16 { gpu.rich_filter(self.depth) } else { &gpu.pipes(self.depth).filter });
         pass.set_bind_group(0, &bind, &[off]);
         pass.draw(0..3, 0..1);
     }
@@ -83,7 +83,8 @@ impl Canvas {
                     }
                     Filter::Noise { amount, mono, seed } => FilterUniform { mode: 11, params: [amount, mono as u32 as f32, seed, 0.0], ..base },
                     Filter::Pixelate { size } => FilterUniform { mode: 13, params: [size, 0.0, 0.0, 0.0], ..base },
-                    Filter::GradientMap => FilterUniform { mode: 14, ..base },
+                    Filter::GradientMap { steps } => FilterUniform { mode: 14, params: [steps as u8 as f32, 0.0, 0.0, 0.0], ..base },
+                    Filter::Rich { shade } => FilterUniform { mode: 16, params: [shade as f32, 0.0, 0.0, 0.0], ..base },
                     Filter::Liquify { cell } => FilterUniform { mode: 15, params: [cell, 0.0, 0.0, 0.0], ..base },
                     Filter::Blur { .. } | Filter::Unsharp { .. } => unreachable!(),
                 };
@@ -140,6 +141,11 @@ impl Canvas {
         if let Some(t) = &self.lut {
             gpu.write_raw(&t.texture, 0, 0, 256, 1, &self.depth.pack(rgba));
         }
+    }
+
+    /// Puts an adjustment's table or settings where the filters read them.
+    pub fn set_adjust_lut(&mut self, gpu: &Gpu, a: &crate::adjust::Adjust) {
+        self.lut = Some(a.upload(gpu, self.depth, self.lut.take()));
     }
 
     pub fn apply_filter(&mut self, gpu: &mut Gpu, f: Filter, label: &'static str) {

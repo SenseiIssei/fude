@@ -212,11 +212,20 @@ impl App {
             ui.menu_button("Adjustments", |ui| {
                 self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
                 self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
-                self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
-                self.item(ui, "Photo filter...", "", Action::Tint(9));
-                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
                 self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
+                self.item(ui, "Exposure...", "", Action::Tint(11));
+                ui.separator();
+                self.item(ui, "Vibrance...", "", Action::Tint(12));
+                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Tint(2));
+                self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
+                self.item(ui, "Black and white...", "", Action::Tint(7));
+                self.item(ui, "Photo filter...", "", Action::Tint(9));
+                self.item(ui, "Channel mixer...", "", Action::Tint(13));
+                self.item(ui, "Selective colour...", "", Action::Tint(14));
+                self.item(ui, "Colour lookup...", "", Action::Tint(15));
+                ui.separator();
                 self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
+                self.item(ui, "Threshold...", "", Action::Tint(10));
                 self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
                 ui.separator();
                 self.item(ui, "Invert", "Ctrl+I", Action::Invert);

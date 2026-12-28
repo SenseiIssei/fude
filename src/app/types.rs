@@ -151,7 +151,6 @@ impl Grab {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
-    HueSat,
     BrightContrast,
     Blur,
     Posterize,
@@ -204,7 +203,7 @@ pub enum Dialog {
     Levels { v: [f32; 5], hist: Vec<u32> },
     /// The liquify window; its state lives in `App::liquify`.
     Liquify,
-    /// Colour balance or photo filter.
+    /// Colour balance, photo filter and the other adjustments tint.rs has a window for.
     Tint(crate::adjust::Adjust),
     /// The layer style window: the settings shown and the effect picked.
     Style { set: Box<crate::style::Style>, sel: usize },
@@ -295,7 +294,8 @@ pub enum Action {
     ToggleStyle,
     RasterizeStyle,
     CurvesDialog,
-    /// Colour balance or photo filter on the layer's pixels, by its place in `adjust::KINDS`.
+    /// An adjustment with a window in tint.rs on the layer's pixels, by its place in
+    /// `adjust::KINDS`.
     Tint(u8),
     ToggleClip,
     /// Blend mode of the active layer, by index, and one step on or back in the menu.

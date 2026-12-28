@@ -1,8 +1,12 @@
 //! Adjustment layers in PSD files: fude's settings to and from Photoshop's tagged blocks
-//! (levl, curv, hue2, brit, nvrt, post, grdm, blwh, blnc, phfl; thrs is read as a gradient map).
-//! All numbers are big endian.
+//! (levl, curv, hue2, brit, nvrt, post, grdm, blwh, blnc, phfl, thrs, expA, vibA, mixr, selc,
+//! clrL). All numbers are big endian.
+
+use std::sync::Arc;
 
 use crate::adjust::Adjust;
+use crate::descriptor;
+use crate::rich::{hsl, Cube, HueRange, Rich, HUES, LUMA_MIX};
 
 /// What a layer record said about being an adjustment layer.
 pub enum Found {
@@ -12,12 +16,8 @@ pub enum Found {
     Unknown(&'static str),
 }
 
-/// Photoshop's hue ranges (falloff start, start, end, falloff end) for reds to magentas.
-const HUES: [[i16; 4]; 6] = [[315, 345, 15, 45], [15, 45, 75, 105], [75, 105, 135, 165], [135, 165, 195, 225], [195, 225, 255, 285], [255, 285, 315, 345]];
-
-/// Black and white with these shares of red, yellow, green, cyan, blue and magenta is
-/// exactly the brightness fude uses (0.3, 0.59, 0.11).
-const LUMA_MIX: [(&[u8; 4], i32); 6] = [(b"Rd  ", 30), (b"Yllw", 89), (b"Grn ", 59), (b"Cyn ", 70), (b"Bl  ", 11), (b"Mgnt", 41)];
+/// The shares of a black and white layer, in the order of `LUMA_MIX`.
+const MIX_KEYS: [&[u8; 4]; 6] = [b"Rd  ", b"Yllw", b"Grn ", b"Cyn ", b"Bl  ", b"Mgnt"];
 
 #[derive(Default)]
 struct W(Vec<u8>);
@@ -38,11 +38,6 @@ impl W {
     fn raw(&mut self, b: &[u8]) {
         self.0.extend_from_slice(b);
     }
-    /// A descriptor key: four letters, or a length and a longer name.
-    fn key(&mut self, k: &[u8]) {
-        self.u32(if k.len() == 4 { 0 } else { k.len() as u32 });
-        self.raw(k);
-    }
 }
 
 /// Curve points as Photoshop holds them: 2 to 19 of them, (output, input) in whole steps.
@@ -56,6 +51,48 @@ fn curve_points(pts: &[[f32; 2]]) -> Vec<(u16, u16)> {
     p.sort_by_key(|p| p.1);
     p.dedup_by_key(|p| p.1);
     if p.len() < 2 { vec![(0, 0), (255, 255)] } else { p }
+}
+
+fn black_white(mix: &[f32; 6], tint: Option<[f32; 3]>) -> Vec<u8> {
+    let mut d = descriptor::W::default();
+    d.u32(16);
+    d.head("null", 9 + tint.is_some() as u32);
+    for (k, v) in MIX_KEYS.iter().zip(mix) {
+        d.long(&String::from_utf8_lossy(*k), v.round() as i32);
+    }
+    d.flag("useTint", tint.is_some());
+    if let Some(c) = tint {
+        d.item("tintColor", b"Objc");
+        d.rgb(c);
+    }
+    d.long("bwPresetKind", 1);
+    d.text("blackAndWhitePresetFileName", "");
+    d.0
+}
+
+/// A colour lookup: the .cube file itself is inside. (Photoshop also keeps a profile it
+/// makes from it, which this leaves out.)
+fn lookup(c: Option<&Cube>) -> Vec<u8> {
+    let mut d = descriptor::W::default();
+    d.0.extend_from_slice(&1u16.to_be_bytes());
+    d.u32(16);
+    let Some(c) = c else {
+        d.head("null", 0);
+        return d.0;
+    };
+    let text = c.text();
+    d.head("null", 8);
+    d.choice("lookupType", "colorLookupType", "3DLUT");
+    d.text("Nm  ", &c.name);
+    d.flag("Dthr", true);
+    d.choice("LUTFormat", "LUTFormatType", "LUTFormatCUBE");
+    d.choice("dataOrder", "colorLookupOrder", "rgbOrder");
+    d.choice("tableOrder", "colorLookupOrder", "bgrOrder");
+    d.item("LUT3DFileData", b"tdta");
+    d.u32(text.len() as u32);
+    d.0.extend_from_slice(text.as_bytes());
+    d.text("LUT3DFileName", &c.name);
+    d.0
 }
 
 /// The tagged block for an adjustment: its key and data.
@@ -104,7 +141,7 @@ pub fn encode(a: &Adjust) -> (&'static [u8; 4], Vec<u8>) {
             w.i16s(&[0.0, 25.0, 0.0]); // colorize, switched off
             w.i16s(v);
             for r in HUES {
-                w.i16s(&r.map(f32::from));
+                w.i16s(&r);
                 w.i16s(&[0.0; 3]);
             }
             b"hue2"
@@ -158,27 +195,63 @@ pub fn encode(a: &Adjust) -> (&'static [u8; 4], Vec<u8>) {
             b"grdm"
         }
         Adjust::BlackWhite => {
-            w.u32(16);
-            w.u32(1);
-            w.u16(0);
-            w.key(b"null");
-            w.u32(9);
-            for (k, v) in LUMA_MIX {
-                w.key(k);
-                w.raw(b"long");
-                w.u32(v as u32);
-            }
-            w.key(b"useTint");
-            w.raw(b"bool\0");
-            w.key(b"bwPresetKind");
-            w.raw(b"long");
-            w.u32(1);
-            w.key(b"blackAndWhitePresetFileName");
-            w.raw(b"TEXT");
-            w.u32(1);
-            w.u16(0);
+            w.0 = black_white(&LUMA_MIX, None);
             b"blwh"
         }
+        Adjust::Threshold(t) => {
+            w.u16(t.round().clamp(1.0, 255.0) as u16);
+            w.u16(0);
+            b"thrs"
+        }
+        Adjust::Rich(r) => match &**r {
+            Rich::Exposure(v) => {
+                w.u16(1);
+                v.iter().for_each(|v| w.raw(&v.to_be_bytes()));
+                b"expA"
+            }
+            Rich::Vibrance([v, s]) => {
+                let mut d = descriptor::W::default();
+                d.u32(16);
+                d.head("null", 2);
+                d.long("vibrance", v.round() as i32);
+                d.long("Strt", s.round() as i32);
+                w.0 = d.0;
+                b"vibA"
+            }
+            Rich::Mixer { rows, mono } => {
+                w.u16s(&[1, *mono as u16]);
+                // Grey is a set of its own, the first one when it is the only one.
+                for r in if *mono { [rows[0], [0.0; 4], [0.0; 4], [0.0; 4]] } else { [rows[0], rows[1], rows[2], [40.0, 40.0, 20.0, 0.0]] } {
+                    w.i16s(&[r[0], r[1], r[2], 0.0, r[3]]);
+                }
+                b"mixr"
+            }
+            Rich::Selective { v, absolute } => {
+                w.u16s(&[1, *absolute as u16]);
+                w.raw(&[0; 8]);
+                v.iter().for_each(|r| w.i16s(r));
+                b"selc"
+            }
+            Rich::BlackWhite { mix, tint } => {
+                w.0 = black_white(mix, *tint);
+                b"blwh"
+            }
+            Rich::Hue { all, colorize, tint, ranges } => {
+                w.u16(2);
+                w.raw(&[*colorize as u8, 0]);
+                w.i16s(tint);
+                w.i16s(all);
+                for r in ranges {
+                    w.i16s(&r.at);
+                    w.i16s(&r.v);
+                }
+                b"hue2"
+            }
+            Rich::Lookup(c) => {
+                w.0 = lookup(c.as_deref());
+                b"clrL"
+            }
+        },
         Adjust::ColourBalance { v, keep } => {
             w.i16s(v);
             w.raw(&[*keep as u8, 0]);
@@ -308,24 +381,95 @@ fn hue(d: &[u8]) -> Option<(Adjust, Option<&'static str>)> {
     r.u8()?;
     let mut three = || Some([r.i16()?, r.i16()?, r.i16()?]);
     let (tint, main) = (three()?, three()?);
-    if colorize {
-        let [h, s, l] = tint;
-        let mid = hsl(h / 360.0, s / 100.0, 0.5);
-        let shade = |c: [f32; 3]| c.map(|v| if l > 0.0 { v + (1.0 - v) * l / 100.0 } else { v * (1.0 + l / 100.0) });
-        let stops = vec![(0.0, shade([0.0; 3])), (0.5, shade(mid)), (1.0, shade([1.0; 3]))];
-        return Some((Adjust::GradientMap { preset: 0, reverse: false, stops }, Some("colorize became a gradient map")));
+    let three = |v: [f32; 3]| [v[0].clamp(-360.0, 360.0), v[1].clamp(-100.0, 100.0), v[2].clamp(-100.0, 100.0)];
+    let mut ranges = HUES.map(|at| HueRange { at, v: [0.0; 3] });
+    // A file may end before the ranges: then they are not used.
+    for g in &mut ranges {
+        let (Some(a), Some(b), Some(c), Some(d)) = (r.i16(), r.i16(), r.i16(), r.i16()) else { break };
+        let (Some(h), Some(s), Some(l)) = (r.i16(), r.i16(), r.i16()) else { break };
+        *g = HueRange { at: [a, b, c, d].map(|v| v.rem_euclid(360.0)), v: three([h, s, l]) };
     }
-    let ranges = r.0.chunks_exact(14).take(6).any(|c| c[8..].iter().any(|&b| b != 0));
-    let v = [main[0].clamp(-180.0, 180.0), main[1].clamp(-100.0, 100.0), main[2].clamp(-100.0, 100.0)];
-    Some((Adjust::HueSat(v), ranges.then_some("hue settings for single colours left out")))
+    let main = three(main);
+    let mut a = Rich::Hue { all: [main[0].clamp(-180.0, 180.0), main[1], main[2]], colorize, tint: three(tint), ranges };
+    // What colorize keeps for later does not matter while it is off.
+    if let (Adjust::HueSat(_), Rich::Hue { tint, .. }) = (a.clone().simple(), &mut a) {
+        *tint = [0.0, 25.0, 0.0];
+    }
+    Some((a.simple(), None))
 }
 
-fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
-    let a = s * l.min(1.0 - l);
-    [0.0, 8.0, 4.0].map(|n| {
-        let k = (n + h.rem_euclid(1.0) * 12.0) % 12.0;
-        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-    })
+fn exposure(d: &[u8]) -> Option<Adjust> {
+    let mut r = R(d);
+    r.u16()?;
+    let mut f = || r.u32().map(f32::from_bits).filter(|v| v.is_finite());
+    Some(Adjust::Rich(Box::new(Rich::Exposure([f()?.clamp(-20.0, 20.0), f()?.clamp(-0.5, 0.5), f()?.clamp(0.01, 9.99)]))))
+}
+
+/// The descriptor of a block that starts with its version.
+fn object(d: &[u8]) -> Option<descriptor::Val> {
+    let mut r = descriptor::R(d);
+    r.u32()?;
+    r.object(0)
+}
+
+fn vibrance(d: &[u8]) -> Option<Adjust> {
+    let v = object(d)?;
+    let get = |k| v.num(k).unwrap_or(0.0).clamp(-100.0, 100.0);
+    Some(Adjust::Rich(Box::new(Rich::Vibrance([get("vibrance"), get("Strt")]))))
+}
+
+fn mixer(d: &[u8]) -> Option<Adjust> {
+    let mut r = R(d);
+    r.u16()?;
+    let mono = r.u16()? != 0;
+    let mut rows = [[100.0, 0.0, 0.0, 0.0], [0.0, 100.0, 0.0, 0.0], [0.0, 0.0, 100.0, 0.0]];
+    for row in rows.iter_mut().take(if mono { 1 } else { 3 }) {
+        let v = [r.i16()?, r.i16()?, r.i16()?, r.i16()?, r.i16()?];
+        *row = [v[0], v[1], v[2], v[4]].map(|v| v.clamp(-200.0, 200.0));
+    }
+    Some(Adjust::Rich(Box::new(Rich::Mixer { rows, mono })))
+}
+
+fn selective(d: &[u8]) -> Option<Adjust> {
+    let mut r = R(d);
+    r.u16()?;
+    let absolute = r.u16()? != 0;
+    r.take(8)?;
+    let mut v = [[0.0; 4]; 9];
+    for x in v.as_flattened_mut() {
+        *x = r.i16()?.clamp(-100.0, 100.0);
+    }
+    Some(Adjust::Rich(Box::new(Rich::Selective { v, absolute })))
+}
+
+fn read_black_white(d: &[u8]) -> Option<Adjust> {
+    let v = object(d)?;
+    let mut mix = LUMA_MIX;
+    for (k, x) in MIX_KEYS.iter().zip(&mut mix) {
+        *x = v.num(&String::from_utf8_lossy(*k))?.clamp(-300.0, 300.0);
+    }
+    let tint = v.get("tintColor").filter(|_| v.flag("useTint") == Some(true)).and_then(descriptor::rgb);
+    Some(Rich::BlackWhite { mix, tint }.simple())
+}
+
+fn read_lookup(d: &[u8]) -> Option<Adjust> {
+    let find = |key: &[u8]| {
+        let i = d.windows(key.len()).position(|w| w == key)?;
+        let mut r = R(&d[i + key.len()..]);
+        let n = r.u32()? as usize;
+        r.take(n)
+    };
+    // Only .cube files; the others Photoshop takes (3DL, LOOK, profiles) have forms of their own.
+    let text = find(b"LUT3DFileDatatdta")?;
+    let name = object(d.get(2..)?).and_then(|_| {
+        let i = d.windows(8).position(|w| w == b"Nm  TEXT")?;
+        let mut r = R(&d[i + 8..]);
+        let n = r.u32()? as usize;
+        let s: Vec<u16> = r.take(n.checked_mul(2)?)?.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).take_while(|&c| c != 0).collect();
+        Some(String::from_utf16_lossy(&s))
+    });
+    let c = Cube::read(&name.unwrap_or_else(|| "Colour lookup".into()), text).ok()?;
+    Some(Adjust::Rich(Box::new(Rich::Lookup(Some(Arc::new(c))))))
 }
 
 /// A colour as Photoshop's files hold it: the number of its colour space, then four values.
@@ -425,24 +569,16 @@ pub fn decode(key: &[u8; 4], d: &[u8], gray: bool, before: Option<&Found>) -> Op
         }
         b"nvrt" => Some(Found::Yes(Adjust::Invert, None)),
         b"post" => ok(R(d).u16().map(|n| Adjust::Posterize((n as f32).clamp(2.0, 255.0))), "posterize"),
-        b"thrs" => {
-            // Black below the value, white from it on.
-            let t = R(d).u16()?.clamp(1, 255) as f32 / 255.0;
-            let stops = vec![(0.0, [0.0; 3]), (t - 0.6 / 255.0, [0.0; 3]), (t - 0.4 / 255.0, [1.0; 3]), (1.0, [1.0; 3])];
-            Some(Found::Yes(Adjust::GradientMap { preset: 0, reverse: false, stops }, Some("threshold became a gradient map")))
-        }
+        b"thrs" => ok(R(d).u16().map(|t| Adjust::Threshold(t.clamp(1, 255) as f32)), "threshold"),
         b"grdm" => ok(gradient(d), "gradient map"),
-        b"blwh" => {
-            let same = LUMA_MIX.iter().all(|(k, v)| long(d, k) == Some(*v));
-            Some(Found::Yes(Adjust::BlackWhite, (!same).then_some("black and white uses fude's own mix")))
-        }
+        b"blwh" => ok(read_black_white(d), "black and white"),
         b"blnc" => ok(balance(d), "colour balance"),
-        b"mixr" => Some(Found::Unknown("channel mixer")),
-        b"selc" => Some(Found::Unknown("selective colour")),
+        b"mixr" => ok(mixer(d), "channel mixer"),
+        b"selc" => ok(selective(d), "selective colour"),
         b"phfl" => ok(photo_filter(d), "photo filter"),
-        b"expA" => Some(Found::Unknown("exposure")),
-        b"vibA" => Some(Found::Unknown("vibrance")),
-        b"clrL" => Some(Found::Unknown("colour lookup")),
+        b"expA" => ok(exposure(d), "exposure"),
+        b"vibA" => ok(vibrance(d), "vibrance"),
+        b"clrL" => ok(read_lookup(d), "colour lookup"),
         b"hue " => Some(Found::Unknown("old hue / saturation")),
         _ => None,
     }
@@ -474,7 +610,18 @@ mod tests {
             Adjust::BlackWhite,
             Adjust::ColourBalance { v: [-4.0, 2.0, -5.0, 10.0, 4.0, -9.0, 100.0, -100.0, 0.0], keep: false },
             Adjust::PhotoFilter { color: [1.0, 0.2, 0.0], density: 25.0, keep: true },
+            Adjust::Threshold(100.0),
         ] {
+            assert_eq!(back(&a), a);
+        }
+        for r in crate::rich::samples().into_iter().filter(|r| *r != Rich::Lookup(None)) {
+            // The rows a grey mixer does not use are not in the file, nor is a tint finer than 8 bit.
+            let mut a = Adjust::Rich(Box::new(r));
+            if let Adjust::Rich(r) = &mut a {
+                if let Rich::BlackWhite { tint: Some(c), .. } = &mut **r {
+                    *c = c.map(|v| (v * 255.0).round() / 255.0);
+                }
+            }
             assert_eq!(back(&a), a);
         }
         let a = Adjust::GradientMap { preset: 3, reverse: true, stops: vec![(0.0, [0.1, 0.2, 0.3]), (0.4, [1.0, 0.0, 0.5]), (1.0, [0.9, 0.8, 0.7])] };
@@ -485,7 +632,7 @@ mod tests {
     fn sizes_match_the_format() {
         let len = |k| encode(&Adjust::new(k, [0.0; 3], [1.0; 3])).1.len();
         assert_eq!((len(0), len(2), len(3), len(4), len(5)), (292, 100, 8, 0, 4));
-        assert_eq!((len(8), len(9)), (20, 20));
+        assert_eq!((len(8), len(9), len(10), len(11), len(13), len(14)), (20, 20, 4, 16, 44, 84));
         // Two colour stops of 20 bytes, two opacity stops of 10.
         assert_eq!(len(6), (4 + 4 + 10 + 2 + 40 + 2 + 20 + 6 + 32 + 2usize).next_multiple_of(4));
     }
@@ -521,11 +668,12 @@ mod tests {
 
     #[test]
     fn threshold_and_damage() {
-        let Some(Found::Yes(a, Some(_))) = decode(b"thrs", &[0, 128, 0, 0], false, None) else { panic!() };
+        let Some(Found::Yes(a, None)) = decode(b"thrs", &[0, 128, 0, 0], false, None) else { panic!() };
         let t = a.table_8();
         assert_eq!((t[127 * 4], t[128 * 4]), (0, 255));
-        for k in 0..crate::adjust::KINDS.len() {
-            let (key, d) = encode(&Adjust::new(k, [0.0; 3], [1.0; 3]));
+        let all = (0..crate::adjust::KINDS.len()).map(|k| Adjust::new(k, [0.0; 3], [1.0; 3]));
+        for a in all.chain(crate::rich::samples().into_iter().map(|r| Adjust::Rich(Box::new(r)))) {
+            let (key, d) = encode(&a);
             for n in 0..d.len() {
                 let _ = decode(key, &d[..n], false, None);
             }

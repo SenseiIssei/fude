@@ -27,8 +27,7 @@ impl App {
             Dialog::Levels { v, .. } => Adjust::Levels(*v),
             Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
             Dialog::Tint(a) => a.clone(),
-            Dialog::Filter { kind, a, b, c } => match kind {
-                FilterKind::HueSat => Adjust::HueSat([*a, *b, *c]),
+            Dialog::Filter { kind, a, b, .. } => match kind {
                 FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
                 FilterKind::Posterize => Adjust::Posterize(a.round()),
                 FilterKind::GradientMap => {
@@ -70,12 +69,11 @@ impl App {
         self.dialog = match &a {
             Adjust::Levels(v) => Dialog::Levels { v: *v, hist: hist() },
             Adjust::Curves(c) => Dialog::Curves { pts: (**c).clone(), ch: 0, drag: None, hist: hist() },
-            Adjust::HueSat([h, s, l]) => Dialog::Filter { kind: FilterKind::HueSat, a: *h, b: *s, c: *l },
             Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
             Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
             Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
-            Adjust::ColourBalance { .. } | Adjust::PhotoFilter { .. } => Dialog::Tint(a.clone()),
-            Adjust::Invert | Adjust::BlackWhite => return,
+            Adjust::Invert => return,
+            _ => Dialog::Tint(a.clone()),
         };
         self.adj_old = Some((id, a));
     }
@@ -160,9 +158,18 @@ impl App {
             return;
         }
         if let Dialog::Tint(a) = &self.dialog {
-            let (table, keep) = (a.table(self.canvas.depth), a.shade() == crate::adjust::SHADE_KEEP);
-            self.canvas.set_lut(&self.gpu, &table);
-            self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep });
+            use crate::adjust::{SHADE_CHANNELS, SHADE_HSL, SHADE_KEEP, SHADE_LUMA};
+            self.canvas.set_adjust_lut(&self.gpu, a);
+            let f = match a.shade() {
+                s @ (SHADE_CHANNELS | SHADE_KEEP) => Filter::Lut { keep: s == SHADE_KEEP },
+                SHADE_LUMA => Filter::GradientMap { steps: a.steps() },
+                SHADE_HSL => {
+                    let [hue, sat, light] = a.hsl();
+                    Filter::HueSat { hue, sat, light }
+                }
+                shade => Filter::Rich { shade },
+            };
+            self.canvas.preview_filter(&mut self.gpu, f);
             return;
         }
         let fine = self.canvas.depth != Depth::U8;
@@ -190,7 +197,7 @@ impl App {
             };
             let lut = raster::gradient_table(&stops, b > 0.5);
             self.canvas.set_lut(&self.gpu, &lut);
-            self.canvas.preview_filter(&mut self.gpu, Filter::GradientMap);
+            self.canvas.preview_filter(&mut self.gpu, Filter::GradientMap { steps: false });
             return;
         }
         if let Dialog::Filter { kind, a, b, c } = self.dialog {
@@ -200,7 +207,6 @@ impl App {
                 FilterKind::Unsharp => Filter::Unsharp { radius: a.round().max(1.0) as i32, amount: b / 100.0, threshold: c / 255.0 },
                 FilterKind::Pixelate => Filter::Pixelate { size: a.round().max(2.0) },
                 FilterKind::GradientMap => return,
-                FilterKind::HueSat => Filter::HueSat { hue: a / 360.0, sat: b / 100.0, light: c / 100.0 },
                 FilterKind::BrightContrast => Filter::BrightContrast { bright: a / 100.0, contrast: b / 100.0 },
                 FilterKind::Blur => Filter::Blur { radius: a.round().max(1.0) as i32 },
                 FilterKind::Posterize => Filter::Posterize { levels: a.round() },

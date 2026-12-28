@@ -63,6 +63,10 @@ impl W {
     }
     pub fn color(&mut self, c: [f32; 3]) {
         self.item("Clr ", b"Objc");
+        self.rgb(c);
+    }
+    /// The object that a colour is.
+    pub fn rgb(&mut self, c: [f32; 3]) {
         self.head("RGBC", 3);
         for (k, v) in ["Rd  ", "Grn ", "Bl  "].iter().zip(c) {
             self.number(k, (v * 255.0).round() as f64);
@@ -213,6 +217,10 @@ impl<'a> R<'a> {
 
 /// The "Clr " item as RGB, 0..1.
 pub fn color(v: &Val) -> Option<[f32; 3]> {
-    let c = v.get("Clr ")?;
+    rgb(v.get("Clr ")?)
+}
+
+/// A colour object as RGB, 0..1.
+pub fn rgb(c: &Val) -> Option<[f32; 3]> {
     Some([c.num("Rd  ")?, c.num("Grn ")?, c.num("Bl  ")?].map(|v| (v / 255.0).clamp(0.0, 1.0)))
 }
