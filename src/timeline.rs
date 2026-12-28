@@ -773,7 +773,8 @@ impl App {
             theme::hint(ui, "A WAV or MP3 file under the frames. It plays along and goes into MP4 films.");
             return;
         };
-        ui.add(egui::Label::new(egui::RichText::new(s.path.to_string_lossy()).color(th().text_dim)).truncate());
+        let name = s.path.file_name().unwrap_or_default().to_string_lossy();
+        ui.add(egui::Label::new(egui::RichText::new(name).color(th().text_dim)).truncate()).on_hover_text(s.path.to_string_lossy());
         ui.horizontal(|ui| {
             ui.label("Volume");
             if let Some(v) = number(ui, &mut self.timeline.edit[8], s.volume, 0..=200, "In percent") {

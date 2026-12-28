@@ -1226,7 +1226,7 @@ impl App {
                 bad.push(format!("{round} time: {d} ({})", self.status));
             }
         }
-        check(r, bad.is_empty() && self.canvas.animated() == (self.canvas.depth == crate::depth::Depth::U8), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
+        check(r, bad.is_empty() && self.canvas.animated(), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
 
         // What belongs to one document does not show up in the next.
         self.canvas.aids.guides = vec![(true, 20.0)];
@@ -1264,9 +1264,11 @@ impl App {
         let ok = left.iter().all(|l| l.1 == 0) && left[3].0 <= left[1].0 + 64 && self.files.is_none();
         check(r, ok, &format!("seams: closing a document gives its memory back ({} KB open; after closing KB on the card, things kept, MB private: {left:?})", full >> 10));
 
-        // Deleted animated layers count towards the history limit with their drawings.
+        // Deleted animated layers count towards the history limit with their drawings. The
+        // newest step always stays, so the limit has room for one in every depth.
         self.page(400, 300);
-        self.canvas.undo_budget = 4 << 20;
+        let limit = (self.canvas.depth.bits() as u64 / 8) << 22;
+        self.canvas.undo_budget = limit;
         let mut most = 0;
         for k in 0..12u32 {
             self.act(Action::NewLayer);
@@ -1293,7 +1295,7 @@ impl App {
                 .sum();
             most = most.max(held);
         }
-        check(r, most <= 5 << 20, &format!("seams: deleted animated layers stay within the history limit of 4 MB ({} KB)", most >> 10));
+        check(r, most > 0 && most <= limit, &format!("seams: deleted animated layers stay within the history limit of {} MB ({} KB)", limit >> 20, most >> 10));
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
     }
 }

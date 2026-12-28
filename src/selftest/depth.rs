@@ -369,22 +369,31 @@ impl App {
         let paint = |app: &mut App, c: [f32; 3]| app.fill_rect([10.0, 10.0], [40.0, 40.0], c);
         self.new_document(64, 64, None);
         self.test_frame();
+        menu(self, Depth::U8);
         self.cmd(crate::anim::Cmd::Animate);
         paint(self, [0.5, 0.25, 0.75]);
         self.cmd(crate::anim::Cmd::New);
         paint(self, [0.2, 0.4, 0.6]);
         let eight = self.frames_seen();
         let kinds = |app: &App| app.canvas.layers.iter().filter_map(|l| l.track.as_ref()).flat_map(|t| t.keys.iter()).filter(|k| !k.cel.rect.is_empty()).map(|k| k.cel.depth).collect::<Vec<_>>();
-        let mut same = true;
+        let mut bad = Vec::new();
+        let mut look = |app: &mut App, d: Depth, way: &str| {
+            // Going over the frames packs the one that was on screen, too.
+            let seen = app.frames_seen();
+            let off = seen.iter().zip(&eight).map(|(a, b)| super::styles::biggest_diff(a, b)).max().unwrap_or(255);
+            if app.canvas.depth != d || kinds(app) != [d; 2] || seen.len() != eight.len() || off > 1 {
+                bad.push(format!("{way} {d:?}: {:?}, drawings {:?}, off by {off}", app.canvas.depth, kinds(app)));
+            }
+        };
         for d in [Depth::U16, Depth::F32, Depth::U8] {
             menu(self, d);
-            same &= self.canvas.depth == d && kinds(self) == [d; 2] && self.frames_seen() == eight;
+            look(self, d, "to");
         }
         for d in [Depth::F32, Depth::U16, Depth::U8] {
             self.act(Action::Undo);
-            same &= self.canvas.depth == d && self.frames_seen() == eight;
+            look(self, d, "back to");
         }
-        check(r, same, &format!("the drawings of an animation change their depth with the document ({same}, {})", self.status_text()));
+        check(r, bad.is_empty(), &format!("the drawings of an animation change their depth with the document ({bad:?})"));
 
         // The dialog. Files of 8 bit documents stay readable for older versions.
         self.new_document_in(64, 64, None, Depth::U8);
