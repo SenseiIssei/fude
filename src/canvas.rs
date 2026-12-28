@@ -7,6 +7,9 @@ mod layers;
 mod masks;
 mod pixels;
 mod rect;
+mod bend;
+mod remake;
+mod selxform;
 mod size;
 mod stroke;
 mod transform;
@@ -20,6 +23,9 @@ use crate::gpu::{self, Gpu, StampInstance, Tex};
 use history::UNDO_BUDGET;
 pub use pixels::*;
 pub use rect::*;
+pub use bend::{Bend, Last, Sampling};
+pub use remake::Remake;
+pub use selxform::SEL_XFORM;
 pub use types::*;
 pub use xform::*;
 
@@ -45,12 +51,16 @@ pub struct Canvas {
     pub lut: Option<Tex>,
     pub(crate) mask: Tex,
     pub sel: Option<Selection>,
+    /// Selections kept under a name (channels.rs).
+    pub saved: Vec<crate::channels::Saved>,
     pub(crate) stroke: Option<ActiveStroke>,
     /// Quick mask: strokes paint the selection, shown as a red film.
     pub qm_on: bool,
     /// The film stands for no selection at all: all of it is clear.
     pub(crate) qm_blank: bool,
     pub(crate) qm_pipe: Option<crate::quickmask::QmPipe>,
+    /// The mask a window shows over the picture (selfilm.rs).
+    pub(crate) film: Option<crate::selfilm::Film>,
     /// Radial symmetry for the stroke: axis count and centre.
     pub radial: Option<(u32, [f32; 2])>,
     /// Drawing assistants (assist.rs) and tile mode (tile.rs).
@@ -68,6 +78,10 @@ pub struct Canvas {
     pub move_offset: Option<(u64, [i32; 2])>,
     pub preview: Option<u64>,
     pub xform: Option<Xform>,
+    /// How moved pixels are read, the finished transform to do again, and what bends.
+    pub sampling: Sampling,
+    pub last_xform: Option<Last>,
+    bend_pipe: Option<bend::BendPipe>,
     xform_due: bool,
     pub grad: Option<Gradient>,
     grad_due: bool,
@@ -118,10 +132,12 @@ impl Canvas {
                     | wgpu::TextureUsages::COPY_DST,
             ),
             sel: None,
+            saved: Vec::new(),
             stroke: None,
             qm_on: false,
             qm_blank: false,
             qm_pipe: None,
+            film: None,
             radial: None,
             assists: Vec::new(),
             aids: Default::default(),
@@ -135,6 +151,9 @@ impl Canvas {
             move_offset: None,
             preview: None,
             xform: None,
+            sampling: Sampling::default(),
+            last_xform: None,
+            bend_pipe: None,
             xform_due: false,
             grad: None,
             grad_due: false,

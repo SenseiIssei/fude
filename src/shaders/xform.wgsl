@@ -12,8 +12,9 @@ struct U {
     has_base: u32,
     // 0 free, 1 perspective, 2 warp.
     mode: u32,
-    p0: u32,
-    p1: u32,
+    // How to read between pixels (sample.wgsl), and whether colours may pass white.
+    way: u32,
+    open: u32,
     // Inverse homography, rows: document point to the unit square (perspective, and the
     // first guess for warp).
     h0: vec4<f32>,
@@ -32,24 +33,6 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     let x = f32((vi << 1u) & 2u);
     let y = f32(vi & 2u);
     return vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-}
-
-fn texel(p: vec2<i32>) -> vec4<f32> {
-    let d = vec2<i32>(textureDimensions(src_tex));
-    if (any(p < vec2(0)) || any(p >= d)) {
-        return vec4(0.0);
-    }
-    return textureLoad(src_tex, p, 0);
-}
-
-// Bilinear with transparent outside, so the edges come out antialiased.
-fn bilinear(q: vec2<f32>) -> vec4<f32> {
-    let g = q - 0.5;
-    let i = vec2<i32>(floor(g));
-    let f = g - floor(g);
-    let a = mix(texel(i), texel(i + vec2(1, 0)), f.x);
-    let b = mix(texel(i + vec2(0, 1)), texel(i + vec2(1, 1)), f.x);
-    return mix(a, b, f.y);
 }
 
 fn ctrl(i: u32, j: u32) -> vec2<f32> {
@@ -128,7 +111,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dy = dpdy(q);
     let s = max(length(dx), length(dy));
     var c: vec4<f32>;
-    if (s > 1.5) {
+    if (s > 1.5 && u.way != 1u) {
         // Nothing of the source in reach: most of a layer showing a big picture small.
         if (any(q < vec2(-2.0 * s)) || any(q > u.size + 2.0 * s)) {
             return base;
@@ -148,7 +131,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         c = c / f32(n * n);
     } else {
-        c = bilinear(q);
+        c = sample_at(q, u.way, u.open != 0u);
     }
     return c + base * (1.0 - c.a);
 }

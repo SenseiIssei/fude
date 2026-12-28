@@ -17,7 +17,9 @@ impl App {
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
+        let (sampling, last) = (self.canvas.sampling, self.canvas.last_xform.take());
         self.canvas = c;
+        (self.canvas.sampling, self.canvas.last_xform) = (sampling, last);
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
@@ -198,6 +200,7 @@ impl App {
         if let Some(l) = doc.extra.lapse {
             c.set_lapse_data(l);
         }
+        c.saved = doc.extra.saved;
         self.replace_canvas(c);
         self.home = false;
         self.fit_view();
@@ -400,7 +403,7 @@ impl App {
             })
             .collect();
         self.canvas.lapse_flush(&self.gpu, true);
-        let extra = io::Extra { anim: self.canvas.anim_data(), lapse: self.canvas.lapse_data() };
+        let extra = io::Extra { anim: self.canvas.anim_data(), lapse: self.canvas.lapse_data(), saved: self.canvas.saved.clone() };
         io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, depth: self.canvas.depth, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 

@@ -88,71 +88,8 @@ impl App {
 
     fn tool_options(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = self.ui.opts.slider;
-        if let Some(x) = self.canvas.xform.as_mut() {
-            use crate::canvas::XMode;
-            ui.label(egui::RichText::new("Transform").strong());
-            ui.add_space(6.0);
-            let mut mode = x.mode;
-            ui.selectable_value(&mut mode, XMode::Free, "Free").tip("Move, scale and rotate");
-            ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").tip("Drag the four corners");
-            ui.selectable_value(&mut mode, XMode::Warp, "Warp").tip("Bend the pixels with 16 points");
-            let switched = mode != x.mode;
-            if switched {
-                x.set_mode(mode);
-            }
-            ui.separator();
-            if mode != XMode::Free {
-                if switched {
-                    self.canvas.update_transform();
-                }
-                ui.add_space(8.0);
-                if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).tip("Enter").clicked() {
-                    self.actions.push(Action::TransformApply);
-                }
-                if ui.button("Cancel").tip("Esc").clicked() {
-                    self.actions.push(Action::TransformCancel);
-                }
-                ui.label(egui::RichText::new("Drag the points, drag anywhere else to move").color(th().text_dim));
-                return;
-            }
-            if switched {
-                self.canvas.update_transform();
-            }
-            let Some(x) = self.canvas.xform.as_mut() else { return };
-            let (mut w, mut h, mut deg) = (x.sx * 100.0, x.sy * 100.0, x.rot.to_degrees());
-            ui.label("W");
-            let rw = ui.add(egui::DragValue::new(&mut w).speed(0.5).suffix("%").max_decimals(1));
-            ui.label("H");
-            let rh = ui.add(egui::DragValue::new(&mut h).speed(0.5).suffix("%").max_decimals(1));
-            ui.label("Angle");
-            let ra = ui.add(egui::DragValue::new(&mut deg).speed(0.5).range(-180.0..=180.0).suffix("°").max_decimals(1));
-            let mut changed = rw.changed() || rh.changed() || ra.changed();
-            if changed {
-                let min = 100.0 / x.size()[0].max(x.size()[1]);
-                x.sx = if w.abs() < min { min.copysign(x.sx) } else { w } / 100.0;
-                x.sy = if h.abs() < min { min.copysign(x.sy) } else { h } / 100.0;
-                x.rot = deg.to_radians();
-            }
-            if ui.button("Flip H").clicked() {
-                x.sx = -x.sx;
-                changed = true;
-            }
-            if ui.button("Flip V").clicked() {
-                x.sy = -x.sy;
-                changed = true;
-            }
-            if changed {
-                self.canvas.update_transform();
-            }
-            ui.add_space(8.0);
-            if ui.add(egui::Button::new(egui::RichText::new("Apply").color(Color32::WHITE)).fill(th().accent)).tip("Enter").clicked() {
-                self.actions.push(Action::TransformApply);
-            }
-            if ui.button("Cancel").tip("Esc").clicked() {
-                self.actions.push(Action::TransformCancel);
-            }
-            ui.label(egui::RichText::new("Shift: free corners, 15° steps").color(th().text_dim));
-            return;
+        if self.canvas.xform.is_some() {
+            return self.xform_options(ui);
         }
         match self.tool {
             Tool::Brush | Tool::Eraser => {
@@ -218,6 +155,8 @@ impl App {
                 ui.checkbox(&mut self.wand_contiguous, "Connected only");
                 ui.checkbox(&mut self.wand_merged, "Sample all layers");
             }
+            Tool::SelBrush => self.sel_brush_options(ui),
+            Tool::Crop => self.crop_options(ui),
             Tool::Shape => {
                 use crate::app::ShapeKind;
                 ui.selectable_value(&mut self.shape, ShapeKind::Line, "Line");
@@ -256,9 +195,13 @@ impl App {
             Tool::Picker => {
                 ui.checkbox(&mut self.pick_merged, "Sample all layers");
             }
-            Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso => {
+            Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso | Tool::MagLasso => {
                 for (m, l) in [(SelMode::Replace, "New"), (SelMode::Add, "Add"), (SelMode::Subtract, "Subtract"), (SelMode::Intersect, "Intersect")] {
                     ui.selectable_value(&mut self.sel_mode, m, l);
+                }
+                if self.tool == Tool::MagLasso {
+                    ui.separator();
+                    self.mag_options(ui);
                 }
                 ui.label(egui::RichText::new("Shift adds, Alt subtracts").color(th().text_dim));
             }

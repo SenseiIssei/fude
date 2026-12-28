@@ -456,6 +456,38 @@ fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, col: Color32) {
             p.add(Shape::closed_line(pts, s));
             p.add(Shape::line(vec![at(0.34, 0.7), at(0.26, 0.95)], s));
         }
+        Tool::MagLasso => {
+            // A horseshoe magnet on a dotted outline.
+            let arc: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0 * std::f32::consts::PI;
+                    at(0.5 + 0.3 * t.cos(), 0.5 + 0.3 * t.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, Stroke::new(s.width * 2.2, col)));
+            for x in [0.2, 0.8] {
+                p.line_segment([at(x, 0.5), at(x, 0.3)], Stroke::new(s.width * 2.2, col));
+                p.line_segment([at(x, 0.2), at(x, 0.1)], Stroke::new(s.width * 2.2, col));
+            }
+            p.extend(Shape::dashed_line(&[at(0.06, 0.94), at(0.94, 0.94)], s, 2.5, 2.5));
+        }
+        Tool::Crop => {
+            // Two corners that overlap.
+            let s = Stroke::new(s.width * 1.4, col);
+            p.add(Shape::line(vec![at(0.24, 0.04), at(0.24, 0.76), at(0.96, 0.76)], s));
+            p.add(Shape::line(vec![at(0.04, 0.24), at(0.76, 0.24), at(0.76, 0.96)], s));
+        }
+        Tool::SelBrush => {
+            // A brush with a dotted ring around its tip.
+            p.line_segment([at(0.94, 0.06), at(0.56, 0.44)], Stroke::new(s.width * 2.0, col));
+            let ring: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                    at(0.38 + 0.31 * t.cos(), 0.62 + 0.31 * t.sin())
+                })
+                .collect();
+            p.extend(Shape::dashed_line(&ring, s, 3.0, 2.5));
+        }
         Tool::Hand => {
             let palm = Rect::from_min_max(at(0.2, 0.45), at(0.8, 0.95));
             p.rect_stroke(palm, CornerRadius::same(4), s, StrokeKind::Middle);

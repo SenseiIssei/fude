@@ -91,6 +91,13 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Paste | Ctrl+V | Ctrl+V | Ctrl+V | Ctrl+V |
 | Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
+| Transform again | Ctrl+Shift+T | - | Ctrl+Shift+T | Ctrl+Shift+T |
+| Transform again on a copy | Ctrl+Alt+Shift+T | - | Ctrl+Alt+Shift+T | Ctrl+Alt+Shift+T |
+| Perspective transform | - | - | - | - |
+| Warp transform | - | - | - | - |
+| Mesh transform | - | - | - | - |
+| Cage transform | - | - | - | - |
+| Puppet transform | - | - | - | - |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
 | Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
@@ -235,6 +242,14 @@ The blend mode of the active layer.
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
 | Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
+| Smooth selection | - | - | - | - |
+| Selection border | - | - | - | - |
+| Refine edge | Ctrl+Alt+R | - | Ctrl+Alt+R | Ctrl+Alt+R |
+| Grow selection by colour | - | - | - | - |
+| Similar colours | - | - | - | - |
+| Transform selection | - | - | - | - |
+| Selection from layer mask | Ctrl+click on the mask | - | - | - |
+| Saved selections | - | - | - | - |
 
 ### View
 
@@ -298,6 +313,9 @@ The blend mode of the active layer.
 | Ellipse select | M, Shift+M cycles | J | Shift+M | J |
 | Lasso | L | - | L | L |
 | Polygon lasso | L, Shift+L cycles | - | - (L twice) | - (L twice) |
+| Crop | C | - | C | C |
+| Magnetic lasso | L | - | - (L three times) | - (L three times) |
+| Selection brush | W | - | - (W twice) | - |
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |

@@ -44,7 +44,7 @@ impl App {
         }
     }
 
-    pub(super) fn sel_mode_now(&self) -> SelMode {
+    pub(crate) fn sel_mode_now(&self) -> SelMode {
         if self.mods.shift_key() && self.mods.alt_key() {
             SelMode::Intersect
         } else if self.mods.shift_key() {

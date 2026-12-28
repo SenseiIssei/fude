@@ -140,7 +140,7 @@ impl LayerPipes {
         Self {
             comp: layer_pipeline(device, "composite", comp, &[Some(&l.comp_u), Some(&l.comp_t)], depth, true),
             filter: make("filter", include_str!("shaders/filter.wgsl"), &l.filter, true),
-            xform: make("transform", include_str!("shaders/xform.wgsl"), &l.pair, false),
+            xform: make("transform", concat!(include_str!("shaders/xform.wgsl"), include_str!("shaders/sample.wgsl")), &l.pair, false),
             smudge: make("smudge", include_str!("shaders/smudge.wgsl"), &l.pair, false),
             gradient: make("gradient", include_str!("shaders/gradient.wgsl"), &l.pair, true),
         }
@@ -411,7 +411,9 @@ pub struct XformUniform {
     pub has_base: u32,
     /// 0 free, 1 perspective, 2 warp.
     pub mode: u32,
-    pub pad: [u32; 2],
+    /// How to read between pixels (`Sampling`), and whether colours may pass white.
+    pub way: u32,
+    pub open: u32,
     /// Inverse homography rows (document point to the unit square).
     pub hinv: [[f32; 4]; 3],
     /// Warp control points, two per entry, row by row.
@@ -421,7 +423,7 @@ pub struct XformUniform {
 impl XformUniform {
     /// Scale and rotate only (image size, free transform).
     pub fn affine(inv: [f32; 4], center: [f32; 2], size: [f32; 2], has_base: bool) -> Self {
-        Self { inv, center, size, has_base: has_base as u32, mode: 0, pad: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
+        Self { inv, center, size, has_base: has_base as u32, mode: 0, way: 0, open: 0, hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
     }
 }
 
@@ -478,7 +480,7 @@ fn has_nvidia() -> bool {
 
 /// More than 8 bit a channel, where the card can. Asking costs nothing by itself.
 fn deep_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE;
+    let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::FLOAT32_BLENDABLE;
     deep & adapter.features()
 }
 

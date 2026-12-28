@@ -71,7 +71,7 @@ impl App {
     }
 
     /// Two document points that lie within a few screen pixels of each other.
-    fn near(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+    pub(crate) fn near(&self, a: [f32; 2], b: [f32; 2]) -> bool {
         let doc = self.doc_size();
         let (sa, sb) = (self.view.doc_to_screen(a, doc), self.view.doc_to_screen(b, doc));
         (sa[0] - sb[0]).hypot(sa[1] - sb[1]) < SNAP_PX * self.ppp()

@@ -242,10 +242,12 @@ impl App {
                             p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
                             p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
                         }
-                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on");
+                        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on, Ctrl+click selects it");
                         if r.clicked() {
                             self.canvas.active = i;
-                            if ui.input(|i| i.modifiers.shift) {
+                            if ui.input(|i| i.modifiers.command) {
+                                self.actions.push(Action::Sel(crate::selcmd::Act::FromMask));
+                            } else if ui.input(|i| i.modifiers.shift) {
                                 self.canvas.toggle_mask_on();
                             } else {
                                 self.actions.push(Action::EditMask(true));
@@ -307,8 +309,8 @@ impl App {
                 if resp.clicked() && !eye_resp.hovered() && !arrow_hovered {
                     self.canvas.active = i;
                     // Ctrl+click loads the layer's pixels as a selection, as in Photoshop.
-                    if ui.input(|inp| inp.modifiers.command) && !group {
-                        self.actions.push(Action::SelectLayerPixels);
+                    if ui.input(|inp| inp.modifiers.command) {
+                        self.actions.push(if group { Action::Sel(crate::selcmd::Act::FromGroup) } else { Action::SelectLayerPixels });
                     }
                 }
                 if resp.double_clicked() {

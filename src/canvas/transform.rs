@@ -144,6 +144,8 @@ impl Canvas {
             mesh: [[0.0; 2]; 16],
             sel_mask,
             sourced: false,
+            pivot: [0.0; 2],
+            bend: None,
         };
         x.quad = x.corners();
         self.xform = Some(x);
@@ -171,10 +173,17 @@ impl Canvas {
 
     pub(super) fn draw_transform(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder) {
         self.xform_due = false;
+        if self.xform.as_ref().is_some_and(|x| x.bend.is_some()) {
+            return self.draw_bend(gpu, enc);
+        }
         let (Some(x), Some(scratch)) = (&self.xform, &self.scratch) else { return };
         let (s, c) = x.rot.sin_cos();
         let (sx, sy) = (if x.sx.abs() < 1e-4 { 1e-4 } else { x.sx }, if x.sy.abs() < 1e-4 { 1e-4 } else { x.sy });
         let mut u = gpu::XformUniform::affine([c / sx, -s / sy, s / sx, c / sy], x.center, x.size(), x.base.is_some());
+        // Files and shapes are drawn again from what they are made of, always the same way.
+        if !x.sourced {
+            (u.way, u.open) = (self.sampling as u32, (self.depth == Depth::F32) as u32);
+        }
         if x.mode != XMode::Free {
             u.mode = if x.mode == XMode::Perspective { 1 } else { 2 };
             let h = x.hinv();
@@ -202,9 +211,18 @@ impl Canvas {
             self.draw_transform(gpu, &mut enc);
             gpu.submit(enc);
         }
-        let Some(x) = self.xform.take() else { return };
+        let Some(mut x) = self.xform.take() else { return };
         self.preview = None;
         self.full_dirty = true;
+        if let Some(b) = &mut x.bend {
+            b.solve();
+        }
+        if !x.identity() {
+            self.last_xform = Some(super::Last::of(&x));
+        }
+        if x.layer == super::SEL_XFORM {
+            return self.apply_sel_transform(gpu, x);
+        }
         let Some(scratch) = self.scratch.take() else { return };
         if x.sourced {
             return self.apply_source_transform(gpu, x, scratch);
@@ -227,6 +245,12 @@ impl Canvas {
         // The selection follows the pixels: every document pixel the transform covers
         // looks up where it came from in the lifted part of the old selection.
         match &x.sel_mask {
+            Some(m) if x.bend.is_some() => {
+                let mask = x.bend.as_ref().map(|b| b.mask(m, x.rect.w() as i32, x.rect.h() as i32, self.w, self.h)).unwrap_or_default();
+                let outlines = raster::mask_outline(&mask, self.w, self.h).unwrap_or_default();
+                ops.extend(self.sel_op(Some(&mask)));
+                self.set_selection(gpu, mask, outlines);
+            }
             Some(m) => {
                 let (w, h) = (self.w, self.h);
                 let mut mask = vec![0u8; (w * h) as usize];

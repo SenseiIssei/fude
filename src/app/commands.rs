@@ -52,7 +52,9 @@ impl App {
                 // The lasso key again switches between freehand and polygon.
                 self.tool = match (tool, self.tool) {
                     (Tool::Lasso, Tool::Lasso) => Tool::PolyLasso,
-                    (Tool::Lasso, Tool::PolyLasso) => Tool::Lasso,
+                    (Tool::Lasso, Tool::PolyLasso) => Tool::MagLasso,
+                    (Tool::Lasso, Tool::MagLasso) => Tool::Lasso,
+                    (Tool::Wand, Tool::Wand) => Tool::SelBrush,
                     _ => tool,
                 };
                 if !matches!(self.tool, Tool::Lasso | Tool::PolyLasso) {
@@ -112,7 +114,16 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if matches!(self.dialog, Dialog::None) && !repeat && (self.poly_key(key) || self.vec_key(key)) {
+        let crop_key = match key {
+            Key::Named(NamedKey::Enter) => Some(true),
+            Key::Named(NamedKey::Escape) => Some(false),
+            _ => None,
+        };
+        if matches!(self.dialog, Dialog::None) && !repeat && !egui::Popup::is_any_open(&self.ctx) && crop_key.is_some_and(|k| self.crop_key(k)) {
+            self.window.request_redraw();
+            return;
+        }
+        if matches!(self.dialog, Dialog::None) && !repeat && (self.poly_key(key) || self.mag_key(key) || self.vec_key(key)) {
             return;
         }
         if let Some(k) = Self::key_name(key) {
@@ -223,7 +234,8 @@ impl App {
                     self.say("Transformed");
                     return false;
                 }
-                Action::Fit
+                Action::Xf(crate::xformui::Act::Begin(_))
+                | Action::Fit
                 | Action::ActualSize
                 | Action::ZoomIn
                 | Action::ZoomOut
@@ -261,7 +273,7 @@ impl App {
             self.liquify_done(true);
         }
         // The picture changes under a fill that is being worked out: drop it.
-        if matches!(self.dialog, Dialog::ContentFill(_))
+        if matches!(self.dialog, Dialog::ContentFill(_) | Dialog::Seam(_) | Dialog::Refine(_))
             && !matches!(a, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::ActualSize | Action::RotateBy(_) | Action::ResetRotation | Action::FlipView | Action::SplitView | Action::ToggleUi)
         {
             self.dialog = Dialog::None;
@@ -395,6 +407,7 @@ impl App {
             Action::Transform if self.canvas.active_vector().is_some() => {
                 if self.canvas.begin_vector_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
+                    self.xform_began();
                 } else {
                     self.say("Nothing to transform on this layer");
                 }
@@ -404,12 +417,14 @@ impl App {
             Action::Transform => {
                 if self.canvas.begin_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
+                    self.xform_began();
                 } else if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
                 } else {
                     self.say("Nothing to transform on this layer");
                 }
             }
+            Action::Xf(a) => self.xform_act(a),
             Action::TransformApply | Action::TransformCancel => {}
             Action::Copy => self.copy(false, false),
             Action::CopyMerged => self.copy(true, false),
@@ -429,13 +444,16 @@ impl App {
             }
             Action::SelModifyDialog(kind) => {
                 if self.canvas.sel.is_some() {
-                    self.dialog = Dialog::SelModify { kind, r: if kind == 2 { 8.0 } else { 4.0 } };
+                    self.sel_dialog_open(kind);
                 } else {
                     self.say("Nothing is selected");
                 }
             }
+            Action::Sel(a) => self.sel_act(a),
             Action::ColourRange => self.open_colour_range(),
             Action::ContentFill => self.open_content_fill(),
+            Action::SeamScale => self.open_seam(),
+            Action::CropToContent => self.crop_to_content(),
             Action::ModifySel { r, soft } => self.modify_selection(r, soft),
             Action::CropToSelection => match self.canvas.sel.as_ref().map(|s| s.bounds) {
                 Some(r) if !r.is_empty() => {
@@ -574,6 +592,12 @@ impl App {
                 if let Some(l) = self.liquify.as_mut() {
                     l.size = if up { (l.size * 1.15).min(1500.0) } else { (l.size / 1.15).max(4.0) }.round();
                 }
+            }
+            Action::BrushSize(up) if self.tool == Tool::SelBrush => {
+                let s = &mut self.sel_opts.size;
+                *s = (*s * if up { 1.15 } else { 1.0 / 1.15 }).clamp(2.0, 1000.0);
+                let l = format!("Size {s:.0} px");
+                self.show_osd(l);
             }
             Action::BrushSize(up) => {
                 let b = self.current_brush_mut();

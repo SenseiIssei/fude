@@ -14,15 +14,18 @@ impl App {
             let s = self.view.doc_to_screen(*d, doc);
             egui::pos2(s[0] / ppp, s[1] / ppp)
         };
-        let outlines = self
+        let mut outlines: Vec<Vec<egui::Pos2>> = self
             .canvas
             .sel
             .as_ref()
             .filter(|_| !self.canvas.qm_on)
-            .map(|s| s.outlines.iter().map(|o| o.iter().map(to).collect()).collect())
+            .map(|s| s.outlines.iter().map(|o| o.iter().map(|p| to(&self.sel_shown(*p))).collect()).collect())
             .unwrap_or_default();
-        if let Some(v) = self.poly_overlay() {
+        if let Some(v) = self.poly_overlay().or(self.mag.as_ref().map(|m| m.outline())) {
             return (outlines, v.iter().map(to).collect(), false);
+        }
+        if let Drag::SelBrush(p) = &self.drag {
+            outlines.extend(p.live.iter().map(|o| o.iter().map(to).collect()));
         }
         let (active, closed) = match &self.drag {
             Drag::Shape { a, b, ellipse, .. } => {
@@ -259,6 +262,7 @@ impl App {
         });
         let vu = self.view_uniform();
         let qm = if self.home { None } else { self.canvas.qm_prepare(&mut self.gpu, vu) };
+        let film = if self.home { None } else { self.canvas.film_prepare(&mut self.gpu, vu) };
         // A second view: same composite, its own uniform, each pane cut to its rectangle.
         let ppp = self.ppp();
         let panes = if self.home { None } else { self.split_other() }.map(|(v, r)| {
@@ -290,6 +294,11 @@ impl App {
                 if let Some((_, _, (x, y, w, h))) = panes {
                     pass.set_scissor_rect(x, y, w.max(1), h.max(1));
                 }
+                pass.set_bind_group(0, bind, &[*off]);
+                pass.draw(0..3, 0..1);
+            }
+            if let (Some((off, bind)), Some(f)) = (&film, self.canvas.film.as_ref()) {
+                pass.set_pipeline(f.pipeline());
                 pass.set_bind_group(0, bind, &[*off]);
                 pass.draw(0..3, 0..1);
             }

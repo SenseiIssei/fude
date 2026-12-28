@@ -150,6 +150,7 @@ impl App {
                             if let Some(id) = grab.filter(|&id| Some(id) == active) {
                                 if self.canvas.begin_file_transform(&mut self.gpu, id, src) {
                                     self.say(crate::app::TRANSFORM_HELP);
+                                    self.xform_began();
                                     break;
                                 }
                             }

@@ -63,6 +63,8 @@ pub fn commands() -> Vec<Cmd> {
     use Action as A;
     use Target::{Act, Tool as T};
     use crate::anim::Cmd as Frame;
+    use crate::selcmd::Act as Sel;
+    use crate::{canvas::XMode, xformui::Act as Xf};
     use crate::timeline::Act as Do;
     let t = |a| Act(A::Time(a));
     let c = |id, group, label, default, krita, target| Cmd { id, group, label, default, krita, target };
@@ -92,6 +94,13 @@ pub fn commands() -> Vec<Cmd> {
         c("copy_merged", "Edit", "Copy merged", "Ctrl+Shift+C", "=", Act(A::CopyMerged)),
         c("paste", "Edit", "Paste", "Ctrl+V", "=", Act(A::Paste)),
         c("transform", "Edit", "Free transform", "Ctrl+T", "=", Act(A::Transform)),
+        c("xf_again", "Edit", "Transform again", "Ctrl+Shift+T", "=", Act(A::Xf(Xf::Again))),
+        c("xf_again_copy", "Edit", "Transform again on a copy", "Ctrl+Alt+Shift+T", "=", Act(A::Xf(Xf::AgainCopy))),
+        c("xf_perspective", "Edit", "Perspective transform", "", "=", Act(A::Xf(Xf::Begin(XMode::Perspective)))),
+        c("xf_warp", "Edit", "Warp transform", "", "=", Act(A::Xf(Xf::Begin(XMode::Warp)))),
+        c("xf_mesh", "Edit", "Mesh transform", "", "=", Act(A::Xf(Xf::Begin(XMode::Mesh)))),
+        c("xf_cage", "Edit", "Cage transform", "", "=", Act(A::Xf(Xf::Begin(XMode::Cage)))),
+        c("xf_puppet", "Edit", "Puppet transform", "", "=", Act(A::Xf(Xf::Begin(XMode::Puppet)))),
         c("clear", "Edit", "Clear", "Delete|Backspace", "Delete", Act(A::ClearLayer)),
         c("fill", "Edit", "Fill with foreground colour", "Alt+Delete|Alt+Backspace", "Shift+Backspace", Act(A::FillFg)),
         c("content_fill", "Edit", "Content-aware fill", "Shift+F5", "=", Act(A::ContentFill)),
@@ -147,6 +156,8 @@ pub fn commands() -> Vec<Cmd> {
         c("image_size", "Image", "Image size", "Ctrl+Alt+I", "=", Act(A::ImageSizeDialog)),
         c("canvas_size", "Image", "Canvas size", "Ctrl+Alt+C", "=", Act(A::CanvasSizeDialog)),
         c("crop", "Image", "Crop to selection", "", "=", Act(A::CropToSelection)),
+        c("crop_content", "Image", "Crop to content", "", "=", Act(A::CropToContent)),
+        c("seam_scale", "Image", "Content-aware scale", "Ctrl+Alt+Shift+C", "=", Act(A::SeamScale)),
         c("rot_cw", "Image", "Rotate image 90\u{b0} clockwise", "", "=", Act(A::Reorient(1))),
         c("rot_ccw", "Image", "Rotate image 90\u{b0} counter-clockwise", "", "=", Act(A::Reorient(3))),
         c("rot_180", "Image", "Rotate image 180\u{b0}", "", "=", Act(A::Reorient(2))),
@@ -182,6 +193,14 @@ pub fn commands() -> Vec<Cmd> {
         c("grow", "Select", "Grow selection", "", "=", Act(A::SelModifyDialog(0))),
         c("shrink", "Select", "Shrink selection", "", "=", Act(A::SelModifyDialog(1))),
         c("feather", "Select", "Feather selection", "Shift+F6", "=", Act(A::SelModifyDialog(2))),
+        c("sel_smooth", "Select", "Smooth selection", "", "=", Act(A::SelModifyDialog(crate::selcmd::SMOOTH))),
+        c("sel_border", "Select", "Selection border", "", "=", Act(A::SelModifyDialog(crate::selcmd::BORDER))),
+        c("sel_refine", "Select", "Refine edge", "Ctrl+Alt+R", "=", Act(A::Sel(Sel::Refine))),
+        c("sel_by_colour", "Select", "Grow selection by colour", "", "=", Act(A::Sel(Sel::Colours { touching: true }))),
+        c("sel_similar", "Select", "Similar colours", "", "=", Act(A::Sel(Sel::Colours { touching: false }))),
+        c("sel_transform", "Select", "Transform selection", "", "=", Act(A::Sel(Sel::Transform))),
+        c("sel_mask", "Select", "Selection from layer mask", "", "=", Act(A::Sel(Sel::FromMask))),
+        c("sel_saved", "Select", "Saved selections", "", "=", Act(A::Sel(Sel::Saved))),
         c("fit", "View", "Fit to window", "Ctrl+0", "2", Act(A::Fit)),
         c("actual", "View", "Actual pixels", "Ctrl+1", "1|Ctrl+0", Act(A::ActualSize)),
         c("zoom_in", "View", "Zoom in", "Ctrl+Plus|Ctrl+=", "=", Act(A::ZoomIn)),
@@ -235,8 +254,11 @@ pub fn commands() -> Vec<Cmd> {
         c("t_ellipse", "Tools", "Ellipse select", "Shift+M", "J", T(Tool::EllipseSel)),
         c("t_lasso", "Tools", "Lasso", "L", "=", T(Tool::Lasso)),
         c("t_poly_lasso", "Tools", "Polygon lasso", "", "=", T(Tool::PolyLasso)),
+        c("t_mag_lasso", "Tools", "Magnetic lasso", "", "=", T(Tool::MagLasso)),
+        c("t_sel_brush", "Tools", "Selection brush", "", "=", T(Tool::SelBrush)),
         c("t_lasso_fill", "Tools", "Lasso fill", "Shift+L", "=", T(Tool::LassoFill)),
         c("t_wand", "Tools", "Magic wand", "W", "", T(Tool::Wand)),
+        c("t_crop", "Tools", "Crop", "C", "=", T(Tool::Crop)),
         c("t_shape", "Tools", "Line and shapes", "U", "=", T(Tool::Shape)),
         c("t_path", "Tools", "Path", "P", "", T(Tool::Path)),
         c("t_text", "Tools", "Text", "T", "", T(Tool::Text)),

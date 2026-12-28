@@ -127,6 +127,23 @@ pub fn write_raw(f: &mut impl Write, d: Depth, px: &[u8], w: usize) -> std::io::
     Ok(())
 }
 
+/// A mask behind it, as one more channel.
+pub fn write_raw_mask(f: &mut impl Write, d: Depth, m: &[u8], w: usize) -> std::io::Result<()> {
+    let mut row = Vec::new();
+    for line in m.chunks_exact(w) {
+        row.clear();
+        for &v in line {
+            match d {
+                Depth::F32 => row.extend((v as f32 / 255.0).to_be_bytes()),
+                Depth::U16 => row.extend([v, v]),
+                Depth::U8 => row.push(v),
+            }
+        }
+        f.write_all(&row)?;
+    }
+    Ok(())
+}
+
 // ---------- light ----------
 
 /// How a document's float colours become the light numbers of a 32 bit PSD.

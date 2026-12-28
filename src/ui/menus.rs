@@ -185,6 +185,15 @@ impl App {
             self.item(ui, "Define pattern", "", Action::DefinePattern);
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
+            ui.menu_button("Transform", |ui| {
+                use crate::{canvas::XMode, xformui::Act};
+                self.item(ui, "Again", "Ctrl+Shift+T", Action::Xf(Act::Again));
+                self.item(ui, "Again on a copy", "Ctrl+Alt+Shift+T", Action::Xf(Act::AgainCopy));
+                ui.separator();
+                for (m, name) in [(XMode::Perspective, "Perspective"), (XMode::Warp, "Warp"), (XMode::Mesh, "Mesh"), (XMode::Cage, "Cage"), (XMode::Puppet, "Puppet")] {
+                    self.item(ui, name, "", Action::Xf(Act::Begin(m)));
+                }
+            });
             ui.separator();
             self.item(ui, "Assign colour profile...", "", Action::Color(crate::color::Cmd::Assign));
             self.item(ui, "Convert to colour profile...", "", Action::Color(crate::color::Cmd::Convert));
@@ -193,7 +202,9 @@ impl App {
         let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
+            self.item(ui, "Content-aware scale...", "", Action::SeamScale);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
+            self.item(ui, "Crop to content", "", Action::CropToContent);
             ui.menu_button("Rotate image", |ui| {
                 self.item(ui, "90° clockwise", "", Action::Reorient(1));
                 self.item(ui, "90° counter-clockwise", "", Action::Reorient(3));
@@ -289,6 +300,7 @@ impl App {
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
             self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
+            self.select_menu(ui);
         }));
         self.menu_key(ui, "Select", &r.response);
         let r = ui.menu_button("View", |ui| tall_menu(ui, |ui| {

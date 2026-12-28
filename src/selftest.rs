@@ -10,6 +10,7 @@ use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
 mod anim;
+mod area;
 #[cfg(feature = "demo")]
 mod demo;
 mod brushes;
@@ -301,6 +302,9 @@ impl App {
         }
         if part(8) {
             self.seams(dir, &mut r, &mut check);
+        }
+        if part(14) {
+            self.area_tools(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);

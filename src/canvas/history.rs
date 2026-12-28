@@ -81,6 +81,7 @@ impl Canvas {
                 Some(Op::Insert { index: i, layer: Box::new(layer) })
             }
             Op::Anim(s) => Some(Op::Anim(self.anim_swap(gpu, s))),
+            Op::Saved(l) => Some(Op::Saved(std::mem::replace(&mut self.saved, l))),
             Op::Adjust { id, adj } => {
                 let i = self.index_of(id)?;
                 let old = self.layers[i].adjust.replace(adj)?;

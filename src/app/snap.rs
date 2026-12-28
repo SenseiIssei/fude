@@ -24,6 +24,9 @@ impl App {
             };
         }
         let [w, h] = x.size();
+        if self.xform_opts.point && near(x.pivot_now()) {
+            return Grab::Pivot;
+        }
         for k in 0..4 {
             let [gx, gy] = Grab::Corner(k).signs();
             if near(x.to_doc([gx * w * 0.5, gy * h * 0.5])) {

@@ -158,6 +158,14 @@ pub struct App {
     pub wand_tolerance: u8,
     pub wand_contiguous: bool,
     pub wand_merged: bool,
+    /// Magnetic lasso and selection brush, and the outline the lasso is drawing.
+    pub sel_opts: crate::selbrush::Opts,
+    pub(crate) mag: Option<crate::maglasso::Mag>,
+    /// Transform options, and what a transform that is about to begin is for.
+    pub xform_opts: crate::xformui::Opts,
+    pub(crate) xform_next: Option<crate::xformui::Act>,
+    pub crop_opts: crate::crop::Opts,
+    pub(crate) crop: Option<crate::crop::Crop>,
     /// Where the last copy came from, so pasting the same size lands in the same place.
     last_copy: Option<crate::canvas::IRect>,
     /// Canvas colours on the way to this monitor.
@@ -242,7 +250,8 @@ impl App {
         });
         let home = start_doc.is_none();
         let (dw, dh) = start_doc.unwrap_or((16, 16));
-        let canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]), start_depth);
+        let mut canvas = Canvas::new(&gpu, dw, dh, Some([1.0, 1.0, 1.0]), start_depth);
+        canvas.sampling = crate::canvas::Sampling::from_index(settings.f32("xform_sampling", 0.0) as u32);
         let recent_files = settings
             .text("recent_files")
             .split('|')
@@ -388,6 +397,12 @@ impl App {
             wand_tolerance: 24,
             wand_contiguous: true,
             wand_merged: false,
+            sel_opts: Default::default(),
+            mag: None,
+            xform_opts: Default::default(),
+            xform_next: None,
+            crop_opts: Default::default(),
+            crop: None,
             key_capture: None,
             palette_sel: settings.text("palette").parse().ok().filter(|&i: &usize| i < palettes.len()),
             palettes,
