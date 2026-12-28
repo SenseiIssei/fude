@@ -1452,7 +1452,7 @@ impl App {
         self.test_events.push(enter);
         self.test_frame();
         self.test_frame();
-        let found = self.ui.cmd.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
+        let found = self.ui.cmd.is_none() && self.adj_old.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
         check(r, found, "the command palette finds a filter by name and Enter opens it");
         settle(self);
         let _ = self.shot(&dir.join("filter.png"));

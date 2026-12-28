@@ -118,7 +118,7 @@ Known limits:
 - The exe is not signed yet, so SmartScreen may ask once before the first start.
 - Krita does not read the clipping flag of PSD files, so clipping masks from fude show up there as normal layers. fude writes them as the PSD format describes.
 - Adjustment layers, layer styles and fill layers in PSD files follow Photoshop's file format description, but have not been checked in Photoshop itself. Krita 5.3 shows adjustment layers without effect, and Photoshop's own formulas differ a little for some of them (brightness / contrast, hue / saturation), so colours there can be slightly different.
-- Pattern fills, fills with a mask, file layers and shape layers stay editable only in `.fude` files, other formats get their pixels. Smart objects in PSD files open as pixels. OpenRaster has no adjustment layers, so they are left out there, and fude says so.
+- Pattern fills, fills with a mask, file layers and shape layers stay editable only in `.fude` files, other formats get their pixels. Smart objects in PSD files open as pixels. OpenRaster has no adjustment layers and PSD no filter layers, so they are left out there, and fude says so.
 - A document is always RGB: CMYK files become sRGB when they open, and CMYK is written as one flat picture.
 - Animations and time lapses cannot be exported as video, only as GIF, animated PNG or PNG files. A layer mask is the same for every frame.
 - Documents with more than 8 bits have no animation. Their masks, selections, text, shape colours and time lapses are 8 bit, and only PNG (16 bit), PSD and `.fude` files keep the finer colours. Krita 5.3 does not open PSD files with 32 bit.

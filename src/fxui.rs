@@ -371,5 +371,12 @@ mod tests {
         s.remember(Fx::new(Kind::Lens, [33.0, 2.0, 10.0, 50.0, 200.0, 0.0, 0.0, 0.0]));
         assert_eq!(s.values(Kind::Lens)[..5], [33.0, 2.0, 10.0, 50.0, 200.0]);
         assert_eq!(s.values(Kind::Blur), Kind::Blur.start());
+        // Through the settings file, where a damaged value falls back.
+        let mut f = Settings::default();
+        s.store(&mut f);
+        f.set_floats("filter_blur", &[f32::NAN]);
+        let s = State::load(&f);
+        assert_eq!(s.values(Kind::Lens)[..5], [33.0, 2.0, 10.0, 50.0, 200.0]);
+        assert_eq!(s.values(Kind::Blur), Kind::Blur.start());
     }
 }

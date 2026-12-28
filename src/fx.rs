@@ -343,7 +343,7 @@ impl Fx {
             }
             Kind::Surface if v[0] > 6.5 => (Some(Aux { k: (v[0] * 0.125).log2().floor().max(0.0) as i32, sigma: 0.0, reach: v[0].ceil() as i32 + 2, whole: false }), 850.0),
             Kind::Surface => (None, (2.0 * v[0] + 1.0).powi(2) + 2.0),
-            Kind::Median | Kind::Dust => (None, (2.0 * v[0].round() + 1.0).powi(2).min(121.0) * 5.0),
+            Kind::Median | Kind::Dust => (None, (2.0 * v[0].round() + 1.0).powi(2).min(121.0) * 12.0),
             Kind::Denoise => (None, 480.0),
             Kind::Oil => (Some(Aux { k: 0, sigma: 2.0, reach: 0, whole: false }), 800.0),
             Kind::Pixelate => (None, 257.0),

@@ -22,9 +22,10 @@
   last, and takes the centre of a spin, twirl or vignette from a click on the picture.
 - Last filter again (Ctrl+Alt+F, Krita keys Ctrl+F) and Fade (Ctrl+Shift+F) to mix what a
   filter or adjustment did with the pixels from before, with opacity and blend mode.
-- Filters run in bands. Radii up to 1000 pixels work on 8000 x 8000 pixels without stalling
+- Filters run in bands. A blur of 1000 pixels works on 8000 x 8000 pixels without stalling
   the driver, what is on screen comes first, and a filter needs less memory than before.
 - Motion blur goes in the direction the window shows.
+- The command palette lists names that begin with what you type first.
 
 ## 0.3.1 (24 December 2026)
 
