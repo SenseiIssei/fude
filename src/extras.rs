@@ -74,6 +74,10 @@ impl Extras {
         match key {
             b"SoCo" | b"GdFl" => self.fill = crate::fillpsd::read(key, d),
             b"vmsk" | b"vsms" => self.shaped = true,
+            b"TySh" => match crate::textpsd::read(d, &crate::fonts::list) {
+                Ok(t) => self.source = Some(Source::Text(t)),
+                Err(why) => self.lost.push(why),
+            },
             b"SoLd" | b"SoLE" | b"PlLd" => self.lost.push("smart objects (kept as pixels)"),
             _ => crate::stylepsd::take_block(key, d, rank, self),
         }

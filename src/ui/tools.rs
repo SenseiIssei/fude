@@ -88,14 +88,18 @@ impl App {
 
     fn tool_options(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = self.ui.opts.slider;
+        // Letters stay letters: only shapes and pixels bend.
+        let stiff = matches!(self.canvas.active_source(), Some(crate::source::Source::Text(_) | crate::source::Source::Rays(_)));
         if let Some(x) = self.canvas.xform.as_mut() {
             use crate::canvas::XMode;
             ui.label(egui::RichText::new("Transform").strong());
             ui.add_space(6.0);
             let mut mode = x.mode;
             ui.selectable_value(&mut mode, XMode::Free, "Free").tip("Move, scale and rotate");
-            ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").tip("Drag the four corners");
-            ui.selectable_value(&mut mode, XMode::Warp, "Warp").tip("Bend the pixels with 16 points");
+            ui.add_enabled_ui(!stiff, |ui| {
+                ui.selectable_value(&mut mode, XMode::Perspective, "Perspective").tip("Drag the four corners");
+                ui.selectable_value(&mut mode, XMode::Warp, "Warp").tip("Bend the pixels with 16 points");
+            }).response.on_disabled_hover_text("Turn it into shapes first (Layer > Paths and shapes)");
             let switched = mode != x.mode;
             if switched {
                 x.set_mode(mode);
@@ -223,6 +227,9 @@ impl App {
                 ui.selectable_value(&mut self.shape, ShapeKind::Line, "Line");
                 ui.selectable_value(&mut self.shape, ShapeKind::Rect, "Rectangle");
                 ui.selectable_value(&mut self.shape, ShapeKind::Ellipse, "Ellipse");
+                ui.selectable_value(&mut self.shape, ShapeKind::Polygon, "Polygon");
+                ui.selectable_value(&mut self.shape, ShapeKind::Star, "Star");
+                self.shape_bar(ui);
                 ui.separator();
                 ui.checkbox(&mut self.vector.shapes, "Shape layer").tip("Every shape gets a layer of its own and stays editable with the path tool");
                 if self.vector.shapes {
@@ -265,22 +272,8 @@ impl App {
             Tool::Move => {
                 ui.label(egui::RichText::new("Drag to move the active layer").color(th().text_dim));
             }
-            Tool::Text => {
-                let fonts = crate::text::fonts();
-                ui.label("Font");
-                let cur = fonts.get(self.text_font).map(|f| f.0).unwrap_or("-");
-                egui::ComboBox::from_id_salt("text font").selected_text(cur).width(150.0).show_ui(ui, |ui| {
-                    for (k, (n, _)) in fonts.iter().enumerate() {
-                        ui.selectable_value(&mut self.text_font, k, *n);
-                    }
-                });
-                ui.label("Size");
-                ui.add(egui::DragValue::new(&mut self.text_size).range(4.0..=1000.0).speed(0.5).suffix(" px"));
-                ui.selectable_value(&mut self.text_align, 0, "Left");
-                ui.selectable_value(&mut self.text_align, 1, "Centre");
-                ui.selectable_value(&mut self.text_align, 2, "Right");
-                ui.label(egui::RichText::new("Click on the canvas to place text in the foreground colour").color(th().text_dim));
-            }
+            Tool::Text => self.text_bar(ui),
+            Tool::Panel => self.panel_bar(ui),
             Tool::Hand | Tool::Zoom | Tool::Rotate => {
                 ui.label(egui::RichText::new("Wheel zooms  ·  Space pans  ·  Shift+Space or R rotates  ·  Ctrl+Space zooms by dragging").color(th().text_dim));
             }

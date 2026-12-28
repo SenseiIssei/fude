@@ -39,9 +39,11 @@ pub enum Tool {
     Heal,
     /// Dodge, burn and sponge (tone.rs).
     Tone,
+    /// Comic panels: draw them, cut them (comic.rs).
+    Panel,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 20] = [
+pub const TOOLS: [(Tool, &str, &str); 21] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
@@ -59,7 +61,8 @@ pub const TOOLS: [(Tool, &str, &str); 20] = [
     (Tool::Lasso, "Lasso", "L  (Alt while drawing: straight lines)"),
     (Tool::PolyLasso, "Polygon lasso", "L twice  (click corners, double click or Enter closes)"),
     (Tool::Wand, "Magic wand", "W  (select by colour)"),
-    (Tool::Text, "Text", "T  (click to place, Enter for a new line)"),
+    (Tool::Text, "Text", "T  (click to write, drag for a frame, Esc ends)"),
+    (Tool::Panel, "Comic panels", "(drag a frame, drag a line across panels to cut them)"),
     (Tool::Hand, "Hand", "H  (or hold Space)"),
     (Tool::Zoom, "Zoom", "Z  (drag left/right)"),
 ];
@@ -110,6 +113,10 @@ pub(crate) enum Drag {
     Draw { a: [f32; 2], b: [f32; 2] },
     /// A point, handle or path of a shape layer.
     Vector(Box<crate::vectorui::VecDrag>),
+    /// Writing: a selection, a new frame or a handle of a text.
+    Text(Box<crate::textui::TextDrag>),
+    /// A new panel or a cut, or the middle of focus lines.
+    Comic { a: [f32; 2], b: [f32; 2], what: crate::comic::Pull },
     /// A guide being placed or moved (index into `guides`), and where it was (None: new).
     Guide { k: usize, from: Option<f32> },
     /// A perspective vanishing point being moved, and where it was.
@@ -123,6 +130,8 @@ pub enum ShapeKind {
     Line,
     Rect,
     Ellipse,
+    Polygon,
+    Star,
 }
 
 /// What a press on the transform box grabbed.
@@ -219,8 +228,6 @@ pub enum Dialog {
     SaveWorkspace { name: String },
     /// Animation export: what kind and the size in percent; shows progress once running.
     ExportFrames { kind: crate::frames::Kind, pct: u32, secs: Option<u32> },
-    /// Text being typed at a document point, shown live on its own new layer.
-    Text { at: [f32; 2], text: String, layer: Option<u64> },
 }
 
 /// The picture formats of the Export menu: action, menu entry, name in the file dialog,
@@ -282,6 +289,8 @@ pub enum Action {
     EditFill,
     DefinePattern,
     RasterizeLayer,
+    /// Paths, shapes, balloons, speed lines, panels (pathui.rs).
+    Path(crate::pathui::Cmd),
     /// File layers (files.rs).
     PlaceFile,
     OpenFile,

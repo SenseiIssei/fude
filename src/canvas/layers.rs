@@ -3,7 +3,7 @@
 use crate::adjust::Adjust;
 use crate::gpu::{self, cflag, CompUniform, Gpu, Tex};
 use crate::stylegpu::Styled;
-use super::{Canvas, IRect, Layer, LayerProps, node_depth, Op, Place, premul, StrokeStyle};
+use super::{Canvas, Layer, LayerProps, node_depth, Op, Place, premul, StrokeStyle};
 
 impl Canvas {
     pub fn create_layer(&mut self, gpu: &Gpu, name: &str, fill: Option<([f32; 3], f32)>) -> Layer {
@@ -166,6 +166,7 @@ impl Canvas {
         let (at, parent) = self.new_slot();
         let i = self.add_layer_raw(gpu, name, None, at);
         self.layers[i].parent = parent;
+        self.clip_to_panel(i);
         i
     }
 
@@ -174,28 +175,6 @@ impl Canvas {
         let i = self.add_in_slot(gpu, name);
         self.active = i;
         self.layers[i].id
-    }
-
-    /// Clears a layer and puts pixels at a document position, without history.
-    pub fn put_pixels(&mut self, gpu: &Gpu, id: u64, at: [i32; 2], w: u32, h: u32, rgba_premul: &[u8]) {
-        let Some(i) = self.index_of(id) else { return };
-        self.ensure_full(gpu, i);
-        let mut enc = gpu.encoder("put pixels");
-        gpu::clear_pass(&mut enc, &self.layers[i].tex.view, wgpu::Color::TRANSPARENT);
-        gpu.queue.submit(std::iter::once(enc.finish()));
-        let dst = IRect::new(at[0], at[1], at[0] + w as i32, at[1] + h as i32).intersect(&self.full());
-        if !dst.is_empty() {
-            let mut rows = Vec::with_capacity((dst.w() * dst.h() * 4) as usize);
-            for y in dst.y0..dst.y1 {
-                let sy = (y - at[1]) as usize;
-                let sx = (dst.x0 - at[0]) as usize;
-                let s = (sy * w as usize + sx) * 4;
-                rows.extend_from_slice(&rgba_premul[s..s + dst.w() as usize * 4]);
-            }
-            gpu.write_rgba(&self.layers[i].tex.texture, dst.x0 as u32, dst.y0 as u32, dst.w(), dst.h(), &rows, 4);
-        }
-        self.layers[i].rev += 1;
-        self.full_dirty = true;
     }
 
     /// Records a layer made with `add_temp_layer` as one undoable step.

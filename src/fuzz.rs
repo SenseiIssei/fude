@@ -249,7 +249,13 @@ fn doc() -> DocData {
     }
     let shape = Vector { paths: vec![Outline::ellipse([5.0, 5.0], [30.0, 20.0]), Outline::line([1.0, 2.0], [38.0, 25.0])], line_on: true, width: 3.0, ..Default::default() };
     let file = FileLayer::new(Path::new("C:/none/picture.png"), [20, 10], (1, 2), [W, H]);
-    for source in [Source::Vector(shape), Source::File(file)] {
+    let mut text = crate::text::Text { edge: 2.0, frame: Some([30.0, 20.0]), ..Default::default() };
+    text.insert(0, "Hey \u{65e5}\u{672c}\nyou", &crate::text::Look { size: 9.0, ..Default::default() });
+    text.apply(1..3, &|l| (l.size, l.under) = (12.0, true));
+    text.balloon = Some(crate::balloon::Balloon { tails: vec![crate::balloon::Tail { tip: [20.0, 30.0], width: 0.2, bend: 0.3 }], ..Default::default() });
+    let on_path = crate::text::Text { track: Some(crate::text::Track { path: Outline::ellipse([5.0, 5.0], [30.0, 20.0]), start: 0.2, flip: true }), balloon: None, frame: None, ..text.clone() };
+    let rays = crate::rays::Rays::new(false, [20.0, 12.0], [W as f32, H as f32], [0.0; 3]);
+    for source in [Source::Vector(shape), Source::File(file), Source::Text(text), Source::Text(on_path), Source::Rays(rays)] {
         let mut l = layer("Source", pixels(11));
         l.extra.source = Some(source);
         layers.push(l);
@@ -296,7 +302,8 @@ fn use_doc(d: DocData) {
     for l in &d.layers {
         assert!(l.opacity.is_finite(), "opacity");
         assert!((l.blend as usize) < crate::canvas::BLEND_NAMES.len());
-        assert_eq!(l.rgba.len(), if l.group || l.adjust.is_some() || l.extra.fill.is_some() { 0 } else { px * d.depth.bytes() }, "pixels");
+        // A fill layer whose settings are lost has nothing: it opens empty.
+        assert!(l.rgba.is_empty() || l.rgba.len() == if l.group || l.adjust.is_some() || l.extra.fill.is_some() { 0 } else { px * d.depth.bytes() }, "pixels");
         assert!(l.mask.as_ref().is_none_or(|m| m.len() == px), "mask");
         if let Some(f) = &l.extra.fill {
             let (w, h, t) = f.table(16384, Depth::U8);
@@ -306,6 +313,11 @@ fn use_doc(d: DocData) {
             Some(Source::Vector(v)) => {
                 if let Some((r, p)) = v.render(IRect::full(d.w, d.h)) {
                     assert!(r.x1 as u32 <= d.w && r.y1 as u32 <= d.h && p.len() == r.w() as usize * r.h() as usize * 4);
+                }
+            }
+            Some(s @ (Source::Text(_) | Source::Rays(_))) => {
+                if let Some((r, p)) = crate::vector::render_all(&s.parts().unwrap_or_default(), IRect::full(d.w, d.h)) {
+                    assert_eq!(p.len(), r.w() as usize * r.h() as usize * 4);
                 }
             }
             Some(s) => drop(s.bounds()),

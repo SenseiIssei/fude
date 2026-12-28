@@ -477,7 +477,7 @@ impl Canvas {
         }
         let Some(i) = self.paint_index() else {
             return Err(match self.active_source() {
-                Some(_) => "File and shape layers have no frames. Rasterize the layer first (Layer menu)",
+                Some(_) => "File, shape and text layers have no frames. Rasterize the layer first (Layer menu)",
                 None if self.active_fill().is_some() => "Fill layers have no frames. Rasterize the layer first (Layer menu)",
                 None => "Pick a layer with pixels first: groups and adjustment layers have no frames",
             });

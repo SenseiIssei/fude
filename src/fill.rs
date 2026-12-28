@@ -36,6 +36,8 @@ pub struct Gradient {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tile {
     Drawn(u8),
+    /// Screentone: dots (0) or lines (1) that cover `density` percent.
+    Tone { lines: bool, density: u8 },
     /// A picture as PNG data, unpacked only when the tile is uploaded.
     Image(Arc<[u8]>),
 }
@@ -92,6 +94,24 @@ fn mark(k: u8, u: f32, v: f32) -> bool {
         5 => line(u + v, 4.0, 0.2) || line(u - v, 4.0, 0.2),
         _ => line(v, 4.0, 0.125) || line(u + 0.25 * ((v * 4.0) as i32 % 2) as f32, 2.0, 0.0625),
     }
+}
+
+/// Whether a screentone that covers the part `d` has a mark there. Above one half the
+/// ground shows as dots.
+fn tone(lines: bool, d: f32, u: f32, v: f32) -> bool {
+    if lines {
+        return (v * 4.0).rem_euclid(1.0) < d;
+    }
+    // Two dots per tile, so rows are shifted against each other: a screen at 45 degrees.
+    let dots = |d: f32, o: f32| {
+        let r = (d / std::f32::consts::TAU).sqrt();
+        let near = |x: f32, y: f32| {
+            let far = |a: f32, b: f32| ((a - b + 0.5).rem_euclid(1.0) - 0.5).abs();
+            far(u, x).hypot(far(v, y)) < r
+        };
+        near(0.25, 0.25 + o) || near(0.75, 0.75 + o)
+    };
+    if d <= 0.5 { dots(d, 0.0) } else { !dots(1.0 - d, 0.5) }
 }
 
 impl Gradient {
@@ -165,14 +185,19 @@ impl Fill {
                     }
                     Err(_) => (1, 1, vec![0; 4]),
                 },
-                Tile::Drawn(k) => {
-                    let paper = (*k as usize).checked_sub(PAPERS).and_then(|n| crate::tips::paper_pixels(n as u32 + 1, ""));
+                tile @ (Tile::Drawn(_) | Tile::Tone { .. }) => {
+                    let k = if let Tile::Drawn(k) = tile { *k } else { 0 };
+                    let marked = |u: f32, v: f32| match tile {
+                        Tile::Tone { lines, density } => tone(*lines, *density as f32 / 100.0, u, v),
+                        _ => mark(k, u, v),
+                    };
+                    let paper = (k as usize).checked_sub(PAPERS).and_then(|n| crate::tips::paper_pixels(n as u32 + 1, ""));
                     let (n, cover) = match paper {
                         Some(px) => (gpu::PAPER_SIZE, px),
                         None => {
                             // Sixteen samples per texel keep the edges smooth.
                             let at = |x: u32, s: u32| (x as f32 + (s as f32 + 0.5) / 4.0) / DRAWN as f32;
-                            let texel = |i: u32| (0..16).filter(|s| mark(*k, at(i % DRAWN, s % 4), at(i / DRAWN, s / 4))).count() as u32;
+                            let texel = |i: u32| (0..16).filter(|s| marked(at(i % DRAWN, s % 4), at(i / DRAWN, s / 4))).count() as u32;
                             (DRAWN, (0..DRAWN * DRAWN).map(|i| ((texel(i) * 255 + 8) / 16) as u8).collect())
                         }
                     };
@@ -221,6 +246,7 @@ impl Fill {
             Fill::Pattern(p) => {
                 let k = match &p.tile {
                     Tile::Drawn(k) if (*k as usize) < PAPERS => DRAWN_PX,
+                    Tile::Tone { .. } => DRAWN_PX,
                     _ => 1.0,
                 } / p.scale.max(0.01);
                 let (s, c) = p.angle.to_radians().sin_cos();
@@ -299,12 +325,20 @@ impl Fill {
                 }
             }
             Fill::Pattern(p) => {
-                out.push(if let Tile::Drawn(k) = p.tile { k } else { 255 });
+                out.push(match p.tile {
+                    Tile::Drawn(k) => k,
+                    // Version 0.3 shows dots and lines of its own instead.
+                    Tile::Tone { lines, .. } => lines as u8,
+                    Tile::Image(_) => 255,
+                });
                 f(&mut out, &p.fg);
                 f(&mut out, &p.bg);
                 f(&mut out, &[p.scale, p.angle, p.offset[0], p.offset[1]]);
                 if let Tile::Image(png) = &p.tile {
                     out.extend_from_slice(png);
+                }
+                if let Tile::Tone { density, .. } = p.tile {
+                    out.extend_from_slice(&[1, density]);
                 }
             }
         }
@@ -346,7 +380,7 @@ impl Fill {
                 let [scale] = floats(r, 0.01, 100.0)?;
                 let [angle] = floats(r, -360.0, 360.0)?;
                 let offset = floats(r, -1e6, 1e6)?;
-                let tile = if k == 255 { Tile::Image((*r).into()) } else { Tile::Drawn(k.min(PATTERNS.len() as u8 - 1)) };
+                let tile = if k == 255 { Tile::Image((*r).into()) } else if let (0 | 1, [1, d, ..]) = (k, *r) { Tile::Tone { lines: k == 1, density: (*d).clamp(1, 99) } } else { Tile::Drawn(k.min(PATTERNS.len() as u8 - 1)) };
                 Fill::Pattern(Pattern { tile, fg, bg, scale, angle, offset })
             }
             _ => return None,

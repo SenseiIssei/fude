@@ -23,6 +23,7 @@ impl App {
         // A clone source belongs to the picture it was set on.
         (self.clone_src, self.clone_off) = (None, None);
         self.vector.forget();
+        self.text.forget();
         if self.style_old.take().is_some() | self.fill_old.take().is_some() {
             self.dialog = Dialog::None;
         }
@@ -367,7 +368,7 @@ impl App {
         }
     }
 
-    pub(super) fn no_pixels_msg(&self) -> &'static str {
+    pub(crate) fn no_pixels_msg(&self) -> &'static str {
         if self.canvas.active_fill().is_some() {
             FILL_NO_PIXELS
         } else if self.canvas.active_adjust().is_some() {
@@ -485,6 +486,8 @@ impl App {
     pub(crate) fn poll_saves(&mut self) {
         self.tend_files();
         self.tend_vector();
+        self.tend_text();
+        self.tend_rays();
         while let Ok(r) = self.save_rx.try_recv() {
             // An export that ends says nothing about a save still being written.
             if !r.export {
@@ -576,8 +579,7 @@ impl App {
         s.set("ui_size", self.ui_scale);
         s.remove("ui_scale");
         s.set("wintab", self.wintab as u8);
-        s.set("text_font", self.text_font);
-        s.set("text_size", self.text_size);
+        self.text.save(s);
         match self.palette_sel {
             Some(i) => s.set("palette", i),
             None => s.remove("palette"),

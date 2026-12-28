@@ -229,6 +229,20 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if tool == Tool::Text {
+            let raw = self.view.screen_to_doc(p.pos, doc);
+            let at = self.snap_point(raw);
+            self.text_press(raw, at);
+            self.window.request_redraw();
+            return;
+        }
+        if tool == Tool::Panel {
+            let raw = self.view.screen_to_doc(p.pos, doc);
+            let at = self.snap_point(raw);
+            self.comic_press(raw, at);
+            self.window.request_redraw();
+            return;
+        }
         // Shapes on layers of their own do not care what the active layer is.
         if tool == Tool::Path || (tool == Tool::Shape && self.vector.shapes) {
             if tool == Tool::Path {
@@ -352,18 +366,8 @@ impl App {
                 self.persp_start = (self.canvas.aids.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
                 self.drag = Drag::Stroke { erase };
             }
-            // Went to the path tool above.
-            Tool::Path => {}
-            Tool::Text => {
-                self.drag_src = None;
-                if self.canvas.active_no_pixels() || self.canvas.layers.is_empty() {
-                    self.say(self.no_pixels_msg());
-                    return;
-                }
-                if !matches!(self.dialog, Dialog::Text { .. }) {
-                    self.dialog = Dialog::Text { at: d, text: String::new(), layer: None };
-                }
-            }
+            // Went to their own tools above.
+            Tool::Path | Tool::Text | Tool::Panel => {}
             Tool::Fill => {
                 self.drag_src = None;
                 self.flood_fill(d);
@@ -615,6 +619,14 @@ impl App {
                 let d = self.view.screen_to_doc(p.pos, doc);
                 self.vec_move(d);
             }
+            Drag::Comic { .. } => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                self.comic_move(d);
+            }
+            Drag::Text(_) => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                self.text_move(d);
+            }
             Drag::Gradient { a } => {
                 let a = *a;
                 let mut b = self.view.screen_to_doc(p.pos, doc);
@@ -762,6 +774,8 @@ impl App {
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
             Drag::Vector(d) => self.vec_release(*d),
+            Drag::Text(d) => self.text_release(*d),
+            Drag::Comic { a, b, what } => self.comic_release(a, b, what),
             _ => {}
         }
         self.window.request_redraw();
@@ -1000,6 +1014,13 @@ impl App {
                     _ if down => self.alt_tap = false,
                     _ => {}
                 }
+                // Writing takes the keys before every shortcut.
+                if self.text.on() && !self.ctx.egui_wants_keyboard_input() {
+                    let (key, altgr) = Self::shortcut_key(event, self.mods);
+                    if down && self.text_key(&key, event.text.as_deref(), altgr) {
+                        return;
+                    }
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Space) => self.space = down,
                     Key::Character(c) if c.eq_ignore_ascii_case("r") && !self.mods.control_key() && !self.mods.shift_key() => {
@@ -1014,6 +1035,8 @@ impl App {
                     self.shortcut_with(&key.0, event.repeat, key.1);
                 }
             }
+            WindowEvent::Ime(winit::event::Ime::Preedit(s, caret)) => self.text_ime(Some((s, *caret)), None),
+            WindowEvent::Ime(winit::event::Ime::Commit(s)) => self.text_ime(None, Some(s)),
             // Windows switched between light and dark (WM_SETTINGCHANGE, no polling).
             WindowEvent::ThemeChanged(t) => {
                 if !self.settings.has("theme") {
@@ -1030,6 +1053,8 @@ impl App {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 if matches!(ext.as_str(), "fude" | "psd" | "ora" | "kra") {
                     self.actions.push(Action::OpenPath(path.clone()));
+                } else if ext == "svg" && !self.home {
+                    self.place_svg(path);
                 } else {
                     self.place_image(path.clone());
                 }

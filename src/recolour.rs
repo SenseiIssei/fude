@@ -80,6 +80,22 @@ impl Canvas {
                 let tex = self.draw_vector(gpu, &v, self.full());
                 ops.extend(self.swap_source(gpu, id, Some(Box::new(Source::Vector(v))), Some(tex)));
             }
+            if let Some(s @ (Source::Text(_) | Source::Rays(_))) = self.layers[i].source.as_deref() {
+                let mut s = s.clone();
+                match &mut s {
+                    Source::Text(x) => {
+                        x.edge_color = rgb(t, x.edge_color);
+                        x.runs.iter_mut().for_each(|r| r.look.color = rgb(t, r.look.color));
+                        if let Some(b) = &mut x.balloon {
+                            (b.fill, b.line) = (rgb(t, b.fill), rgb(t, b.line));
+                        }
+                    }
+                    Source::Rays(r) => r.color = rgb(t, r.color),
+                    _ => {}
+                }
+                let tex = self.draw_source(gpu, &s, self.full());
+                ops.extend(self.swap_source(gpu, id, Some(Box::new(s)), Some(tex)));
+            }
         }
         ops
     }

@@ -14,6 +14,7 @@ mod anim;
 mod demo;
 mod brushes;
 mod color;
+mod comics;
 mod depth;
 mod files;
 mod fills;
@@ -24,6 +25,7 @@ mod parity;
 mod seams;
 mod styles;
 mod vectors;
+mod words;
 
 const W: u32 = 1600;
 const H: u32 = 1000;
@@ -301,6 +303,11 @@ impl App {
         }
         if part(8) {
             self.seams(dir, &mut r, &mut check);
+        }
+        if part(12) {
+            self.text_layers(dir, &mut r, &mut check);
+            self.path_tools(dir, &mut r, &mut check);
+            self.comic_tools(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -1361,34 +1368,27 @@ impl App {
         undo(self);
         check(r, warped.0 > 0 && warped.1 > 0, &format!("warp bends the middle down and keeps the corners (below {}, corner {})", warped.0, warped.1));
 
-        // ---- Text tool: a click opens the box, typing draws on a new layer, place keeps it.
+        // ---- Text tool: a click puts a caret there, typing draws on a new layer.
         let n = self.canvas.layers.len();
         self.set_color([0.1, 0.2, 0.6]);
         self.tool = Tool::Text;
-        self.text_size = 90.0;
+        self.text.look.size = 90.0;
         self.pointer_down(self.pen([1400.0, 1250.0], 1.0));
         self.pointer_up(self.pen([1400.0, 1250.0], 1.0));
-        if let crate::app::Dialog::Text { text, .. } = &mut self.dialog {
-            *text = "Fude 筆".into();
-        }
+        self.type_text("Fude 筆");
         settle(self);
         let _ = self.shot(&dir.join("text.png"));
-        let cjk_in = self.ui.cjk_font;
         let tl = self.canvas.active;
         let tpx = self.canvas.read_layer(&self.gpu, tl);
         let inked = tpx.chunks_exact(4).filter(|p| p[3] > 128).count();
-        let layer = match std::mem::replace(&mut self.dialog, crate::app::Dialog::None) {
-            crate::app::Dialog::Text { layer, .. } => layer,
-            _ => None,
-        };
-        self.finish_text(true, layer);
+        self.type_key(winit::keyboard::NamedKey::Escape);
         self.test_frame();
         check(
             r,
             self.canvas.layers.len() == n + 1 && inked > 500 && self.canvas.layers[tl].name == "Text" && self.canvas.undo.last().map(|e| e.label) == Some("Text"),
-            &format!("text tool draws on its own layer as one step ({inked} px, font {:?})", crate::text::fonts().get(self.text_font).map(|f| f.0)),
+            &format!("text tool draws on its own layer as one step ({inked} px, font {})", self.text.look.font),
         );
-        check(r, cjk_in && !self.ui.cjk_font, "the Japanese UI font is there only while the text box needs it");
+        check(r, !self.ui.cjk_font, "writing Japanese on the canvas loads no font into the interface");
         undo(self);
         check(r, self.canvas.layers.len() == n, "undo removes the text layer");
         self.tool = Tool::Brush;

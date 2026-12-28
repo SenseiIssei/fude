@@ -11,10 +11,11 @@ categories = ["graphics", "multimedia::images"]
 exclude = ["docs/", ".github/", "PLAN.md"]
 
 [dependencies]
-ab_glyph = "0.2.32"
 arboard ={ version = "3.7", default-features = false, features = ["image-data"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gif = { version = "0.14", optional = true }
+# Already in the build through egui; shapes text and reads glyph outlines.
+harfrust = "0.15"
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard"] }
@@ -22,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Already in the build through png; inflates ZIP compressed PSD layers.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 pollster = "1.0"
+# Already in the build through egui; where a letter begins and ends.
+unicode-segmentation = "1"
 # Already in the build through png; checksums for ZIP entries (OpenRaster files).
 crc32fast = "1.5"
 rfd = "0.18"
@@ -43,6 +46,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
