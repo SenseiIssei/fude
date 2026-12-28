@@ -96,6 +96,9 @@ pub struct App {
     poly_alt0: bool,
     /// Pulled string stabiliser length in points on screen, 0 for off.
     pub string_len: f32,
+    /// Averaging stabiliser: over how many points, 0 or 1 for off.
+    pub average: usize,
+    pub(crate) pace: crate::stabilizer::Pace,
     pub ui_hidden: bool,
     /// Focus mode: only the picture, full screen.
     pub focus_mode: bool,
@@ -224,6 +227,8 @@ pub struct App {
     /// Which tip and paper texture sit in video memory now, and whether they are used.
     pub(crate) tools_loaded: Option<crate::lapse::Tools>,
     pub(crate) tools_on: [bool; 2],
+    /// Search, tags and pictures of the list of brushes.
+    pub(crate) library: crate::brushlib::Library,
 
     pub(crate) engine: StrokeEngine,
     pub(crate) stamps: Vec<StampInstance>,
@@ -437,6 +442,8 @@ impl App {
             show_guides: true,
             snap: settings.usize("snap", 1) == 1,
             string_len: settings.f32("string_len", 0.0).clamp(0.0, crate::stabilizer::MAX_STRING),
+            average: settings.f32("average", 0.0).clamp(0.0, brush::MAX_AVERAGE as f32) as usize,
+            pace: Default::default(),
             show_rulers: settings.usize("rulers", 0) == 1,
             show_navigator: settings.usize("navigator", 0) == 1,
             reference: None,
@@ -457,6 +464,7 @@ impl App {
             tools_on: [false; 2],
             keymap,
             engine: StrokeEngine::default(),
+            library: Default::default(),
             stamps: Vec::with_capacity(512),
             pen_buf: Vec::with_capacity(256),
             drag: Drag::None,
@@ -549,7 +557,7 @@ impl App {
     /// when they differ from the ones there (only when the brush changes).
     pub(crate) fn brush_style(&mut self, b: &Brush, erase: bool) -> StrokeStyle {
         let b = &self.pixel_brush(b);
-        let mut t = crate::lapse::Tools { tip: b.tip, tip_file: b.tip_file.clone(), paper: b.texture, paper_file: b.texture_file.clone(), ..Default::default() };
+        let mut t = crate::lapse::Tools { tip: b.tip, tip_file: b.tip_picture(), paper: b.texture, paper_file: b.texture_file.clone(), ..Default::default() };
         let dual = crate::dual::style(&self.gpu, b);
         if dual.is_some() {
             (t.second, t.second_file) = (b.dual.tip, b.dual.tip_file.clone());
@@ -568,12 +576,16 @@ impl App {
             grain_invert: b.grain_invert,
             dual,
             extra: crate::dynamics::Wants {
-                ceiling: b.opacity_pressure > 0.0,
+                ceiling: b.opacity_dynamics(),
                 colors: (b.colour_dynamics() && !erase).then(|| crate::dynamics::DynColors {
                     fg: self.color,
                     bg: self.bg,
                     jitter: [b.hue_jitter, b.sat_jitter, b.val_jitter, b.bg_jitter],
+                    tint: b.dy.colours(),
                 }),
+                noise: b.dy.noise,
+                wet: b.dy.wet,
+                rim: if b.dy.wet > 0.0 { crate::wetedge::rim(b.size) } else { 0.0 },
             },
         }
     }

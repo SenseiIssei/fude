@@ -138,6 +138,7 @@ impl App {
         if self.pixel.on && !b.smudge {
             (b.tip, b.texture, b.grain, b.dual.on) = (0, 0, 0.0, false);
             (b.opacity_pressure, b.hue_jitter, b.sat_jitter, b.val_jitter, b.bg_jitter) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            b.dy = Default::default();
         }
         b
     }

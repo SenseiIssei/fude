@@ -190,7 +190,7 @@ impl App {
     }
 
     fn pad_line(&mut self, a: [f32; 2], b: [f32; 2]) {
-        let s = |t: f32| Sample { x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, pressure: 1.0, tilt: [0.0; 2] };
+        let s = |t: f32| Sample { x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, pressure: 1.0, ..Default::default() };
         self.mixer_down(s(0.0));
         for i in 1..=20 {
             self.mixer_to(s(i as f32 / 20.0));
@@ -360,7 +360,7 @@ impl App {
         let (one, undone, redone) = (tap(self, 1), tap(self, 2), tap(self, 3));
         check(r, [one, undone, redone] == [steps, steps - 1, steps], &format!("a tap with two fingers undoes, with three it redoes ({steps}: {one} {undone} {redone})"));
         // The hand that holds the pen.
-        crate::pen::inject(PenEvent { phase: PenPhase::Hover, x: mid[0], y: mid[1], pressure: 0.0, tilt: [0.0; 2], barrel: false, eraser: false });
+        crate::pen::inject(PenEvent { phase: PenPhase::Hover, x: mid[0], y: mid[1], pressure: 0.0, tilt: [0.0; 2], twist: 0.0, barrel: false, eraser: false });
         let n = tap(self, 2);
         self.fingers(TouchPhase::Started, &[mid]);
         self.fingers(TouchPhase::Moved, &[[mid[0] + 40.0, mid[1]]]);

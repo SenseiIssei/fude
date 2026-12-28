@@ -11,13 +11,18 @@
 //! a mix towards the background colour). The stamps paint those colours into a colour
 //! target the same way the coverage builds up; the composite takes the stroke's colour
 //! from there instead of one colour for the whole stroke. Opacity, selection, lock alpha
-//! and undo work as for any stroke.
+//! and undo work as for any stroke. Where links set the colour (sensors.rs) the engine
+//! works it out and each dab brings it along in place of its seed.
+//!
+//! Speckles and wet edges (`wetedge`) work on the coverage as well, so they mix with all
+//! of this.
 
 use std::cell::OnceCell;
 
 use crate::canvas::IRect;
 use crate::depth::Depth;
 use crate::gpu::{self, Gpu, StampInstance, Tex, MASK_FORMAT};
+use crate::wetedge::{WetGpu, WetStroke};
 
 const CEIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The dabs' colours, for 8 bit documents and for finer ones.
@@ -48,28 +53,40 @@ pub struct DynUniform {
     pub bg: [f32; 4],
     /// Hue (fraction of the wheel), saturation, brightness, towards the background.
     pub jitter: [f32; 4],
+    /// Speckles; whether the dabs bring their colours along.
+    pub more: [f32; 4],
 }
 
 /// What a stroke needs beyond the plain coverage.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Wants {
     pub ceiling: bool,
     pub colors: Option<DynColors>,
+    /// Speckles where the tip is not solid, 0..1.
+    pub noise: f32,
+    /// How much paint gathers at the stroke's edge, 0..1, and how wide that rim is.
+    pub wet: f32,
+    pub rim: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DynColors {
     pub fg: [f32; 3],
     pub bg: [f32; 3],
     pub jitter: [f32; 4],
+    /// The dabs have their colour in the seed, the rest does not matter.
+    pub tint: bool,
 }
 
 pub struct DynGpu {
     dyn_layout: wgpu::BindGroupLayout,
     cap: wgpu::RenderPipeline,
     cap_layout: wgpu::BindGroupLayout,
-    /// Stamp pipelines: ceiling only, colours only, both, and the last two in fine colours.
-    stamps: [OnceCell<wgpu::RenderPipeline>; 5],
+    /// Stamp pipelines: ceiling only, colours only, both, and the last two in fine colours;
+    /// then the same for dabs with speckles or colours of their own, and those with
+    /// nothing else.
+    stamps: [OnceCell<wgpu::RenderPipeline>; 11],
+    wet: OnceCell<WetGpu>,
 }
 
 fn over() -> wgpu::BlendState {
@@ -128,7 +145,7 @@ impl DynGpu {
             multiview_mask: None,
             cache: None,
         });
-        Self { dyn_layout, cap, cap_layout, stamps: Default::default() }
+        Self { dyn_layout, cap, cap_layout, stamps: Default::default(), wet: OnceCell::new() }
     }
 
     fn stamp(&self, gpu: &Gpu, k: usize) -> &wgpu::RenderPipeline {
@@ -147,18 +164,21 @@ impl DynGpu {
                 0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Float32, 6 => Float32, 7 => Float32
             ];
             let t = |format, blend| Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL });
-            let color = COLOR_FORMATS[(k > 2) as usize];
+            let color = COLOR_FORMATS[(k % 5 > 2) as usize];
+            let own = k > 4;
+            let pick = |plain, new| if own { new } else { plain };
             let (entry, targets) = match k {
-                0 => ("fs_ceil", vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max))]),
-                1 | 3 => ("fs_color", vec![t(MASK_FORMAT, over()), t(color, over())]),
-                _ => ("fs_both", vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max)), t(color, over())]),
+                10 => ("fs_dyn", vec![t(MASK_FORMAT, over())]),
+                0 | 5 => (pick("fs_ceil", "fs_dyn_ceil"), vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max))]),
+                1 | 3 | 6 | 8 => (pick("fs_color", "fs_dyn_color"), vec![t(MASK_FORMAT, over()), t(color, over())]),
+                _ => (pick("fs_both", "fs_dyn_both"), vec![t(MASK_FORMAT, over()), t(CEIL_FORMAT, one_one(wgpu::BlendOperation::Max)), t(color, over())]),
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("stamp dynamics"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(pick("vs_main", "vs_dyn")),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<StampInstance>() as u64,
@@ -181,6 +201,9 @@ impl DynGpu {
 pub struct StrokeExtra {
     ceil: Option<(Tex, wgpu::BindGroup)>,
     colors: Option<Tex>,
+    /// Speckles or colours of their own.
+    own: bool,
+    wet: Option<WetStroke>,
     dyn_bind: wgpu::BindGroup,
     _dyn_buf: wgpu::Buffer,
 }
@@ -203,8 +226,10 @@ impl StrokeExtra {
             (tex, bind)
         });
         let colors = wants.colors.map(|_| Tex::editable(&gpu.device, "stroke colours", w, h, COLOR_FORMATS[(depth != Depth::U8) as usize]));
-        let c = wants.colors.unwrap_or(DynColors { fg: [0.0; 3], bg: [0.0; 3], jitter: [0.0; 4] });
-        let u = DynUniform { fg: [c.fg[0], c.fg[1], c.fg[2], 1.0], bg: [c.bg[0], c.bg[1], c.bg[2], 1.0], jitter: c.jitter };
+        let c = wants.colors.unwrap_or(DynColors { fg: [0.0; 3], bg: [0.0; 3], jitter: [0.0; 4], tint: false });
+        let more = [wants.noise, c.tint as u8 as f32, 0.0, 0.0];
+        let u = DynUniform { fg: [c.fg[0], c.fg[1], c.fg[2], 1.0], bg: [c.bg[0], c.bg[1], c.bg[2], 1.0], jitter: c.jitter, more };
+        let wet = (wants.wet > 0.0).then(|| WetStroke::new(gpu, dg.wet.get_or_init(|| WetGpu::new(gpu)), w, h, wants.wet, wants.rim));
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stroke dynamics"),
             size: std::mem::size_of::<DynUniform>() as u64,
@@ -217,7 +242,21 @@ impl StrokeExtra {
             layout: &dg.dyn_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
-        Some(Box::new(StrokeExtra { ceil, colors, dyn_bind, _dyn_buf: buf }))
+        Some(Box::new(StrokeExtra { ceil, colors, own: wants.noise > 0.0 || c.tint, wet, dyn_bind, _dyn_buf: buf }))
+    }
+
+    /// Where the coverage is collected when it does not go straight into the mask.
+    pub fn raw(&self) -> Option<&wgpu::TextureView> {
+        self.wet.as_ref().map(|w| &w.raw.view)
+    }
+
+    /// The last step of a batch that changed the coverage inside `r`: wet edges, from
+    /// `raw` into the mask. Returns what changed in the mask.
+    pub fn finish(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, mask: &wgpu::TextureView, r: IRect, full: IRect) -> IRect {
+        match (&self.wet, gpu.dynamics.get().and_then(|d| d.wet.get())) {
+            (Some(w), Some(wg)) => w.draw(wg, enc, mask, r, full),
+            _ => r,
+        }
     }
 
     /// The per dab colours, for the composite.
@@ -240,13 +279,14 @@ impl StrokeExtra {
         let mut targets = vec![attach(mask)];
         targets.extend(self.ceil.as_ref().map(|c| attach(&c.0.view)));
         targets.extend(self.colors.as_ref().map(|c| attach(&c.view)));
+        let fine = 2 * self.colors.as_ref().is_some_and(|c| c.format == COLOR_FORMATS[1]) as usize;
+        let own = 5 * self.own as usize;
         let k = match (self.ceil.is_some(), self.colors.is_some()) {
-            (true, false) => 0,
-            (false, true) => 1,
-            _ => 2,
+            (true, false) => Some(own),
+            (false, true) => Some(1 + fine + own),
+            (true, true) => Some(2 + fine + own),
+            (false, false) => self.own.then_some(10),
         };
-        let fine = self.colors.as_ref().is_some_and(|c| c.format == COLOR_FORMATS[1]);
-        let k = if fine { k + 2 } else { k };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("stamps with dynamics"),
@@ -256,9 +296,11 @@ impl StrokeExtra {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(dg.stamp(gpu, k));
+            pass.set_pipeline(k.map_or(&gpu.stamp_pipeline, |k| dg.stamp(gpu, k)));
             pass.set_bind_group(0, &gpu.stamp_bind, &[]);
-            pass.set_bind_group(1, &self.dyn_bind, &[]);
+            if k.is_some() {
+                pass.set_bind_group(1, &self.dyn_bind, &[]);
+            }
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..6, 0..n);
         }

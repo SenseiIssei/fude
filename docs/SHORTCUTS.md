@@ -71,7 +71,8 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Place image as layer | - | - | - | - |
 | Place SVG as shapes | - | - | - | - |
 | Export SVG (shapes) | - | - | - | - |
-| Import brushes (ABR) | - | - | - | - |
+| Import brushes | - | - | - | - |
+| Export the brushes in the list | - | - | - | - |
 | Export PNG | Ctrl+Alt+Shift+W (Export As) | - | Ctrl+Alt+Shift+W | Ctrl+Alt+Shift+W |
 | Export JPEG | Ctrl+Alt+Shift+S (Save for Web) | - | Ctrl+Alt+Shift+S | Ctrl+Alt+Shift+S |
 | Export Photoshop PSD | Ctrl+S (PSD is its own format) | - | - | - |
@@ -450,6 +451,11 @@ The blend mode of the active layer.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
+| Last brush | - | / | - | / |
+| Discard changes to the brush | - | - | - | - |
+| Store as preset | - | - | - | - |
+| New preset | - | - | - | - |
+| Add the built-in presets that are missing | - | - | - | - |
 | Define brush tip from selection | - | - | - | - |
 | Define paper texture from selection | - | - | - | - |
 | Radial symmetry | - | - | - | - |

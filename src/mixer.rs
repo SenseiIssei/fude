@@ -124,6 +124,7 @@ impl App {
         }
         let style = self.brush_style(&b, false);
         let c = self.color;
+        let (ink, screen) = ([c, self.bg], 1.0 / self.ppp());
         let Some(l) = &mut self.mixer.live else { return };
         let ok = if b.smudge { l.canvas.begin_smudge(&self.gpu, b.opacity, [c[0], c[1], c[2], b.paint_load], None) } else { l.canvas.begin_stroke(&self.gpu, style) };
         if !ok {
@@ -131,6 +132,8 @@ impl App {
         }
         let mut dabs = Vec::new();
         self.mixer.engine.string = 0.0;
+        // The pad shows its pixels one to one.
+        (self.mixer.engine.ink, self.mixer.engine.screen) = (ink, screen);
         self.mixer.engine.begin(s, &b, &mut dabs);
         l.canvas.add_stamps(&mut self.gpu, &dabs);
         l.canvas.add_second(self.mixer.engine.second_dabs());
@@ -193,9 +196,10 @@ impl App {
             } else {
                 let pen = (self.drag_src == Some(Src::Pen) || self.pen_ui).then_some(self.last_pen).flatten();
                 let (pressure, tilt) = pen.map_or((1.0, [0.0; 2]), |e| (self.curve.eval(e.pressure), e.tilt));
+                let (twist, time) = self.pace.now(pen.is_some());
                 let at = |p| {
                     let [x, y] = to(p);
-                    Sample { x, y, pressure, tilt }
+                    Sample { x, y, pressure, tilt, twist, time }
                 };
                 if !busy {
                     self.mixer_down(at(p));

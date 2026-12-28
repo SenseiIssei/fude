@@ -819,11 +819,19 @@ impl App {
             Action::Perspective(n) => self.set_perspective(n),
             Action::DefineTip | Action::DefineTexture => self.define_brush_image(a == Action::DefineTip),
             Action::SavePalette => self.save_recent_palette(),
-            Action::ImportBrushes => {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Photoshop brushes", &["abr"]).pick_file() {
-                    self.import_abr(&f);
-                }
+            Action::ImportBrushes => self.import_dialog(),
+            Action::ExportBrushes => self.export_shown(),
+            Action::LastBrush => self.last_brush(),
+            Action::DiscardBrush => {
+                self.discard_brush_changes();
+                self.say("Brush as stored");
             }
+            Action::StoreBrush => {
+                self.store_preset();
+                self.say("Preset stored");
+            }
+            Action::NewBrush => self.new_preset(),
+            Action::BuiltInBrushes => self.add_built_in(),
             Action::ImportPalette => self.import_palette(),
             Action::ExportPalette => self.export_palette(),
             Action::PaletteFromPicture => self.palette_from_picture(),

@@ -609,6 +609,7 @@ impl App {
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);
         s.set("string_len", self.string_len);
+        s.set("average", self.average);
         self.tone.store(s);
         self.fx.store(s);
         s.set("rulers", self.show_rulers as u8);

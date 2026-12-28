@@ -98,6 +98,8 @@ impl Dual {
             scatter: d.scatter,
             size_pressure: b.size_pressure,
             smoothing: b.smoothing,
+            tip: d.tip,
+            dy: crate::sensors::Dynamics { air: b.dy.air, ..Default::default() },
             ..Brush::base("")
         }
     }

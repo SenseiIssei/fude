@@ -182,7 +182,7 @@ impl App {
         if self.shape != ShapeKind::Line {
             pts.push(pts[0]);
         }
-        let pts: Vec<Sample> = pts.iter().map(|q| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] }).collect();
+        let pts: Vec<Sample> = pts.iter().map(|q| Sample { x: q[0], y: q[1], pressure: 1.0, ..Default::default() }).collect();
         self.stamp_path(&pts, &brush);
     }
 
@@ -196,6 +196,7 @@ impl App {
         self.canvas.radial = self.radial_now();
         self.stamps.clear();
         self.engine.string = 0.0;
+        self.engine_setup(0);
         self.engine.begin(*first, brush, &mut self.stamps);
         for &q in rest {
             self.engine.add(q, brush, &mut self.stamps);

@@ -186,9 +186,9 @@ impl Canvas {
                         pos: s.pos,
                         delta,
                         radius: s.radius,
-                        roundness: s.roundness,
+                        roundness: s.roundness.abs(),
                         angle: s.angle,
-                        hardness: s.hardness,
+                        hardness: s.hardness.min(1.0),
                         strength: (s.flow * s.opacity * sm.strength).clamp(0.0, 1.0),
                         flags: (has_sel as u32) | ((lock as u32) << 1) | if sm.clone.is_some_and(|c| c.heal) { crate::clone::HEAL } else { 0 } | if wrap { crate::clone::WRAP } else { 0 },
                         origin: [src.x0, src.y0],
@@ -253,10 +253,14 @@ impl Canvas {
         for s in &self.pending {
             r.add_circle(s.pos[0], s.pos[1], s.radius);
         }
-        // A dual brush collects the first tip in a target of its own.
-        let first = self.stroke.as_ref().and_then(|s| s.dual.as_ref()).map_or(&self.mask.view, |d| &d.first.view);
-        if let Some(c) = self.stroke.as_ref().and_then(|s| s.extra.as_ref()) {
-            c.draw(gpu, enc, first, &self.stamp_buf, self.pending.len() as u32, r.intersect(&self.full()));
+        let full = self.full();
+        let Some(st) = self.stroke.as_mut() else { return };
+        // A dual brush collects the first tip in a target of its own, wet edges the stroke.
+        let extra = st.extra.as_ref();
+        let whole = extra.and_then(|e| e.raw()).unwrap_or(&self.mask.view);
+        let first = st.dual.as_ref().map_or(whole, |d| &d.first.view);
+        if let Some(c) = extra {
+            c.draw(gpu, enc, first, &self.stamp_buf, self.pending.len() as u32, r.intersect(&full));
         } else {
             let mut pass = gpu::load_pass(enc, first, "stamps");
             pass.set_pipeline(&gpu.stamp_pipeline);
@@ -264,9 +268,11 @@ impl Canvas {
             pass.set_vertex_buffer(0, self.stamp_buf.slice(..));
             pass.draw(0..6, 0..self.pending.len() as u32);
         }
-        let full = self.full();
-        if let Some(d) = self.stroke.as_mut().and_then(|s| s.dual.as_mut()) {
-            r = d.draw(gpu, enc, &self.mask.view, r, full);
+        if let Some(d) = st.dual.as_mut() {
+            r = d.draw(gpu, enc, whole, r, full);
+        }
+        if let Some(e) = extra {
+            r = e.finish(gpu, enc, &self.mask.view, r, full);
         }
         if let (Some(t), Some(i)) = (self.toning(), self.stroke.as_ref().and_then(|s| self.index_of(s.layer))) {
             t.draw(gpu, self.depth, enc, &self.layers[i].tex.view, self.sel_clip(r.intersect(&self.full())));

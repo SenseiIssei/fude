@@ -215,6 +215,8 @@ impl App {
         }
         (self.engine.mirror_x, self.engine.mirror_y, self.engine.string) = (None, None, 0.0);
         self.canvas.radial = None;
+        self.engine.pixel = None;
+        self.engine_setup(0);
         for p in &paths {
             let whole = p.length().max(1e-6);
             let mut pts: Vec<(P, f32)> = Vec::new();
@@ -224,7 +226,7 @@ impl App {
             });
             // The width of the line and, with simulated pressure, thin ends.
             let thin = self.vector.extra.pressure && !p.closed;
-            let sample = |q: P, w: f32, s: f32| Sample { x: q[0], y: q[1], pressure: (w * if thin { taper(1, s / whole).max(0.05) } else { 1.0 }).clamp(0.0, 1.0), tilt: [0.0, 0.0] };
+            let sample = |q: P, w: f32, s: f32| Sample { x: q[0], y: q[1], pressure: (w * if thin { taper(1, s / whole).max(0.05) } else { 1.0 }).clamp(0.0, 1.0), ..Default::default() };
             // Straight pieces need points too, or the pressure would jump.
             let step = (whole / 64.0).max(1.0);
             self.stamps.clear();

@@ -204,7 +204,7 @@ pub struct StrokeStyle {
 impl StrokeStyle {
     /// A plain round stroke without grain.
     pub fn plain(color: [f32; 3], opacity: f32, erase: bool) -> Self {
-        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, extra: crate::dynamics::Wants { ceiling: false, colors: None }, grain_mode: 0, grain_invert: false, dual: None }
+        Self { color, opacity, erase, grain: 0.0, grain_scale: 1.0, tip: false, paper: false, extra: Default::default(), grain_mode: 0, grain_invert: false, dual: None }
     }
 }
 

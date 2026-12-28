@@ -300,6 +300,11 @@ impl App {
         self.quick_draw();
     }
 
+    /// The stroke being drawn has become a shape.
+    pub(crate) fn quick_shaped(&self) -> bool {
+        self.quick.as_ref().is_some_and(|q| q.shape.is_some())
+    }
+
     fn quick_draw(&mut self) {
         let Some(q) = self.quick.as_mut().filter(|q| q.due) else { return };
         q.due = false;
@@ -309,6 +314,10 @@ impl App {
         // An open shape keeps the pressure's rise and fall, a closed one has its middle.
         let mean = q.pts.iter().map(|s| s.pressure).sum::<f32>() / q.pts.len().max(1) as f32;
         let tilt = q.pts.get(q.pts.len() / 2).map_or([0.0; 2], |s| s.tilt);
+        // Turned and as fast as the line drawn by hand.
+        let twist = q.pts.get(q.pts.len() / 2).map_or(0.0, |s| s.twist);
+        let time = q.pts.first().zip(q.pts.last()).map_or([0.0; 2], |(a, b)| [a.time, b.time - a.time]);
+        let clock = |t: f32| time[0] + time[1] * t as f64;
         let along = |t: f32| if s.closed() { mean } else { q.pts[((q.pts.len() - 1) as f32 * t).round() as usize].pressure };
         let total: f32 = path.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>().max(1e-3);
         let mut out = Vec::with_capacity(path.len() + 16);
@@ -321,11 +330,11 @@ impl App {
                 for k in 1..n {
                     let t = k as f32 / n as f32;
                     let a = path[i - 1];
-                    out.push(Sample { x: a[0] + (p[0] - a[0]) * t, y: a[1] + (p[1] - a[1]) * t, pressure: along((gone + d * t) / total), tilt });
+                    out.push(Sample { x: a[0] + (p[0] - a[0]) * t, y: a[1] + (p[1] - a[1]) * t, pressure: along((gone + d * t) / total), tilt, twist, time: clock((gone + d * t) / total) });
                 }
                 gone += d;
             }
-            out.push(Sample { x: p[0], y: p[1], pressure: along((gone / total).min(1.0)), tilt });
+            out.push(Sample { x: p[0], y: p[1], pressure: along((gone / total).min(1.0)), tilt, twist, time: clock((gone / total).min(1.0)) });
         }
         self.canvas.cancel_stroke();
         let brush = Brush { smoothing: 0.0, ..if erase { self.eraser.clone() } else { self.brush.clone() } };

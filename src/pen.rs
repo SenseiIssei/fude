@@ -39,6 +39,8 @@ pub struct PenEvent {
     pub y: f32,
     pub pressure: f32,
     pub tilt: [f32; 2],
+    /// Degrees the pen is turned around its own axis, 0 for pens that cannot tell.
+    pub twist: f32,
     pub barrel: bool,
     pub eraser: bool,
 }
@@ -137,7 +139,7 @@ mod wintab {
         pub pressure: u32,
         pub azimuth: i32,
         pub altitude: i32,
-        pub _twist: i32,
+        pub twist: i32,
     }
     pub const PACKET_SHORT: usize = 6 * 4;
     const _: () = assert!(size_of::<Packet>() == 9 * 4);
@@ -297,6 +299,8 @@ mod imp {
         tilt: bool,
         az_scale: f32,
         alt_scale: f32,
+        /// Degrees per count, 0 for pens that do not know how they are turned.
+        twist_scale: f32,
     }
 
     /// Wintab axis directions differ between drivers and the mapped area can change in the
@@ -531,10 +535,12 @@ mod imp {
             if info.penMask & PEN_MASK_TILT_X != 0 { info.tiltX as f32 } else { 0.0 },
             if info.penMask & PEN_MASK_TILT_Y != 0 { info.tiltY as f32 } else { 0.0 },
         ];
+        let mut twist = if info.penMask & PEN_MASK_ROTATION != 0 { info.rotation as f32 } else { 0.0 };
         if ROT180.with(|c| c.get()) {
             if let Some((_, d)) = rects {
                 (sx, sy) = rotate180(sx, sy, [d.left as f32, d.top as f32, d.right as f32, d.bottom as f32]);
                 tilt = [-tilt[0], -tilt[1]];
+                twist = (twist + 180.0) % 360.0;
             }
         }
         PenEvent {
@@ -543,6 +549,7 @@ mod imp {
             y: sy - origin.y as f32,
             pressure: pressure.clamp(0.0, 1.0),
             tilt,
+            twist,
             barrel: info.penFlags & PEN_FLAG_BARREL != 0,
             eraser: info.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER) != 0,
         }
@@ -782,6 +789,7 @@ mod imp {
             tilt,
             az_scale: std::f32::consts::TAU / ori[0].max.max(1) as f32,
             alt_scale: std::f32::consts::FRAC_PI_2 / ori[1].max.max(1) as f32,
+            twist_scale: if ori[2].max > 0 { 360.0 / (ori[2].max as f32 + 1.0) } else { 0.0 },
         }));
         true
     }
@@ -913,9 +921,11 @@ mod imp {
     fn tab_event(t: &Tab, origin: POINT, p: &Packet, phase: PenPhase) -> PenEvent {
         let (mut sx, mut sy) = tab_screen(t, p);
         let mut tilt = tab_tilt(t, p);
+        let mut twist = if t.tilt { p.twist as f32 * t.twist_scale } else { 0.0 };
         if ROT180.get() {
             (sx, sy) = rotate180(sx, sy, map_rect(t));
             tilt = [-tilt[0], -tilt[1]];
+            twist = (twist + 180.0) % 360.0;
         }
         PenEvent {
             phase,
@@ -923,6 +933,7 @@ mod imp {
             y: sy - origin.y as f32,
             pressure: (p.pressure.saturating_sub(t.p_min) as f32 / t.p_span).clamp(0.0, 1.0),
             tilt,
+            twist,
             barrel: p.buttons & 0b110 != 0,
             eraser: p.status & wt::TPS_INVERT != 0 || is_eraser(t, p.cursor),
         }

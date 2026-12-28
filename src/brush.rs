@@ -1,7 +1,10 @@
 //! Brush settings, presets, the pressure curve and the stroke engine that turns pen
 //! samples into evenly spaced stamps.
 
+use std::collections::VecDeque;
+
 use crate::gpu::StampInstance;
+use crate::sensors::{self, Dynamics, Param, Run};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AngleMode {
@@ -10,7 +13,7 @@ pub enum AngleMode {
     Tilt,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Brush {
     pub name: String,
     /// Diameter in document pixels.
@@ -62,10 +65,18 @@ pub struct Brush {
     /// File name inside the tips folder, for a picture tip.
     pub tip_file: String,
     pub texture_file: String,
+    /// What follows the pen, the stroke and chance beyond the settings above, and the
+    /// special ways to put paint down.
+    pub dy: Dynamics,
+    /// Words to find the brush by, separated by commas.
+    pub tags: String,
+    pub fav: bool,
 }
 
 /// Built-in tip shapes, drawn in the stamp shader.
-pub const TIPS: [&str; 5] = ["Round", "Square", "Bristles", "Splatter", "Rake"];
+pub const TIPS: [&str; 6] = ["Round", "Square", "Bristles", "Splatter", "Rake", "Hairs"];
+/// Single hairs that touch the paper or not, how many and how thick is in `Dynamics::hair`.
+pub const TIP_HAIRS: u32 = 5;
 pub const TIP_IMAGE: u32 = 100;
 /// Built-in paper textures for the grain.
 pub const TEXTURES: [&str; 4] = ["Noise", "Canvas", "Paper fibres", "Sponge"];
@@ -79,7 +90,29 @@ pub fn tips_dir() -> std::path::PathBuf {
 impl Brush {
     /// True when the dabs vary in colour.
     pub fn colour_dynamics(&self) -> bool {
-        self.hue_jitter + self.sat_jitter + self.val_jitter + self.bg_jitter > 0.0 && !self.smudge
+        (self.hue_jitter + self.sat_jitter + self.val_jitter + self.bg_jitter > 0.0 || self.dy.colours()) && !self.smudge
+    }
+
+    /// True when the dabs differ in the most they may leave.
+    pub fn opacity_dynamics(&self) -> bool {
+        self.opacity_pressure > 0.0 || self.dy.has(Param::Opacity)
+    }
+
+    /// The dabs of a hair tip carry how low the brush is held as a hardness from 2 to 3.
+    fn hairs(&self) -> f32 {
+        if self.tip == TIP_HAIRS && !self.smudge { 2.0 } else { 0.0 }
+    }
+
+    /// The name of the tip's picture: a file, or for hairs what they are like.
+    pub fn tip_picture(&self) -> String {
+        match self.tip {
+            TIP_HAIRS => format!("hairs {} {}", self.dy.hair[0], self.dy.hair[1]),
+            _ => self.tip_file.clone(),
+        }
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.split(',').any(|t| t.trim().eq_ignore_ascii_case(tag))
     }
 
     pub fn base(name: &str) -> Self {
@@ -115,12 +148,16 @@ impl Brush {
             texture: 0,
             tip_file: String::new(),
             texture_file: String::new(),
+            dy: Dynamics::default(),
+            tags: String::new(),
+            fav: false,
         }
     }
 
     /// One line of text for the presets file: name, then every setting.
     pub fn to_line(&self) -> String {
-        let name: String = self.name.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let plain = |s: &str| -> String { s.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect() };
+        let name = plain(&self.name);
         let f = [
             self.size, self.opacity, self.flow, self.hardness, self.spacing, self.roundness, self.angle,
             self.size_pressure, self.flow_pressure, self.grain, self.grain_scale, self.scatter, self.size_jitter,
@@ -134,7 +171,12 @@ impl Brush {
             AngleMode::Tilt => 2,
         };
         let d = &self.dual;
-        format!("{name}\t{}\t{mode}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", nums.join(","), self.smudge as u8, self.tip, self.texture, self.tip_file, self.texture_file, d.tip, d.tip_file)
+        let mut line = format!("{name}\t{}\t{mode}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", nums.join(","), self.smudge as u8, self.tip, self.texture, self.tip_file, self.texture_file, d.tip, d.tip_file);
+        let dy = self.dy.write();
+        if self.fav || !dy.is_empty() || !self.tags.is_empty() {
+            line += &format!("\t{dy}\t{}\t{}", plain(&self.tags), self.fav as u8);
+        }
+        line
     }
 
     /// Reads a line written by `to_line`; None for a broken line.
@@ -185,6 +227,9 @@ impl Brush {
             texture: num(5),
             tip_file: txt(6),
             texture_file: txt(7),
+            dy: p.get(10).map(|s| Dynamics::read(s)).unwrap_or_default(),
+            tags: txt(11),
+            fav: num(12) == 1,
         })
     }
 }
@@ -192,6 +237,13 @@ impl Brush {
 /// Saved preset lists: `brushes` then `erasers`, None when there is no file yet.
 pub fn load_presets() -> Option<(Vec<Brush>, Vec<Brush>)> {
     let text = std::fs::read_to_string(presets_path()).ok()?;
+    let (b, e) = read_presets(&text);
+    (!b.is_empty() && !e.is_empty()).then_some((b, e))
+}
+
+/// Presets stored before there were new built-in ones get those once, at the end. A line
+/// "V" says it is done, so deleted ones stay away; older versions of fude skip it.
+fn read_presets(text: &str) -> (Vec<Brush>, Vec<Brush>) {
     let (mut b, mut e) = (Vec::new(), Vec::new());
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("B\t") {
@@ -200,11 +252,18 @@ pub fn load_presets() -> Option<(Vec<Brush>, Vec<Brush>)> {
             e.extend(Brush::from_line(rest));
         }
     }
-    (!b.is_empty() && !e.is_empty()).then_some((b, e))
+    if !b.is_empty() && !text.lines().any(|l| l.starts_with("V\t")) {
+        crate::brushlib::add_missing(&mut b, presets().split_off(OLD_PRESETS));
+        b.iter_mut().filter(|b| b.tags.is_empty()).for_each(|b| b.tags = built_in_tags(&b.name).into());
+    }
+    (b, e)
 }
 
+/// Built-in brushes there were before the sensors.
+pub const OLD_PRESETS: usize = 16;
+
 pub fn save_presets(brushes: &[Brush], erasers: &[Brush]) -> Result<(), String> {
-    let mut text = String::new();
+    let mut text = String::from("V\t2\n");
     for b in brushes {
         text.push_str("B\t");
         text.push_str(&b.to_line());
@@ -227,6 +286,7 @@ fn presets_path() -> std::path::PathBuf {
 }
 
 pub fn presets() -> Vec<Brush> {
+    use crate::sensors::{Dynamics, Link, Param::*, Sensor::*};
     vec![
         Brush { size: 6.0, hardness: 0.85, grain: 0.75, grain_scale: 1.6, size_pressure: 0.45, flow_pressure: 0.85, opacity: 0.95, smoothing: 0.15, spacing: 0.06, angle_mode: AngleMode::Tilt, roundness: 0.85, ..Brush::base("Pencil") },
         Brush { size: 8.0, hardness: 0.95, size_pressure: 0.92, smoothing: 0.45, spacing: 0.05, ..Brush::base("Ink Pen") },
@@ -248,7 +308,67 @@ pub fn presets() -> Vec<Brush> {
             dual: crate::dual::Dual { on: true, tip: 2, size: 1.1, spacing: 0.06, scatter: 0.02, ..Default::default() },
             ..Brush::base("Dry Paint")
         },
+        // From here on brushes that follow the pen and the stroke in more than pressure.
+        Brush {
+            // Upright a thin line, lying a broad soft side.
+            size: 70.0, hardness: 0.5, roundness: 0.75, angle_mode: AngleMode::Tilt, grain: 0.85, grain_scale: 2.0, size_pressure: 0.1, flow_pressure: 0.9, spacing: 0.05, smoothing: 0.1,
+            dy: Dynamics::links([Link::new(Size, Tilt, 0.92), Link::new(Flow, Tilt, 0.55).falling(), Link::new(Hardness, Tilt, 0.6).falling()]),
+            ..Brush::base("Tilt Shader")
+        },
+        Brush {
+            size: 16.0, hardness: 0.95, size_pressure: 0.6, spacing: 0.04, smoothing: 0.35,
+            dy: Dynamics::links([Link::new(Size, Speed, 0.8).falling().over(2500.0)]),
+            ..Brush::base("Speed Ink")
+        },
+        Brush {
+            size: 14.0, hardness: 0.95, size_pressure: 0.3, spacing: 0.04, smoothing: 0.35,
+            dy: Dynamics::links([Link::new(Size, Fade, 1.0).falling().over(600.0)]),
+            ..Brush::base("Fade Out Ink")
+        },
+        Brush {
+            // Its paint runs out, and light pressure lets fewer hairs touch.
+            size: 56.0, hardness: 0.7, tip: TIP_HAIRS, flow: 0.8, size_pressure: 0.15, spacing: 0.03, smoothing: 0.2,
+            dy: Dynamics { hair: [0.55, 0.3], ..Dynamics::links([Link::new(Hardness, Pressure, 0.75), Link::new(Flow, Distance, 0.85).falling().over(2500.0)]) },
+            ..Brush::base("Dry Bristles")
+        },
+        Brush {
+            size: 80.0, hardness: 0.75, opacity: 0.5, flow: 0.5, flow_pressure: 0.5, size_pressure: 0.4, grain: 0.25, grain_scale: 5.0, spacing: 0.05, smoothing: 0.2,
+            dy: Dynamics { wet: 0.8, ..Default::default() },
+            ..Brush::base("Wet Wash")
+        },
+        Brush {
+            size: 90.0, hardness: 0.2, flow: 0.12, flow_pressure: 0.9, size_pressure: 0.0, spacing: 0.08, smoothing: 0.1,
+            dy: Dynamics { noise: 0.7, air: 60.0, ..Default::default() },
+            ..Brush::base("Spray Can")
+        },
+        Brush {
+            size: 34.0, hardness: 0.9, roundness: 0.4, scatter: 1.2, size_jitter: 0.5, size_pressure: 0.3, spacing: 0.35, smoothing: 0.1,
+            dy: Dynamics::links([Link::new(Angle, RandomDab, 1.0), Link::new(Hue, RandomDab, 0.06), Link::new(Brightness, RandomDab, 0.3), Link::new(Mix, RandomStroke, 0.3)]),
+            ..Brush::base("Foliage")
+        },
+        Brush {
+            // The two colours change places with the direction, like a folded ribbon.
+            size: 36.0, hardness: 0.95, roundness: 0.15, angle: 40.0, size_pressure: 0.3, spacing: 0.02, smoothing: 0.4,
+            dy: Dynamics::links([Link { repeat: false, ..Link::new(Mix, Direction, 0.9).curve(&[[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]) }]),
+            ..Brush::base("Ribbon")
+        },
     ]
+    .into_iter()
+    .map(|b| Brush { tags: built_in_tags(&b.name).into(), ..b })
+    .collect()
+}
+
+fn built_in_tags(name: &str) -> &'static str {
+    match name {
+        "Pencil" | "Chalk" | "Tilt Shader" | "Dry Paint" => "Dry",
+        "Ink Pen" | "Fine Liner" | "Calligraphy" | "Marker" | "Speed Ink" | "Fade Out Ink" | "Ribbon" => "Ink",
+        "Hard Round" | "Soft Round" | "Airbrush" => "Basic",
+        "Watercolor" | "Wet Wash" => "Wet",
+        "Bristle Paint" | "Dry Bristles" => "Paint",
+        "Smudge" | "Blender" | "Wet Mix" => "Mixing",
+        "Spray" | "Spray Can" | "Foliage" => "Effects",
+        _ => "",
+    }
 }
 
 pub fn eraser_presets() -> Vec<Brush> {
@@ -312,13 +432,24 @@ impl Default for PressureCurve {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Sample {
     pub x: f32,
     pub y: f32,
     pub pressure: f32,
     pub tilt: [f32; 2],
+    /// Degrees the pen is turned around its own axis.
+    pub twist: f32,
+    /// Seconds, from any start.
+    pub time: f64,
 }
+
+/// The averaging stabiliser goes over at most this many points.
+pub const MAX_AVERAGE: usize = 200;
+/// While the pen rests the stabiliser takes this many points a second, about what pens send.
+const REST_RATE: f32 = 200.0;
+/// Most airbrush dabs for one frame, however late it is.
+const AIR_BURST: u32 = 40;
 
 pub struct StrokeEngine {
     prev: Option<Sample>,
@@ -341,12 +472,35 @@ pub struct StrokeEngine {
     second_out: Vec<StampInstance>,
     /// Whole pixels instead of soft dabs.
     pub pixel: Option<crate::pixelart::Line>,
+    /// What the brush's dynamics have counted so far; None for a brush without.
+    run: Option<Box<Run>>,
+    /// Brush and background colour, for dabs that work out their own.
+    pub ink: [[f32; 3]; 2],
+    /// Screen points per document pixel, so the speed is the hand's, not the zoom's.
+    pub screen: f32,
+    /// Averaging stabiliser: over how many points, 0 for off.
+    pub average: usize,
+    last: VecDeque<Sample>,
+    /// Part of a point owed to the stabiliser while the pen rests.
+    owed: f32,
+    /// Seconds since the last dab, for the airbrush.
+    idle: f32,
 }
 
 impl Default for StrokeEngine {
     fn default() -> Self {
-        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None, second: None, second_out: Vec::new(), pixel: None }
+        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None, second: None, second_out: Vec::new(), pixel: None, run: None, ink: [[0.0; 3], [1.0; 3]], screen: 1.0, average: 0, last: VecDeque::new(), owed: 0.0, idle: 0.0 }
     }
+}
+
+#[inline(always)]
+fn rand(rng: &mut u32) -> f32 {
+    let mut x = *rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *rng = x;
+    (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -354,13 +508,9 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 impl StrokeEngine {
+    #[inline(always)]
     fn rand(&mut self) -> f32 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x;
-        (x >> 8) as f32 / (1u32 << 24) as f32
+        rand(&mut self.rng)
     }
 
     /// The second tip's dabs of a dual brush, to be drained after every call.
@@ -369,22 +519,36 @@ impl StrokeEngine {
     }
 
     pub fn begin(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        let rng = &mut self.rng;
+        let run = if self.pixel.is_some() { None } else { Run::new(&b.dy.links, &s, &mut || rand(rng)) };
         self.second_out.clear();
         self.second = (b.dual.on && !b.smudge).then(|| {
             // Other random numbers than the first tip, or both would scatter alike.
-            let e = StrokeEngine { rng: self.rng.rotate_left(13) ^ 0x5bd1_e995, mirror_x: self.mirror_x, mirror_y: self.mirror_y, ..Default::default() };
+            let e = StrokeEngine { rng: self.rng.rotate_left(13) ^ 0x5bd1_e995, mirror_x: self.mirror_x, mirror_y: self.mirror_y, screen: self.screen, average: self.average, ..Default::default() };
             Box::new((crate::dual::Dual::brush(b), e))
         });
         if let Some(d) = self.second.as_mut() {
-            d.1.begin(s, &d.0, &mut self.second_out);
+            // Both tips grow and shrink together.
+            d.1.start(s, &d.0, run.as_ref().and_then(|r| r.of_size()), &mut self.second_out);
         }
+        self.start(s, b, run, out);
+    }
+
+    fn start(&mut self, s: Sample, b: &Brush, run: Option<Box<Run>>, out: &mut Vec<StampInstance>) {
+        self.run = run;
+        self.last.clear();
+        (self.owed, self.idle) = (0.0, 0.0);
         self.prev = Some(s);
         self.smooth = Some(s);
         self.raw_last = Some(s);
         self.nozzle = Some(s);
         self.to_next = 0.0;
         self.dir = 0.0;
-        self.stamp(s, b, out);
+        if self.linked(b) {
+            self.stamp_linked(&s, b, out);
+        } else {
+            self.stamp(&s, b, out);
+        }
         self.to_next = self.step(s.pressure, b);
     }
 
@@ -405,7 +569,7 @@ impl StrokeEngine {
             return None;
         }
         let t = (d - self.string) / d;
-        let moved = Sample { x: n.x + dx * t, y: n.y + dy * t, pressure: s.pressure, tilt: s.tilt };
+        let moved = Sample { x: n.x + dx * t, y: n.y + dy * t, ..s };
         self.nozzle = Some(moved);
         Some(moved)
     }
@@ -419,11 +583,14 @@ impl StrokeEngine {
     pub fn add(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
         if let Some(d) = self.second.as_mut() {
             d.0.smoothing = b.smoothing;
-            d.1.string = self.string;
+            (d.1.string, d.1.average) = (self.string, self.average);
             d.1.add(s, &d.0, &mut self.second_out);
         }
         self.raw_last = Some(s);
         let Some(s) = self.pull(s) else { return };
+        if self.average > 1 {
+            return self.averaged(s, b, out);
+        }
         let k = Self::smooth_factor(b);
         let sm = match self.smooth {
             Some(p) => Sample {
@@ -431,6 +598,7 @@ impl StrokeEngine {
                 y: lerp(p.y, s.y, k),
                 pressure: lerp(p.pressure, s.pressure, (k * 1.5).min(1.0)),
                 tilt: [lerp(p.tilt[0], s.tilt[0], k), lerp(p.tilt[1], s.tilt[1], k)],
+                ..s
             },
             None => s,
         };
@@ -438,13 +606,92 @@ impl StrokeEngine {
         self.segment(sm, b, out);
     }
 
+    /// The averaging stabiliser: the brush goes to the mean of the last points, which
+    /// trails behind the pen and catches up with it when it rests.
+    fn averaged(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        let n = self.average.min(MAX_AVERAGE);
+        if self.last.is_empty() {
+            // Before the first point the pen stood where the stroke began.
+            let from = self.smooth.unwrap_or(s);
+            self.last.extend(std::iter::repeat_n(from, n));
+        }
+        self.last.push_back(s);
+        while self.last.len() > n {
+            self.last.pop_front();
+        }
+        let mut sum = [0f64; 5];
+        for p in &self.last {
+            for (k, v) in [p.x, p.y, p.pressure, p.tilt[0], p.tilt[1]].into_iter().enumerate() {
+                sum[k] += v as f64;
+            }
+        }
+        let [x, y, pressure, tx, ty] = sum.map(|v| (v / self.last.len() as f64) as f32);
+        let sm = Sample { x, y, pressure, tilt: [tx, ty], ..s };
+        self.smooth = Some(sm);
+        self.segment(sm, b, out);
+    }
+
+    /// Where the stabiliser is heading while the pen rests, None once it is there.
+    fn behind(&self) -> Option<Sample> {
+        let to = if self.string > 0.0 { self.nozzle } else { self.raw_last }?;
+        let at = self.smooth?;
+        (self.average > 1 && (at.x - to.x).abs() + (at.y - to.y).abs() > 0.05).then_some(to)
+    }
+
+    /// Whether something still happens while the pen is down and does not move.
+    pub fn rests(&self, b: &Brush) -> bool {
+        self.prev.is_some() && (b.dy.air > 0.0 && self.pixel.is_none() || self.behind().is_some())
+    }
+
+    /// `dt` seconds pass with the pen down: the stabilised line catches up and the
+    /// airbrush goes on spraying.
+    pub fn rest(&mut self, dt: f32, b: &Brush, out: &mut Vec<StampInstance>) {
+        if let Some(d) = self.second.as_mut() {
+            d.1.rest(dt, &d.0, &mut self.second_out);
+        }
+        let Some(at) = self.prev else { return };
+        let mut from = at;
+        if let Some(mut to) = self.behind() {
+            self.owed += (dt * REST_RATE).min(MAX_AVERAGE as f32);
+            to.time += dt as f64;
+            while self.owed >= 1.0 {
+                self.owed -= 1.0;
+                self.averaged(to, b, out);
+            }
+            from = self.prev.unwrap_or(at);
+        } else {
+            self.owed = 0.0;
+            if let Some(r) = self.run.as_mut() {
+                r.rested(dt);
+            }
+        }
+        if b.dy.air > 0.0 && self.pixel.is_none() {
+            self.idle += dt;
+            let gap = 1.0 / b.dy.air;
+            for _ in 0..AIR_BURST {
+                if self.idle < gap {
+                    return;
+                }
+                let left = self.idle - gap;
+                // Only an airbrush gets here.
+                self.stamp_linked(&from, b, out);
+                self.idle = left;
+            }
+            self.idle = 0.0;
+        }
+    }
+
     /// Lets the stabilised point catch up with the pen so the line ends where the pen left.
     pub fn end(&mut self, b: &Brush, out: &mut Vec<StampInstance>) {
         if let Some(mut d) = self.second.take() {
-            d.1.string = self.string;
+            (d.1.string, d.1.average) = (self.string, self.average);
             d.1.end(&d.0, &mut self.second_out);
         }
-        if let Some(raw) = self.raw_last {
+        if let Some(raw) = self.raw_last.filter(|_| !self.last.is_empty()) {
+            for _ in 0..self.last.len() {
+                self.averaged(raw, b, out);
+            }
+        } else if let Some(raw) = self.raw_last {
             if b.smoothing > 0.0 || self.string > 0.0 {
                 for _ in 0..60 {
                     let Some(p) = self.smooth else { break };
@@ -457,6 +704,7 @@ impl StrokeEngine {
                         y: lerp(p.y, raw.y, k),
                         pressure: lerp(p.pressure, raw.pressure, k),
                         tilt: raw.tilt,
+                        ..raw
                     };
                     self.smooth = Some(sm);
                     self.segment(sm, b, out);
@@ -467,6 +715,9 @@ impl StrokeEngine {
         self.smooth = None;
         self.raw_last = None;
         self.nozzle = None;
+        self.run = None;
+        // A long memory is not kept between strokes.
+        self.last = VecDeque::new();
         if let Some(mut l) = self.pixel.take() {
             let mut dabs = Vec::new();
             l.end(&mut |p, n| dabs.push((p, n)));
@@ -493,7 +744,10 @@ impl StrokeEngine {
     }
 
     fn step(&self, pressure: f32, b: &Brush) -> f32 {
-        let d = Self::radius(pressure, b) * 2.0;
+        let mut d = Self::radius(pressure, b) * 2.0;
+        if let Some(r) = &self.run {
+            d *= r.step_size;
+        }
         (d * b.spacing).max(0.35)
     }
 
@@ -510,6 +764,9 @@ impl StrokeEngine {
         let dx = s.x - a.x;
         let dy = s.y - a.y;
         let len = (dx * dx + dy * dy).sqrt();
+        if let Some(r) = self.run.as_mut() {
+            r.moved(len * self.screen, s.time);
+        }
         if len < 1e-4 {
             self.prev = Some(Sample { pressure: s.pressure, ..a });
             return;
@@ -520,6 +777,7 @@ impl StrokeEngine {
             return;
         }
         self.dir = dy.atan2(dx);
+        let linked = self.linked(b);
         let mut guard = 0;
         while self.to_next <= len && guard < 20000 {
             guard += 1;
@@ -529,17 +787,34 @@ impl StrokeEngine {
                 y: a.y + dy * t,
                 pressure: lerp(a.pressure, s.pressure, t),
                 tilt: [lerp(a.tilt[0], s.tilt[0], t), lerp(a.tilt[1], s.tilt[1], t)],
+                ..s
             };
-            self.stamp(p, b, out);
+            if linked {
+                if let Some(r) = self.run.as_mut() {
+                    r.at(t, self.to_next);
+                }
+                self.stamp_linked(&p, b, out);
+            } else {
+                self.stamp(&p, b, out);
+            }
             self.to_next += self.step(p.pressure, b);
         }
         self.to_next -= len;
+        if let Some(r) = self.run.as_mut() {
+            r.passed(len);
+        }
         self.prev = Some(s);
     }
 
-    fn stamp(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+    /// Whether the brush needs more than the plain settings. Whole pixels never do.
+    fn linked(&self, b: &Brush) -> bool {
+        self.pixel.is_none() && (self.run.is_some() || b.dy.flip != [false; 2] || b.dy.air > 0.0)
+    }
+
+    #[inline(always)]
+    fn stamp(&mut self, s: &Sample, b: &Brush, out: &mut Vec<StampInstance>) {
         if self.pixel.is_some() {
-            self.pixel_to(s, b, out);
+            self.pixel_to(*s, b, out);
             return;
         }
         let mut radius = Self::radius(s.pressure, b);
@@ -572,11 +847,71 @@ impl StrokeEngine {
             radius,
             angle,
             roundness: b.roundness.clamp(0.05, 1.0),
-            hardness: b.hardness.clamp(0.0, 1.0),
+            hardness: b.hardness.clamp(0.0, 1.0) + b.hairs(),
             flow: flow.clamp(0.0, 1.0),
             opacity: (1.0 - b.opacity_pressure * (1.0 - s.pressure)).clamp(0.0, 1.0),
             seed: self.rand(),
         };
+        self.place(base, out);
+    }
+
+    /// `stamp` for a brush with dynamics: the same settings, then what the links make of
+    /// them.
+    #[inline(never)]
+    fn stamp_linked(&mut self, s: &Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        use std::f32::consts::{PI, TAU};
+        self.idle = 0.0;
+        let rng = &mut self.rng;
+        let m = self.run.as_mut().map_or(sensors::Mods::NONE, |r| r.dab(s, self.dir, &mut || rand(rng)));
+        let mut radius = Self::radius(s.pressure, b) * m.size;
+        if b.size_jitter > 0.0 {
+            radius *= 1.0 - b.size_jitter * self.rand();
+        }
+        let flow = b.flow * (1.0 - b.flow_pressure * (1.0 - s.pressure)) * m.flow;
+        let mut angle = b.angle.to_radians() + m.angle;
+        match b.angle_mode {
+            AngleMode::Fixed => {}
+            AngleMode::Direction => angle += self.dir,
+            AngleMode::Tilt if s.tilt[0].abs() + s.tilt[1].abs() > 2.0 => angle += s.tilt[1].atan2(s.tilt[0]),
+            AngleMode::Tilt => {}
+        }
+        if b.angle_jitter > 0.0 {
+            angle += (self.rand() - 0.5) * TAU * b.angle_jitter;
+        }
+        let (mut x, mut y) = (s.x, s.y);
+        if b.scatter > 0.0 {
+            let r = self.rand().sqrt() * b.scatter * m.scatter * radius * 2.0;
+            let a = self.rand() * TAU;
+            x += r * a.cos();
+            y += r * a.sin();
+        }
+        let flip = [b.dy.flip[0] ^ m.flip[0], b.dy.flip[1] ^ m.flip[1]];
+        // Upside down is sideways and half a turn. A mirrored tip has a negative roundness.
+        if flip[1] {
+            angle += PI;
+        }
+        let side = if flip[0] ^ flip[1] { -1.0 } else { 1.0 };
+        let mut seed = self.rand();
+        if self.run.as_ref().is_some_and(|r| r.tint) {
+            seed = sensors::pack_colour(sensors::colour(&self.ink, [b.hue_jitter, b.sat_jitter, b.val_jitter, b.bg_jitter], seed, &m));
+        }
+        let base = StampInstance {
+            pos: [x, y],
+            radius,
+            angle,
+            roundness: (b.roundness * m.roundness).clamp(0.05, 1.0) * side,
+            hardness: (b.hardness * m.hardness).clamp(0.0, 1.0) + b.hairs(),
+            flow: flow.clamp(0.0, 1.0),
+            opacity: ((1.0 - b.opacity_pressure * (1.0 - s.pressure)) * m.opacity).clamp(0.0, 1.0),
+            seed,
+        };
+        self.place(base, out);
+    }
+
+    /// Puts a dab down, and its twins across the symmetry axes.
+    #[inline(always)]
+    fn place(&self, base: StampInstance, out: &mut Vec<StampInstance>) {
+        let ([x, y], angle) = (base.pos, base.angle);
         out.push(base);
         if let Some(ax) = self.mirror_x {
             out.push(StampInstance { pos: [2.0 * ax - x, y], angle: std::f32::consts::PI - angle, ..base });
@@ -610,6 +945,21 @@ mod tests {
         assert!(Brush::from_line("broken").is_none());
     }
 
+    /// Stored presets get the new built-in ones once, behind their own; deleted ones stay
+    /// away afterwards.
+    #[test]
+    fn new_built_in_brushes_come_once() {
+        let line = |b: &Brush| format!("B\t{}\n", b.to_line());
+        let mine = Brush { size: 33.0, ..Brush::base("Mine") };
+        let mut chalk = presets()[8].clone();
+        (chalk.tags, chalk.size) = (String::new(), 77.0);
+        let old = line(&mine) + &line(&chalk) + "E\t" + &eraser_presets()[0].to_line();
+        let (b, e) = read_presets(&old);
+        assert_eq!((b.len(), e.len()), (2 + presets().len() - OLD_PRESETS, 1));
+        assert!(b[0] == mine && b[1].size == 77.0 && b[1].tags == "Dry" && b[2].name == "Tilt Shader");
+        assert_eq!(read_presets(&format!("V\t2\n{old}")).0.len(), 2);
+    }
+
     /// A line as fude 0.2 wrote it reads as the same brush: no dual tip, texture as before.
     #[test]
     fn presets_from_before_dual_brushes_stay_as_they_were() {
@@ -628,7 +978,7 @@ mod tests {
         let mut e = StrokeEngine::default();
         let mut out = Vec::new();
         let mut second = Vec::new();
-        let at = |x: f32| Sample { x, y: 0.5 * x, pressure: 1.0, tilt: [0.0, 0.0] };
+        let at = |x: f32| Sample { x, y: 0.5 * x, pressure: 1.0, tilt: [0.0, 0.0], ..Default::default() };
         e.begin(at(0.0), &b, &mut out);
         second.append(e.second_dabs());
         for k in 1..=20 {
@@ -647,7 +997,7 @@ mod tests {
     #[test]
     fn pulled_string_ignores_wobbles_shorter_than_the_string() {
         let b = Brush { smoothing: 0.0, spacing: 0.1, ..presets()[3].clone() };
-        let at = |x: f32, y: f32| Sample { x, y, pressure: 1.0, tilt: [0.0, 0.0] };
+        let at = |x: f32, y: f32| Sample { x, y, pressure: 1.0, tilt: [0.0, 0.0], ..Default::default() };
         let mut e = StrokeEngine { string: 20.0, ..Default::default() };
         let mut out = Vec::new();
         e.begin(at(0.0, 0.0), &b, &mut out);
@@ -675,11 +1025,166 @@ mod tests {
     #[test]
     fn no_string_means_the_brush_follows_the_pen() {
         let b = Brush { smoothing: 0.0, ..presets()[3].clone() };
-        let at = |x: f32| Sample { x, y: 0.0, pressure: 1.0, tilt: [0.0, 0.0] };
+        let at = |x: f32| Sample { x, y: 0.0, pressure: 1.0, tilt: [0.0, 0.0], ..Default::default() };
         let mut e = StrokeEngine::default();
         let mut out = Vec::new();
         e.begin(at(0.0), &b, &mut out);
         e.add(at(5.0), &b, &mut out);
         assert!(out.len() > 1 && e.string_ends().is_none());
+    }
+
+    fn dabs(out: &[StampInstance]) -> &[u32] {
+        bytemuck::cast_slice(out)
+    }
+
+    /// Brushes from before dynamics place the very same dabs as they did in 0.3.1, whatever
+    /// else is set.
+    #[test]
+    fn old_brushes_paint_as_before_bit_for_bit() {
+        let old = presets().into_iter().take(16).chain(eraser_presets());
+        let mut n = 0;
+        for b in old {
+            for (mirror, string) in [(None, 0.0), (Some(200.0), 0.0), (None, 25.0)] {
+                let mut was = crate::brush_ref::StrokeEngine::default();
+                (was.mirror_x, was.mirror_y, was.string) = (mirror, mirror, string);
+                let mut is = StrokeEngine { mirror_x: mirror, mirror_y: mirror, string, screen: 0.7, ink: [[0.3; 3]; 2], ..Default::default() };
+                let (mut a, mut c) = (Vec::new(), Vec::new());
+                for stroke in 0..3 {
+                    let at = |k: usize| {
+                        let t = k as f32 / 60.0;
+                        Sample { x: 40.0 + t * 700.0, y: 200.0 + (t * 9.0 + stroke as f32).sin() * 120.0, pressure: (t * 3.0).sin().abs(), tilt: [t * 50.0 - 20.0, 15.0], twist: t * 300.0, time: t as f64 }
+                    };
+                    was.begin(at(0), &b, &mut a);
+                    is.begin(at(0), &b, &mut c);
+                    for k in 1..=60 {
+                        was.add(at(k), &b, &mut a);
+                        is.add(at(k), &b, &mut c);
+                        assert!(!is.rests(&b));
+                    }
+                    was.end(&b, &mut a);
+                    is.end(&b, &mut c);
+                    a.append(was.second_dabs());
+                    c.append(is.second_dabs());
+                }
+                assert!(a.len() > 100 && dabs(&a) == dabs(&c), "{} {mirror:?} {string}", b.name);
+                n += a.len();
+            }
+        }
+        assert!(n > 50_000, "{n}");
+    }
+
+    fn line(e: &mut StrokeEngine, b: &Brush, n: usize, to: f32) -> Vec<StampInstance> {
+        let mut out = Vec::new();
+        let at = |k: usize| Sample { x: to * k as f32 / n as f32, y: 0.0, pressure: 1.0, time: k as f64 * 0.005, ..Default::default() };
+        e.begin(at(0), b, &mut out);
+        (1..=n).for_each(|k| e.add(at(k), b, &mut out));
+        out
+    }
+
+    fn plain(name: &str) -> Brush {
+        Brush { size: 10.0, size_pressure: 0.0, smoothing: 0.0, spacing: 0.1, ..Brush::base(name) }
+    }
+
+    #[test]
+    fn the_average_trails_behind_and_catches_up_when_the_pen_rests() {
+        let b = plain("Average");
+        let mut e = StrokeEngine { average: 40, ..Default::default() };
+        let mut out = line(&mut e, &b, 100, 400.0);
+        let x = |o: &[StampInstance]| o.last().map_or(0.0, |d| d.pos[0]);
+        // The mean of the last forty points, four pixels apart.
+        assert!((x(&out) - (400.0 - 78.0)).abs() < 1.5, "{}", x(&out));
+        assert!(e.rests(&b));
+        e.rest(0.1, &b, &mut out);
+        let half = x(&out);
+        assert!(half > 340.0 && half < 395.0, "{half}");
+        e.rest(0.2, &b, &mut out);
+        assert!((x(&out) - 400.0).abs() < 1.1 && !e.rests(&b), "{}", x(&out));
+        e.end(&b, &mut out);
+        // Lifting in the middle ends the line at the pen as well.
+        let mut out = line(&mut e, &b, 100, 400.0);
+        e.end(&b, &mut out);
+        assert!((x(&out) - 400.0).abs() < 1.1 && out.windows(2).all(|w| w[1].pos[0] - w[0].pos[0] < 1.01));
+        assert_eq!(e.last.capacity(), 0);
+        // A shaking hand comes out nearly straight.
+        let shake = |average: usize| {
+            let mut e = StrokeEngine { average, ..Default::default() };
+            let mut out = Vec::new();
+            let at = |k: usize| Sample { x: k as f32 * 3.0, y: (k as f32 * 1.3).sin() * 6.0, pressure: 1.0, ..Default::default() };
+            e.begin(at(0), &b, &mut out);
+            (1..200).for_each(|k| e.add(at(k), &b, &mut out));
+            out.iter().skip(200).map(|d| d.pos[1].abs()).fold(0.0, f32::max)
+        };
+        assert!(shake(0) > 5.0 && shake(30) < 0.6, "{} {}", shake(0), shake(30));
+    }
+
+    #[test]
+    fn the_airbrush_sprays_on_while_the_pen_rests() {
+        let b = Brush { dy: Dynamics { air: 50.0, ..Default::default() }, ..plain("Air") };
+        let mut e = StrokeEngine::default();
+        let mut out = line(&mut e, &b, 10, 50.0);
+        let n = out.len();
+        for _ in 0..60 {
+            e.rest(1.0 / 60.0, &b, &mut out);
+        }
+        assert!((49..=51).contains(&(out.len() - n)), "{}", out.len() - n);
+        assert!(out[n..].iter().all(|d| d.pos == [50.0, 0.0]));
+        // A frame that took far too long does not empty the can.
+        e.rest(100.0, &b, &mut out);
+        assert!(out.len() < n + 51 + 41);
+        e.end(&b, &mut out);
+        assert!(!e.rests(&b));
+        let n = out.len();
+        e.rest(1.0, &b, &mut out);
+        assert_eq!(out.len(), n);
+    }
+
+    #[test]
+    fn links_reach_the_dabs() {
+        use crate::sensors::{Link, Sensor};
+        let with = |l: Link| Brush { dy: Dynamics::links([l]), ..plain("Links") };
+        let run = |b: &Brush| line(&mut StrokeEngine::default(), b, 50, 300.0);
+        // Thinner over the way, and the dabs get closer together with it.
+        let o = run(&with(Link::new(Param::Size, Sensor::Distance, 1.0).falling().over(200.0)));
+        let gap = |i: usize| o[i + 1].pos[0] - o[i].pos[0];
+        assert!(o[0].radius == 5.0 && (o.iter().find(|d| d.pos[0] > 100.0).unwrap().radius - 2.5).abs() < 0.05);
+        assert!(gap(0) > 0.9 && gap(120) < 0.7);
+        assert!(o.iter().filter(|d| d.pos[0] > 201.0).all(|d| d.radius == 0.0));
+        // Speed: 300 px in 0.25 s, at half the zoom 600 points a second.
+        let b = with(Link::new(Param::Flow, Sensor::Speed, 1.0).over(1200.0));
+        let o = line(&mut StrokeEngine { screen: 0.5, ..Default::default() }, &b, 50, 300.0);
+        assert!((o.last().unwrap().flow - 0.5).abs() < 0.02, "{}", o.last().unwrap().flow);
+        // Turned over: mirrored sideways, or mirrored and turned by half.
+        for (flip, side, turn) in [([false, false], 1.0, 0.0), ([true, false], -1.0, 0.0), ([false, true], -1.0, std::f32::consts::PI), ([true, true], 1.0, std::f32::consts::PI)] {
+            let o = run(&Brush { roundness: 0.5, dy: Dynamics { flip, ..Default::default() }, ..plain("Flip") });
+            assert!(o.iter().all(|d| d.roundness == 0.5 * side && d.angle == turn), "{flip:?}");
+        }
+        let o = run(&with(Link::new(Param::FlipX, Sensor::RandomDab, 1.0)));
+        let left = o.iter().filter(|d| d.roundness < 0.0).count();
+        assert!(left > o.len() / 3 && left < o.len() * 2 / 3);
+        // Colours travel in the seed.
+        let b = with(Link::new(Param::Mix, Sensor::Distance, 1.0).over(300.0));
+        let o = line(&mut StrokeEngine { ink: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], ..Default::default() }, &b, 50, 300.0);
+        let c = sensors::unpack_colour(o.iter().find(|d| d.pos[0] >= 150.0).unwrap().seed);
+        assert!((c[0] - 0.5).abs() < 0.01 && c[1] == 0.0 && (c[2] - 0.5).abs() < 0.01, "{c:?}");
+        // The second tip shrinks with the first.
+        let mut b = with(Link::new(Param::Size, Sensor::Distance, 1.0).falling().over(200.0));
+        b.dual = crate::dual::Dual { on: true, size: 0.5, scatter: 0.0, ..Default::default() };
+        let mut e = StrokeEngine::default();
+        line(&mut e, &b, 50, 100.0);
+        let s = std::mem::take(e.second_dabs());
+        assert!(s[0].radius == 2.5 && s.last().unwrap().radius < 1.4);
+    }
+
+    #[test]
+    fn dynamics_tags_and_favourites_are_kept_and_old_versions_skip_them() {
+        use crate::sensors::{Link, Sensor};
+        let b = Brush { tags: "Ink, my\tone".into(), fav: true, dy: Dynamics { wet: 0.5, ..Dynamics::links([Link::new(Param::Hue, Sensor::Speed, -0.2)]) }, ..plain("Kept") };
+        let line = b.to_line();
+        let back = Brush::from_line(&line).unwrap();
+        assert_eq!(back, Brush { tags: "Ink, myone".into(), ..b.clone() });
+        assert!(back.has_tag("ink") && back.has_tag("myone") && !back.has_tag("in"));
+        // 0.3 reads the first ten columns.
+        assert_eq!(line.split('\t').take(10).collect::<Vec<_>>().join("\t"), plain("Kept").to_line());
+        assert_eq!(Brush { tags: String::new(), ..presets()[0].clone() }.to_line().split('\t').count(), 10);
     }
 }

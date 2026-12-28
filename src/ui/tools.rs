@@ -27,6 +27,15 @@ pub(crate) fn pct_slider(ui: &mut Ui, v: &mut f32, text: &str) -> egui::Response
     }))
 }
 
+/// The name of a slider. In a wrapped row both go to the next line when they do not fit,
+/// a slider alone would run off the edge.
+fn slider_name(ui: &mut Ui, text: &str) {
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < ui.spacing().slider_width + 130.0 {
+        ui.end_row();
+    }
+    ui.label(text);
+}
+
 impl App {
     /// The tool's options in one row. When the row does not fit (a narrow window or a
     /// large interface size) the sliders get shorter, down to 40 pt; only if that is still
@@ -100,19 +109,22 @@ impl App {
                 }
                 let b = self.current_brush_mut();
                 ui.add_space(6.0);
-                ui.label("Size");
+                slider_name(ui, "Size");
                 ui.add(egui::Slider::new(&mut b.size, 1.0..=1000.0).logarithmic(true).max_decimals(0).suffix(" px"));
-                ui.label(if b.smudge { "Strength" } else { "Opacity" });
+                slider_name(ui, if b.smudge { "Strength" } else { "Opacity" });
                 pct_slider(ui, &mut b.opacity, "");
-                ui.label("Flow");
+                slider_name(ui, "Flow");
                 pct_slider(ui, &mut b.flow, "");
-                ui.label("Hardness");
+                slider_name(ui, "Hardness");
                 pct_slider(ui, &mut b.hardness, "");
-                ui.label("Stabilizer");
+                slider_name(ui, "Stabilizer");
                 pct_slider(ui, &mut b.smoothing, "");
-                ui.label("String");
+                slider_name(ui, "String");
                 ui.add(egui::Slider::new(&mut self.string_len, 0.0..=crate::stabilizer::MAX_STRING).max_decimals(0).suffix(" pt"))
                     .tip("Pulled string: the brush only moves once the pen is this far away, so small wobbles never reach the paper. 0 turns it off");
+                slider_name(ui, "Average");
+                ui.add(egui::Slider::new(&mut self.average, 0..=crate::brush::MAX_AVERAGE).logarithmic(true).suffix(" pts"))
+                    .tip("The brush goes to the average of this many pen points. It trails behind the pen and catches up when the pen rests. 0 turns it off");
                 self.symmetry_ui(ui);
             }
             Tool::LassoFill => {

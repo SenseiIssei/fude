@@ -63,7 +63,9 @@ impl App {
         if self.view.flip {
             t[0] = -t[0];
         }
-        Sample { x: d[0], y: d[1], pressure, tilt: t }
+        let (twist, time) = self.pace.now(matches!(p.src, Src::Pen));
+        let twist = (twist - self.view.rot.to_degrees()) * if self.view.flip { -1.0 } else { 1.0 };
+        Sample { x: d[0], y: d[1], pressure, tilt: t, twist, time }
     }
 
     /// No drag is going on (pointer up, nothing being dragged on the canvas).
@@ -391,6 +393,7 @@ impl App {
                 self.stamps.clear();
                 // A Shift line goes straight to the pen; the string applies from there on.
                 self.engine.string = 0.0;
+                self.engine_setup(self.average);
                 match self.last_end.filter(|_| self.mods.shift_key()) {
                     Some(last) => {
                         let straight = Brush { smoothing: 0.0, ..b.clone() };
@@ -907,7 +910,9 @@ impl App {
             mac_cmd: false,
             command: self.mods.control_key(),
         };
+        self.pace.batch(buf.len());
         for e in buf.drain(..) {
+            self.pace.next(e.twist);
             let pos = egui::pos2(e.x / ppp, e.y / ppp);
             match e.phase {
                 PenPhase::Hover => {
@@ -975,6 +980,7 @@ impl App {
             }
         }
         self.pen_buf = buf;
+        self.pace.done();
         // Keys the interface queued for itself (menus entered by keyboard, F6).
         ui_events.append(&mut self.ui.inject);
         ui_events
