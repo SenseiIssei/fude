@@ -198,6 +198,8 @@ pub struct Gpu {
     /// The composite and filter passes with the formulas of rich.rs, made with the first
     /// such adjustment.
     rich_pipes: [[OnceCell<wgpu::RenderPipeline>; 2]; 3],
+    /// The filters' pipelines (fx.rs), each made when it is used.
+    pub fx: crate::fx::FxGpu,
     /// Bit depths this graphics card can work with.
     offered: [bool; 3],
     /// The composite pass writing one channel: bakes strokes into a layer mask.
@@ -388,6 +390,8 @@ pub mod cflag {
     pub const FILL: u32 = 65536;
     /// With `OUT_LAYER`: cuts colours above full off (a float layer on its way down).
     pub const CUT: u32 = 131072;
+    /// A filter layer: `layer_tex` is what is below, filtered, its corner at `pad`.
+    pub const FILTERED: u32 = 262144;
 }
 
 #[repr(C)]
@@ -822,6 +826,7 @@ impl Gpu {
             layouts,
             layer_pipes,
             rich_pipes: Default::default(),
+            fx: Default::default(),
             offered,
             comp_pipeline_r8,
             comp_ubind,
@@ -880,6 +885,11 @@ impl Gpu {
     pub fn submit(&mut self, encoder: wgpu::CommandEncoder) {
         self.arena.flush(&self.queue);
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Waits until the graphics card is done with everything.
+    pub fn wait(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
     }
 
     pub fn view_bind(&self, tex: &wgpu::TextureView) -> wgpu::BindGroup {

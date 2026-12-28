@@ -152,14 +152,15 @@ impl Grab {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FilterKind {
     BrightContrast,
-    Blur,
     Posterize,
-    Sharpen,
-    MotionBlur,
-    Noise,
-    Unsharp,
-    Pixelate,
     GradientMap,
+    /// One of the filters in fx.rs.
+    Fx(crate::fx::Kind),
+}
+
+#[allow(non_upper_case_globals)]
+impl FilterKind {
+    pub const Blur: Self = Self::Fx(crate::fx::Kind::Blur);
 }
 
 /// Gradient map presets: name and colour stops (position, colour).
@@ -188,7 +189,9 @@ pub enum Dialog {
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
     Press(Box<crate::color::PressDialog>),
-    Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
+    Filter { kind: FilterKind, v: [f32; crate::fx::VALUES] },
+    /// Mixing the last step with what was there before.
+    Fade { opacity: f32, mode: u32, name: &'static str },
     Confirm { after: After },
     ImageSize { w: u32, h: u32, keep: bool },
     SelModify { kind: u8, r: f32 },
@@ -272,6 +275,12 @@ pub enum Action {
     MergeVisible,
     FlattenImage,
     LevelsDialog,
+    /// The last filter with the same settings.
+    LastFilter,
+    /// Mixes what the last filter or adjustment did with the pixels from before.
+    Fade,
+    /// Levels by themselves: 0 tone, 1 contrast, 2 colour.
+    AutoLevels(u8),
     /// New adjustment layer of kind `adjust::KINDS[k]`.
     NewAdjust(u8),
     /// Opens the settings of the active adjustment layer.

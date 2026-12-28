@@ -62,7 +62,7 @@ pub fn filter_table(color: [f32; 3], density: f32) -> Vec<f32> {
 }
 
 /// The settings window of either. Returns the button and whether something changed.
-pub fn window(ctx: &Context, a: &mut Adjust, fg: [f32; 3], hint: &str) -> (Btn, bool) {
+pub fn window(ctx: &Context, a: &mut Adjust, fg: [f32; 3], hint: &str, before: &mut bool) -> (Btn, bool) {
     let mut changed = false;
     let title = a.name();
     let (closed, b) = crate::ui::tool_dialog(ctx, "tint", title, 340.0, Align2::CENTER_TOP, egui::vec2(0.0, 70.0), true, |ui| {
@@ -75,6 +75,7 @@ pub fn window(ctx: &Context, a: &mut Adjust, fg: [f32; 3], hint: &str) -> (Btn, 
         if !hint.is_empty() {
             theme::hint(ui, hint);
         }
+        crate::fxui::before_box(ui, before);
         theme::footer(ui, "Apply", Some("Cancel"), &["Reset"])
     });
     let b = if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) };

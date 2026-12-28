@@ -558,7 +558,7 @@ impl crate::canvas::Canvas {
 
     /// Something of the styles can be made smaller or let go.
     pub fn style_idle_due(&self) -> bool {
-        self.style_tmp.is_some() || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
+        self.style_tmp.is_some() || self.fx_tmp.borrow().is_some() || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
     }
 
     /// Run when nothing has happened for a moment: lets the working textures go and cuts
@@ -568,7 +568,7 @@ impl crate::canvas::Canvas {
             return false;
         }
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
-        let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
+        let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() | self.fx_tmp.take().is_some() };
         let l = &self.layers[i];
         let r = if l.fill.is_some() {
             self.fill_bounds(gpu, i)

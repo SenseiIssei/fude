@@ -35,6 +35,9 @@ mod depth;
 mod planes;
 mod display;
 mod frames;
+mod fx;
+mod fxlayer;
+mod fxui;
 #[cfg(test)]
 mod fuzz;
 mod gif;

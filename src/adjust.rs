@@ -3,6 +3,8 @@
 //! 256 entry table (1 KB on the GPU) and, when painted on, a mask.
 
 use crate::depth::Depth;
+use crate::fx::{Fx, VALUES};
+use crate::fxlayer::{FIRST, LAYERS};
 use crate::gpu::{Gpu, Tex};
 use crate::raster;
 use crate::rich::Rich;
@@ -33,6 +35,8 @@ pub enum Adjust {
     Threshold(f32),
     /// Kinds that need more than a table (rich.rs).
     Rich(Box<Rich>),
+    /// A filter of what is below (fxlayer.rs).
+    Fx(Fx),
 }
 
 /// How the shader uses the table (`CompUniform::pad[0]`).
@@ -43,7 +47,7 @@ pub const SHADE_HSL: i32 = 2;
 pub const SHADE_KEEP: i32 = 3;
 
 /// The kinds offered, in menu order.
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 19] = [
     "Levels",
     "Curves",
     "Hue / Saturation",
@@ -60,6 +64,9 @@ pub const KINDS: [&str; 16] = [
     "Channel mixer",
     "Selective colour",
     "Colour lookup",
+    "Gaussian blur",
+    "Unsharp mask",
+    "High pass",
 ];
 
 fn identity() -> [f32; 256] {
@@ -91,6 +98,10 @@ impl Adjust {
             8 => Adjust::ColourBalance { v: [0.0; 9], keep: true },
             9 => Adjust::PhotoFilter { color: crate::tint::filter_color(0), density: 25.0, keep: true },
             10 => Adjust::Threshold(128.0),
+            k if k >= FIRST => {
+                let kind = LAYERS[(k - FIRST).min(LAYERS.len() - 1)];
+                Adjust::Fx(Fx::new(kind, kind.start()))
+            }
             k => Adjust::Rich(Box::new(Rich::new(k))),
         }
     }
@@ -109,11 +120,17 @@ impl Adjust {
             Adjust::PhotoFilter { .. } => 9,
             Adjust::Threshold(_) => 10,
             Adjust::Rich(r) => r.kind(),
+            Adjust::Fx(f) => FIRST + LAYERS.iter().position(|k| *k == f.kind).unwrap_or(0),
         }
     }
 
     pub fn name(&self) -> &'static str {
         KINDS[self.kind()]
+    }
+
+    /// The filter, when it is one.
+    pub fn fx(&self) -> Option<&Fx> {
+        if let Adjust::Fx(f) = self { Some(f) } else { None }
     }
 
     /// Has settings to change in a dialog.
@@ -156,7 +173,7 @@ impl Adjust {
                 channel_lut(|v| (v * n + 0.5).floor() / n)
             }
             Adjust::GradientMap { reverse, stops, .. } => raster::gradient_table(stops, *reverse),
-            Adjust::BlackWhite | Adjust::HueSat(_) | Adjust::Rich(_) => channel_lut(|v| v),
+            Adjust::BlackWhite | Adjust::HueSat(_) | Adjust::Rich(_) | Adjust::Fx(_) => channel_lut(|v| v),
             Adjust::Threshold(t) => channel_lut(|v| ((v * 255.0).round() >= t.round().max(1.0)) as u8 as f32),
             Adjust::ColourBalance { v, .. } => crate::tint::balance_table(v),
             Adjust::PhotoFilter { color, density, .. } => crate::tint::filter_table(*color, *density),
@@ -194,6 +211,8 @@ impl Adjust {
                 let t = t.round().clamp(1.0, 255.0) / 255.0;
                 Some(Adjust::GradientMap { preset: 0, reverse: false, stops: vec![(0.0, [0.0; 3]), (t - 0.6 / 255.0, [0.0; 3]), (t - 0.4 / 255.0, [1.0; 3]), (1.0, [1.0; 3])] })
             }
+            // They have no filters: a layer that does nothing.
+            Adjust::Fx(_) => Some(Adjust::BrightContrast([0.0; 2])),
             _ => None,
         }
     }
@@ -231,6 +250,7 @@ impl Adjust {
                 }
             }
             Adjust::Invert | Adjust::BlackWhite | Adjust::Rich(_) => {}
+            Adjust::Fx(x) => x.v.iter().for_each(|&x| f(&mut out, x)),
             Adjust::ColourBalance { v, keep } => {
                 out.push(*keep as u8);
                 v.iter().for_each(|&x| f(&mut out, x));
@@ -285,6 +305,13 @@ impl Adjust {
                 Adjust::PhotoFilter { color, density: r.f()?.clamp(0.0, 100.0), keep }
             }
             10 => Adjust::Threshold(r.f()?.clamp(1.0, 255.0)),
+            code if (FIRST..FIRST + LAYERS.len()).contains(&(code as usize)) => {
+                let mut v = [0.0; VALUES];
+                for x in &mut v {
+                    *x = r.f()?;
+                }
+                Adjust::Fx(Fx::new(LAYERS[code as usize - FIRST], v))
+            }
             code => Adjust::Rich(Box::new(Rich::decode(code, &mut r)?)),
         };
         if let Adjust::Levels(v) = &a {
@@ -338,6 +365,7 @@ mod tests {
                 Adjust::Threshold(n) => *n = 77.0,
                 Adjust::ColourBalance { v, keep } => (v[4], *keep) = (-35.0, false),
                 Adjust::PhotoFilter { density, .. } => *density = 60.0,
+                Adjust::Fx(f) => f.v[0] = 21.5,
                 _ => {}
             }
             assert_eq!(Adjust::decode(&a.encode()).as_ref(), Some(&a), "{}", a.name());

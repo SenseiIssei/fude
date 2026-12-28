@@ -300,7 +300,7 @@ impl Canvas {
         self.cancel_stroke();
     }
 
-    pub(super) fn sel_clip(&self, r: IRect) -> IRect {
+    pub(crate) fn sel_clip(&self, r: IRect) -> IRect {
         match &self.sel {
             Some(s) => r.intersect(&s.bounds),
             None => r,

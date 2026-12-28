@@ -89,6 +89,8 @@ pub struct App {
     pub clone_off: Option<[f32; 2]>,
     /// Dodge, burn and sponge settings.
     pub tone: crate::tone::Tone,
+    /// Filter settings seen last, and what the open filter window shows.
+    pub fx: crate::fxui::State,
     pub(crate) poly: Option<crate::seltools::Poly>,
     /// Alt was down when the freehand lasso started (so it subtracts, not straight lines).
     poly_alt0: bool,
@@ -338,6 +340,7 @@ impl App {
             clone_src: None,
             clone_off: None,
             tone: crate::tone::Tone::load(&settings),
+            fx: crate::fxui::State::load(&settings),
             poly: None,
             poly_alt0: false,
             ui_hidden: false,

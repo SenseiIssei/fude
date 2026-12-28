@@ -198,6 +198,8 @@ pub fn encode(a: &Adjust) -> (&'static [u8; 4], Vec<u8>) {
             w.0 = black_white(&LUMA_MIX, None);
             b"blwh"
         }
+        // Never asked for (io.rs leaves these layers out): one that does nothing.
+        Adjust::Fx(_) => return encode(&Adjust::BrightContrast([0.0; 2])),
         Adjust::Threshold(t) => {
             w.u16(t.round().clamp(1.0, 255.0) as u16);
             w.u16(0);

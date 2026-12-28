@@ -70,7 +70,8 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Lock alpha | yes | yes | yes | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
-| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
+| Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, threshold, gradient map, exposure, vibrance, channel mixer, selective colour, black and white with six colours and a tint, hue ranges and colorize, colour lookup from .cube, colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
+| Filters as layers | smart filters | yes (filter layers) | yes: Gaussian blur, unsharp mask and high pass as adjustment layers with mask, clipping, opacity and blend mode, without a picture of their own. PSD files leave them out | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels; every other format gets pixels | Done |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups; OpenRaster gets the finished pixels | Done |
 | Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels, and smart objects in PSD files open as pixels | Done |
@@ -97,6 +98,12 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Image size, canvas size, crop, rotate, flip | yes | yes | yes | Done |
 | Levels, curves, hue / saturation, brightness / contrast | yes | yes | yes | Done |
 | Blur, motion blur, sharpen, unsharp mask, noise, pixelate | yes | yes | yes | Done |
+| Spin, zoom, lens and surface blur, high pass, median, dust and scratches, reduce noise | yes | partly | yes, in bands, so large radii on big pictures do not stall the driver | Done |
+| Find edges, emboss, oil paint, halftone, clouds, glow, vignette | yes | yes | yes | Done |
+| Lens correction, colour fringes, waves, twirl, sphere, polar coordinates, displace, offset | yes | partly | yes | Done |
+| White to transparent for line art | no | yes (colour to alpha) | yes, black lines or with their colours | Done |
+| Auto tone, contrast and colour, shadows / highlights | yes | partly | yes | Done |
+| Last filter again, fade, before and after | yes | partly | yes | Done |
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
@@ -119,7 +126,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 |---|---|---|---|---|
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8, 16 and 32 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
-| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out. Not tried in Photoshop itself, whose formulas differ a little for some kinds | Done |
+| Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; kinds fude does not have are named as left out, and so are filter layers when writing. Not tried in Photoshop itself, whose formulas differ a little for some kinds | Done |
 | Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |

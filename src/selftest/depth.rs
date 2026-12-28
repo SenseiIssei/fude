@@ -265,15 +265,20 @@ impl App {
             let a = self.canvas.active;
             self.canvas.upload_layer(&self.gpu, a, &Depth::U8.converted(same, depth));
             use crate::canvas::Filter as F;
+            let fx = |k: crate::fx::Kind, set: &[f32]| {
+                let mut v = k.start();
+                v[..set.len()].copy_from_slice(set);
+                F::Fx(crate::fx::Fx::new(k, v))
+            };
             for (name, f) in [
-                ("blur", F::Blur { radius: 6 }),
-                ("sharpen", F::Sharpen { amount: 0.8 }),
-                ("unsharp mask", F::Unsharp { radius: 4, amount: 0.7, threshold: 0.02 }),
-                ("motion blur", F::MotionBlur { angle: 30.0, distance: 12.0 }),
+                ("blur", fx(crate::fx::Kind::Blur, &[6.0])),
+                ("sharpen", fx(crate::fx::Kind::Sharpen, &[0.8])),
+                ("unsharp mask", fx(crate::fx::Kind::Unsharp, &[4.0, 70.0, 5.0])),
+                ("motion blur", fx(crate::fx::Kind::Motion, &[30.0, 12.0])),
                 ("hue and saturation", F::HueSat { hue: 40.0, sat: 0.2, light: 0.05 }),
                 ("contrast", F::BrightContrast { bright: 0.1, contrast: 0.2 }),
                 ("invert", F::Invert),
-                ("pixelate", F::Pixelate { size: 8.0 }),
+                ("pixelate", fx(crate::fx::Kind::Pixelate, &[8.0])),
             ] {
                 self.canvas.preview_filter(&mut self.gpu, f);
                 self.canvas.apply_preview(&mut self.gpu, "Filter");
@@ -503,7 +508,7 @@ impl App {
         self.pressure_line([40.0, 90.0], [200.0, 110.0], 1.0);
         self.actions.push(Action::Undo);
         self.test_frame();
-        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Blur { radius: 2 });
+        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Fx(crate::fx::Fx::new(crate::fx::Kind::Blur, [2.0; 8])));
         self.canvas.apply_preview(&mut self.gpu, "Gaussian blur");
         self.canvas.add_fill(&self.gpu, Fill::new(1, [0.4; 3], [0.42; 3]));
         self.actions.push(Action::Undo);
@@ -601,7 +606,7 @@ impl App {
         self.tool = Tool::Brush;
         self.pressure_line([50.0, 10.0], [55.0, 20.0], 1.0);
         self.actions.push(Action::Undo);
-        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Blur { radius: 2 });
+        self.canvas.preview_filter(&mut self.gpu, crate::canvas::Filter::Fx(crate::fx::Fx::new(crate::fx::Kind::Blur, [2.0; 8])));
         self.canvas.apply_preview(&mut self.gpu, "Gaussian blur");
         self.test_frame();
         let blurred = at(self, 10);

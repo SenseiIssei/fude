@@ -538,6 +538,10 @@ fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
     let mut recs = Vec::with_capacity(layers.len() + 4);
     let mut open: Vec<usize> = Vec::new();
     for (i, l) in layers.iter().enumerate() {
+        // PSD files have no filter layers; the merged picture keeps their look.
+        if l.adjust.as_ref().is_some_and(|a| a.fx().is_some()) {
+            continue;
+        }
         let mut anc = Vec::new();
         let mut p = l.parent;
         while let Some(j) = p.filter(|&j| j > i && j < layers.len() && anc.len() < 64) {

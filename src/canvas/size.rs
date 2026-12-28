@@ -69,7 +69,9 @@ impl Canvas {
         self.final_idx = 0;
         self.comp_n = usize::MAX;
         self.scratch = None;
-        self.tmp = None;
+        self.fx_job = None;
+        self.fx_tmp.take();
+        self.before = None;
         self.lut = None;
         self.xform = None;
         self.xform_due = false;

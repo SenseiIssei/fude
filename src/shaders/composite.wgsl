@@ -46,6 +46,8 @@ const ATOP: u32 = 32768u;
 const FILL: u32 = 65536u;
 // With OUT_LAYER: cuts colours above full off (a float layer on its way down).
 const CUT: u32 = 131072u;
+// A filter layer: `layer_tex` is what is below, filtered, its corner at `pad`.
+const FILTERED: u32 = 262144u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -402,6 +404,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (all(cp >= vec2(0)) && all(cp < vec2<i32>(textureDimensions(clip_tex)))) {
             ca = textureLoad(clip_tex, cp, 0).a;
         }
+    }
+    if ((u.flags & FILTERED) != 0u) {
+        var k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        if (u.mode == 26u) { k = dissolve(p, k); }
+        if (k <= 0.0) {
+            return below;
+        }
+        var to = textureLoad(layer_tex, p - u.pad, 0);
+        if (u.mode != 0u && u.mode != 26u && to.a > 0.0 && below.a > 0.0) {
+            let c = unpremul(to);
+            to = vec4(((1.0 - below.a) * c + below.a * blend_rgb(u.mode, unit(unpremul(below)), unit(c))) * to.a, to.a);
+        }
+        return mix(below, to, k);
     }
     let atop = (u.flags & ATOP) != 0u;
     if (adjust || atop) {

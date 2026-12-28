@@ -238,19 +238,14 @@ pub enum Filter {
     BrightContrast { bright: f32, contrast: f32 },
     Invert,
     Desaturate,
-    Blur { radius: i32 },
+    /// One of the filters in fx.rs.
+    Fx(crate::fx::Fx),
     FlipH,
     FlipV,
     Posterize { levels: f32 },
-    Sharpen { amount: f32 },
     /// Per channel table set with `set_lut` (levels, curves); `keep` puts the brightness
     /// back afterwards (colour balance, photo filter).
     Lut { keep: bool },
-    /// Degrees and length in pixels.
-    MotionBlur { angle: f32, distance: f32 },
-    Noise { amount: f32, mono: bool, seed: f32 },
-    Unsharp { radius: i32, amount: f32, threshold: f32 },
-    Pixelate { size: f32 },
     /// Brightness looked up in the table set with `set_adjust_lut`, whose steps may stay
     /// sharp.
     GradientMap { steps: bool },

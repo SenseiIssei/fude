@@ -7,7 +7,7 @@ impl Canvas {
     /// A layer's pixels as shown and where they start: the filter or transform preview,
     /// always as large as the document, stands in for its layer.
     pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> (&'a wgpu::TextureView, [i32; 2]) {
-        match (&self.scratch, self.preview == Some(l.id)) {
+        match (&self.scratch, self.preview == Some(l.id) && self.before != Some(l.id)) {
             (Some(s), true) => (&s.view, [0, 0]),
             _ => (&l.tex.view, l.origin),
         }
@@ -78,7 +78,7 @@ impl Canvas {
             self.final_idx = 0;
             return true;
         }
-        self.final_idx = self.compose(gpu, enc, &nodes, 0, region);
+        self.compose_changed(gpu, enc, &nodes, region);
         true
     }
 
@@ -97,7 +97,7 @@ impl Canvas {
                 break;
             }
             let l = &self.layers[j];
-            if l.visible {
+            if l.visible && !(l.adjust.is_some() && self.before == Some(l.id)) {
                 if l.group {
                     let kids = self.build_nodes(i, j, l.id);
                     if !kids.is_empty() {
@@ -164,9 +164,21 @@ impl Canvas {
     /// Draws `nodes` into the ping-pong pair of `level` (0 is the document) within
     /// `region`. Returns which of the pair holds the result.
     pub(crate) fn compose(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, nodes: &[Node], level: usize, region: IRect) -> usize {
+        // Layers under a filter are drawn as far around as it reads (fxlayer.rs).
+        let (part, mut left) = (region, self.fx_reach(nodes));
         for (k, node) in nodes.iter().enumerate() {
             let target = k % 2;
             let below = 1 - target;
+            if left > 0 {
+                left -= self.fx_reach(std::slice::from_ref(node));
+            }
+            let region = self.fx_region(part, left);
+            if let (Node::Layer(li), true) = (node, k > 0) {
+                let pair = if level == 0 { &self.comp } else { &self.group_comp[level - 1] };
+                if self.compose_fx(gpu, enc, *li, &pair[below].view, &pair[target].view, region) {
+                    continue;
+                }
+            }
             let mut adjust = None;
             let (src, base, mut u, lmask) = match node {
                 Node::Layer(li) | Node::Fx(li, _) => {
@@ -261,6 +273,7 @@ impl Canvas {
 
     /// Makes sure the composite is complete and current (before export or colour picking).
     pub fn settle(&mut self, gpu: &mut Gpu) {
+        self.finish_fx(gpu);
         // Onion skins are not part of the picture: without them now, back with the next frame.
         let skins = !self.skins.is_empty();
         self.full_dirty |= skins;

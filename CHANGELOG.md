@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Filters and adjustments
+
+- New adjustment layers, each also as a direct change of the pixels: threshold, exposure,
+  vibrance, channel mixer, selective colour and colour lookup from `.cube` files. Black and
+  white has six colour sliders and a tint, hue / saturation has colorize and its colour
+  ranges. PSD files hold all of them, and threshold and colorize open as what they are and
+  no longer as gradient maps.
+- Filter layers: Gaussian blur, unsharp mask and high pass as adjustment layers over
+  everything below, with mask, opacity and blend mode. They hold no pictures of their own.
+  PSD files have no such layers: they are left out there, the merged picture keeps the look.
+- 25 new filters: spin and zoom blur, lens blur with blades and shining lights, surface blur,
+  high pass, median, dust and scratches, reduce noise, find edges, emboss, oil paint,
+  halftone, glow, vignette, clouds, lens correction, colour fringes, waves, twirl,
+  sphere, polar coordinates, displace by another layer, offset around the edges for
+  seamless patterns, white to transparent for scanned line art, shadows / highlights.
+- Auto tone, auto contrast and auto colour.
+- Every filter window has a Preview tick for before and after, opens with the values used
+  last, and takes the centre of a spin, twirl or vignette from a click on the picture.
+- Last filter again (Ctrl+Alt+F, Krita keys Ctrl+F) and Fade (Ctrl+Shift+F) to mix what a
+  filter or adjustment did with the pixels from before, with opacity and blend mode.
+- Filters run in bands. Radii up to 1000 pixels work on 8000 x 8000 pixels without stalling
+  the driver, what is on screen comes first, and a filter needs less memory than before.
+- Motion blur goes in the direction the window shows.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,

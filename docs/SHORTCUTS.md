@@ -119,6 +119,9 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | New adjustment layer: Channel mixer | - | - | - | - |
 | New adjustment layer: Selective colour | - | - | - | - |
 | New adjustment layer: Colour lookup | - | - | - | - |
+| New adjustment layer: Gaussian blur | - | - | - | - |
+| New adjustment layer: Unsharp mask | - | - | - | - |
+| New adjustment layer: High pass | - | - | - | - |
 | Adjustment layer settings | double-click the layer | double-click the layer | - | - |
 | New fill layer: Colour | - | - | - | - |
 | New fill layer: Gradient | - | - | - | - |
@@ -208,6 +211,9 @@ The blend mode of the active layer.
 | Levels | Ctrl+L | Ctrl+L | Ctrl+L | Ctrl+L |
 | Colour balance | Ctrl+B | Ctrl+B | Ctrl+B | Ctrl+B |
 | Photo filter | - | - | - | - |
+| Auto tone | Ctrl+Shift+L | - | Ctrl+Shift+L | Ctrl+Shift+L |
+| Auto contrast | Ctrl+Alt+Shift+L | - | Ctrl+Alt+Shift+L | Ctrl+Alt+Shift+L |
+| Auto colour | Ctrl+Shift+B | - | Ctrl+Shift+B | Ctrl+Shift+B |
 | Black and white mix | Ctrl+Alt+Shift+B | - | Ctrl+Alt+Shift+B | Ctrl+Alt+Shift+B |
 | Threshold | - | - | - | - |
 | Exposure | - | - | - | - |
@@ -228,12 +234,39 @@ The blend mode of the active layer.
 
 | Command | Photoshop | Krita | fude, Photoshop set | fude, Krita set |
 |---|---|---|---|---|
+| Last filter again | Ctrl+Alt+F | Ctrl+F | Ctrl+Alt+F | Ctrl+F |
+| Fade the last filter | Ctrl+Shift+F | - | Ctrl+Shift+F | - |
 | Gaussian blur | - | - | - | - |
+| Motion blur | - | - | - | - |
+| Spin blur | - | - | - | - |
+| Zoom blur | - | - | - | - |
+| Lens blur | - | - | - | - |
+| Surface blur | - | - | - | - |
 | Sharpen | - | - | - | - |
 | Unsharp mask | - | - | - | - |
-| Motion blur | - | - | - | - |
+| High pass | - | - | - | - |
+| Median | - | - | - | - |
+| Dust and scratches | - | - | - | - |
+| Reduce noise | - | - | - | - |
 | Add noise | - | - | - | - |
+| Find edges | - | - | - | - |
+| Emboss | - | - | - | - |
+| Oil paint | - | - | - | - |
+| Halftone | - | - | - | - |
 | Pixelate | - | - | - | - |
+| Glow | - | - | - | - |
+| Vignette | - | - | - | - |
+| Clouds | - | - | - | - |
+| Lens correction | - | - | - | - |
+| Colour fringes | - | - | - | - |
+| Waves | - | - | - | - |
+| Twirl | - | - | - | - |
+| Sphere | - | - | - | - |
+| Polar coordinates | - | - | - | - |
+| Displace | - | - | - | - |
+| Offset | - | - | - | - |
+| White to transparent | - | - | - | - |
+| Shadows / Highlights | - | - | - | - |
 
 ### Select
 

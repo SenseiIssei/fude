@@ -20,6 +20,7 @@ fn near(a: [u8; 4], b: [i32; 3], by: i32) -> bool {
 impl App {
     pub(super) fn filter_checks(&mut self, dir: &Path, r: &mut String, check: Check) {
         self.rich_adjustments(dir, r, check);
+        self.fx_checks(dir, r, check);
     }
 
     fn swatches(&mut self) {

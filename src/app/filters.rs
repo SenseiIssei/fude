@@ -27,7 +27,7 @@ impl App {
             Dialog::Levels { v, .. } => Adjust::Levels(*v),
             Dialog::Curves { pts, .. } => Adjust::Curves(Box::new(pts.clone())),
             Dialog::Tint(a) => a.clone(),
-            Dialog::Filter { kind, a, b, .. } => match kind {
+            Dialog::Filter { kind, v: [a, b, ..] } => match kind {
                 FilterKind::BrightContrast => Adjust::BrightContrast([*a, *b]),
                 FilterKind::Posterize => Adjust::Posterize(a.round()),
                 FilterKind::GradientMap => {
@@ -38,7 +38,11 @@ impl App {
                     };
                     Adjust::GradientMap { preset: k as u8, reverse: *b > 0.5, stops }
                 }
-                _ => return None,
+                FilterKind::Fx(k) if self.adj_old.is_some() => {
+                    let Dialog::Filter { v, .. } = &self.dialog else { return None };
+                    Adjust::Fx(crate::fx::Fx::new(*k, *v))
+                }
+                FilterKind::Fx(_) => return None,
             },
             _ => return None,
         })
@@ -69,10 +73,11 @@ impl App {
         self.dialog = match &a {
             Adjust::Levels(v) => Dialog::Levels { v: *v, hist: hist() },
             Adjust::Curves(c) => Dialog::Curves { pts: (**c).clone(), ch: 0, drag: None, hist: hist() },
-            Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, a: *b, b: *c, c: 0.0 },
-            Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, a: *n, b: 0.0, c: 0.0 },
-            Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, a: *preset as f32, b: *reverse as u8 as f32, c: 0.0 },
+            Adjust::BrightContrast([b, c]) => Dialog::Filter { kind: FilterKind::BrightContrast, v: [*b, *c, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+            Adjust::Posterize(n) => Dialog::Filter { kind: FilterKind::Posterize, v: [*n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+            Adjust::GradientMap { preset, reverse, .. } => Dialog::Filter { kind: FilterKind::GradientMap, v: [*preset as f32, *reverse as u8 as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
             Adjust::Invert => return,
+            Adjust::Fx(f) => Dialog::Filter { kind: FilterKind::Fx(f.kind), v: f.v },
             _ => Dialog::Tint(a.clone()),
         };
         self.adj_old = Some((id, a));
@@ -142,10 +147,15 @@ impl App {
     /// Closes a Levels, Curves or filter dialog: `apply` keeps the change (with this
     /// history label), None puts back what was there.
     pub fn filter_done(&mut self, apply: Option<&'static str>) {
+        self.fx.before = false;
+        self.canvas.set_before(None);
         match (self.adj_old.take(), apply) {
             (Some((id, old)), Some(_)) => self.canvas.commit_adjust(id, old),
             (Some((id, old)), None) => self.canvas.set_adjust(&self.gpu, id, old),
-            (None, Some(label)) => self.canvas.apply_preview(&mut self.gpu, label),
+            (None, Some(label)) => {
+                self.canvas.apply_preview(&mut self.gpu, label);
+                self.may_fade();
+            }
             (None, None) => self.canvas.cancel_preview(),
         }
     }
@@ -155,6 +165,10 @@ impl App {
             if let Some(a) = self.adjust_from_dialog() {
                 self.canvas.set_adjust(&self.gpu, id, a);
             }
+            return;
+        }
+        if let Dialog::Fade { opacity, mode, .. } = self.dialog {
+            self.canvas.preview_fade(&mut self.gpu, opacity, mode);
             return;
         }
         if let Dialog::Tint(a) = &self.dialog {
@@ -189,7 +203,7 @@ impl App {
             self.canvas.preview_filter(&mut self.gpu, Filter::Lut { keep: false });
             return;
         }
-        if let Dialog::Filter { kind: FilterKind::GradientMap, a, b, .. } = self.dialog {
+        if let Dialog::Filter { kind: FilterKind::GradientMap, v: [a, b, ..] } = self.dialog {
             let k = (a.round().max(0.0) as usize).min(GRADIENT_MAPS.len() - 1);
             let stops: Vec<(f32, [f32; 3])> = match GRADIENT_MAPS[k].1 {
                 [] => vec![(0.0, self.color), (1.0, self.bg)],
@@ -200,17 +214,12 @@ impl App {
             self.canvas.preview_filter(&mut self.gpu, Filter::GradientMap { steps: false });
             return;
         }
-        if let Dialog::Filter { kind, a, b, c } = self.dialog {
+        if let Dialog::Filter { kind, v } = self.dialog {
             let f = match kind {
-                FilterKind::MotionBlur => Filter::MotionBlur { angle: a.to_radians(), distance: b.max(1.0) },
-                FilterKind::Noise => Filter::Noise { amount: a / 100.0, mono: b > 0.5, seed: c },
-                FilterKind::Unsharp => Filter::Unsharp { radius: a.round().max(1.0) as i32, amount: b / 100.0, threshold: c / 255.0 },
-                FilterKind::Pixelate => Filter::Pixelate { size: a.round().max(2.0) },
+                FilterKind::Fx(k) => return self.fx_preview(k, v),
                 FilterKind::GradientMap => return,
-                FilterKind::BrightContrast => Filter::BrightContrast { bright: a / 100.0, contrast: b / 100.0 },
-                FilterKind::Blur => Filter::Blur { radius: a.round().max(1.0) as i32 },
-                FilterKind::Posterize => Filter::Posterize { levels: a.round() },
-                FilterKind::Sharpen => Filter::Sharpen { amount: a },
+                FilterKind::BrightContrast => Filter::BrightContrast { bright: v[0] / 100.0, contrast: v[1] / 100.0 },
+                FilterKind::Posterize => Filter::Posterize { levels: v[0].round() },
             };
             self.canvas.preview_filter(&mut self.gpu, f);
         }
@@ -249,22 +258,11 @@ impl App {
 
     /// Opens a filter dialog with its starting values.
     pub(super) fn filter_open(&mut self, kind: FilterKind) {
-        let (a, b, c) = match kind {
-            FilterKind::Blur => (4.0, 0.0, 0.0),
-            FilterKind::Posterize => (6.0, 0.0, 0.0),
-            FilterKind::Sharpen => (0.5, 0.0, 0.0),
-            // Angle in degrees, distance in px.
-            FilterKind::MotionBlur => (0.0, 20.0, 0.0),
-            // Amount in %, 1 = grey noise, seed.
-            FilterKind::Noise => (15.0, 1.0, (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1) % 997) as f32 + 1.0),
-            // Radius px, amount %, threshold (0..255).
-            FilterKind::Unsharp => (2.0, 100.0, 0.0),
-            FilterKind::Pixelate => (8.0, 0.0, 0.0),
-            // Preset index, reversed (1).
-            FilterKind::GradientMap => (0.0, 0.0, 0.0),
-            _ => (0.0, 0.0, 0.0),
-        };
-        self.dialog = Dialog::Filter { kind, a, b, c };
+        if let FilterKind::Fx(k) = kind {
+            return self.fx_open(k);
+        }
+        let start = if kind == FilterKind::Posterize { 6.0 } else { 0.0 };
+        self.dialog = Dialog::Filter { kind, v: [start, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
         self.update_filter_preview();
     }
 }

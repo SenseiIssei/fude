@@ -491,7 +491,8 @@ impl Canvas {
         }
         self.ensure_full(gpu, i);
         self.ensure_full(gpu, i - 1);
-        if self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
+        let filter = self.layers[i].adjust.as_ref().is_some_and(|a| a.fx().is_some());
+        if filter || self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
             self.merge_styled(gpu, i);
             self.drop_source(i - 1);
             return Ok(());
