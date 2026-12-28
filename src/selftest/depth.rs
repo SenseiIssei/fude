@@ -365,14 +365,26 @@ impl App {
             &format!("Image, Bit depth: 8 to 16 to 32 bit, a stroke, three undos and redos, and back to 8 bit ({up} {float} {undone} {redone} {down})"),
         );
 
-        // Animation stays at 8 bit, both ways round.
-        menu(self, Depth::U16);
-        let no = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_err() && !self.canvas.animated();
-        menu(self, Depth::U8);
-        let yes = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_ok() && self.canvas.animated();
-        menu(self, Depth::U16);
-        let kept = self.canvas.depth == Depth::U8 && self.status_text().contains("Animation");
-        check(r, no && yes && kept, &format!("animated layers stay at 8 bit, with a word why ({})", self.status_text()));
+        // Drawings of an animation change along, all of them.
+        let paint = |app: &mut App, c: [f32; 3]| app.fill_rect([10.0, 10.0], [40.0, 40.0], c);
+        self.new_document(64, 64, None);
+        self.test_frame();
+        self.cmd(crate::anim::Cmd::Animate);
+        paint(self, [0.5, 0.25, 0.75]);
+        self.cmd(crate::anim::Cmd::New);
+        paint(self, [0.2, 0.4, 0.6]);
+        let eight = self.frames_seen();
+        let kinds = |app: &App| app.canvas.layers.iter().filter_map(|l| l.track.as_ref()).flat_map(|t| t.keys.iter()).filter(|k| !k.cel.rect.is_empty()).map(|k| k.cel.depth).collect::<Vec<_>>();
+        let mut same = true;
+        for d in [Depth::U16, Depth::F32, Depth::U8] {
+            menu(self, d);
+            same &= self.canvas.depth == d && kinds(self) == [d; 2] && self.frames_seen() == eight;
+        }
+        for d in [Depth::F32, Depth::U16, Depth::U8] {
+            self.act(Action::Undo);
+            same &= self.canvas.depth == d && self.frames_seen() == eight;
+        }
+        check(r, same, &format!("the drawings of an animation change their depth with the document ({same}, {})", self.status_text()));
 
         // The dialog. Files of 8 bit documents stay readable for older versions.
         self.new_document_in(64, 64, None, Depth::U8);

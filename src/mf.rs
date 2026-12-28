@@ -74,7 +74,6 @@ mod imp {
     }
 
     pub struct SoundReader {
-        pub secs: f64,
     }
 
     impl SoundReader {
@@ -133,7 +132,6 @@ mod imp {
     const RATE_CONTROL: GUID = id(0x1c0608e9_370c_4710_8a58_cb6181c42423);
     const QUALITY: GUID = id(0xfcbf57a3_7ea5_4b0c_9644_69b40c39c391);
     const B_PICTURES: GUID = id(0x8d390aac_dc5c_4200_b57f_814d04babab2);
-    const DURATION: GUID = id(0x6c990d33_bb8e_477a_8598_0d5d96fcd88a);
     const VIDEO: GUID = id(0x73646976_0000_0010_8000_00aa00389b71);
     const AUDIO: GUID = id(0x73647561_0000_0010_8000_00aa00389b71);
     const H264: GUID = id(0x34363248_0000_0010_8000_00aa00389b71);
@@ -146,7 +144,6 @@ mod imp {
     const FIRST_VIDEO: u32 = -4i32 as u32;
     const FIRST_AUDIO: u32 = -3i32 as u32;
     const ALL_STREAMS: u32 = -2i32 as u32;
-    const THE_SOURCE: u32 = -1i32 as u32;
     const END_OF_STREAM: u32 = 2;
     const TYPE_CHANGED: u32 = 32;
 
@@ -184,7 +181,6 @@ mod imp {
         pub const SET_TYPE: usize = 7;
         pub const SEEK: usize = 8;
         pub const READ: usize = 9;
-        pub const PRESENTATION: usize = 12;
     }
 
     /// A COM object, released when dropped.
@@ -678,7 +674,6 @@ mod imp {
     pub struct SoundReader {
         reader: Com,
         _mf: Mf,
-        pub secs: f64,
         rate: u32,
         channels: usize,
         bytes: usize,
@@ -709,12 +704,7 @@ mod imp {
             if !(1000..=768_000).contains(&rate) || channels == 0 || channels > 32 || !matches!((float, bits), (false, 8 | 16 | 24 | 32) | (true, 32)) {
                 return Err("This kind of sound file is not supported".into());
             }
-            let mut v = Variant { kind: 0, pad: [0; 3], v: 0, more: 0 };
-            // SAFETY: IMFSourceReader::GetPresentationAttribute writes a PROPVARIANT, which
-            // for the duration is a plain number and needs no clearing.
-            let hr = unsafe { method::<unsafe extern "system" fn(Ptr, u32, *const GUID, *mut Variant) -> HRESULT>(reader.0, at::PRESENTATION)(reader.0, THE_SOURCE, &DURATION, &mut v) };
-            let secs = if hr >= 0 && v.kind == 21 { v.v.max(0) as f64 / SEC as f64 } else { 0.0 };
-            Ok(Self { reader, _mf: mf, secs, rate, channels, bytes: bits as usize / 8, float, phase: 0.0, last: [0.0; 2], skip: None })
+            Ok(Self { reader, _mf: mf, rate, channels, bytes: bits as usize / 8, float, phase: 0.0, last: [0.0; 2], skip: None })
         }
 
         /// Goes to a time in seconds.

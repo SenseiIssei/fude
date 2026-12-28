@@ -101,17 +101,21 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
 | Text | yes | yes | yes, including Japanese | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every picture format (a GIF becomes sRGB), assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
-| 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animation only works in 8 bit documents | Done |
+| 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animations are exported in 8 bit | Done |
 | CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
 ## Animation
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Frame animation with timeline | yes | yes | yes: animated layers on one timeline, holds, range, frame rate, loop. Masks are not animated; fill, file and shape layers stand still until rasterized | Done |
-| Onion skin | yes | yes | yes, per layer: number and tint for before and after, opacity | Done |
-| Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | GIF, animated PNG, PNG sequence. No video | Done |
-| Time lapse recording | no | yes (recorder, keeps pictures) | yes, off until started: keeps the strokes, up to 64 MB, and paints them again as GIF, animated PNG or PNG sequence. No video | Done |
+| Frame animation with timeline | yes | yes | yes: animated layers and masks on one timeline, in 8, 16 and 32 bit, holds, range, frame rate, loop, names and colour marks, several frames at once (move, copy, paste, reverse, hold). Fill, file and shape layers stand still until rasterized | Done |
+| Onion skin, light table | onion skin | onion skin, filtered by colour mark | yes, per layer: number and tint for before and after, opacity; any frames can lie on the light table | Done |
+| Animation export | GIF, image sequence, video | image sequence, GIF, video with FFmpeg | MP4 (H.264, through Windows), GIF, animated PNG, PNG sequence, sprite sheet with JSON | Done |
+| Motion with keyframes | yes: position, opacity, style, transform of smart objects | yes: transform masks and opacity, with curves | position, rotation, size and opacity of a layer, with curves; not for groups, no handles on the canvas, numbers in the timeline | Done |
+| Camera | no | no | pan, zoom and rotation for the export, shown as a frame on the canvas | Done |
+| Sound track | yes | yes | one file (WAV, MP3, M4A, AAC, WMA, FLAC) with waveform, heard while playing and scrubbing, written into the MP4 | Done |
+| Import animations | GIF, video, image sequences | GIF, image sequences, video with FFmpeg | GIF, animated PNG, image sequences, MP4 and MOV as far as Windows can decode them | Done |
+| Time lapse recording | no | yes (recorder, keeps pictures) | yes, off until started: keeps the strokes, up to 64 MB, and paints them again as MP4, GIF, animated PNG or PNG sequence. Layers moved by keyframes stay where they were painted | Done |
 
 ## Files and workflow
 

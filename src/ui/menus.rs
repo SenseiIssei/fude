@@ -144,6 +144,7 @@ impl App {
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
+            self.item(ui, "Import animation...", "", Action::ImportFrames);
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {

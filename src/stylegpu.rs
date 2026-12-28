@@ -112,6 +112,8 @@ struct Key {
     mask: bool,
     /// A stroke or preview was shown on the layer.
     live: bool,
+    /// Number of the picture keyframes made of it, 0 for none.
+    moved: u64,
 }
 
 struct Baked {
@@ -431,7 +433,12 @@ impl crate::canvas::Canvas {
     fn bake_style(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, i: usize, st: &mut Styled, dirty: Option<IRect>) -> Option<IRect> {
         let l = &self.layers[i];
         let live = self.stroke.as_ref().is_some_and(|s| s.layer == l.id) || self.preview == Some(l.id);
-        let key = Key { rev: l.rev, mask: l.live_mask().is_some(), live };
+        let moved = self.posed.area(l.id);
+        let key = Key { rev: l.rev, mask: l.live_mask().is_some(), live, moved: moved.map_or(0, |m| m.1) };
+        // Somewhere else on this frame: nothing of the old pictures is right any more.
+        if st.baked.as_ref().is_some_and(|b| b.key.moved != key.moved) {
+            st.baked = None;
+        }
         let whole = IRect::new(l.origin[0], l.origin[1], l.origin[0] + l.tex.w as i32, l.origin[1] + l.tex.h as i32);
         let fresh = st.baked.is_none();
         // The part of the layer that changed since the last time.
@@ -457,6 +464,7 @@ impl crate::canvas::Canvas {
             None => {
                 let content = match st.hint.take() {
                     _ if live => self.full(),
+                    _ if moved.is_some() => moved.map_or(whole, |m| m.0),
                     Some(h) => h,
                     None if !self.is_full(i) => whole,
                     None if l.fill.is_some() => self.fill_bounds(gpu, i),
@@ -570,7 +578,10 @@ impl crate::canvas::Canvas {
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
         let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
         let l = &self.layers[i];
-        let r = if l.fill.is_some() {
+        let moved = self.posed.area(l.id);
+        let r = if let Some((r, _)) = moved {
+            r
+        } else if l.fill.is_some() {
             self.fill_bounds(gpu, i)
         } else {
             let px = gpu.read_raw(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);

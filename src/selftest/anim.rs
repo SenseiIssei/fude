@@ -8,7 +8,7 @@ use crate::app::{Action, App, Tool};
 use crate::timeline::Act;
 
 /// What the whole animation looks like: frame, range and a checksum of every frame.
-type Look = (u32, u32, u32, Vec<u32>);
+pub(super) type Look = (u32, u32, u32, Vec<u32>);
 
 /// Processor time this thread has used, in ms. Other programs do not add to it.
 #[cfg(windows)]
@@ -56,12 +56,12 @@ impl App {
     }
 
     /// Checksum of the picture as it is now.
-    fn picture(&mut self) -> u32 {
+    pub(super) fn picture(&mut self) -> u32 {
         crc32fast::hash(&self.canvas.read_composite(&mut self.gpu))
     }
 
     /// Goes through every frame and back to the one shown.
-    fn look(&mut self) -> Look {
+    pub(super) fn look(&mut self) -> Look {
         let Some(a) = self.canvas.anim.as_deref().cloned() else { return (0, 0, 0, vec![self.picture()]) };
         let mut all = Vec::new();
         for f in 0..=a.end {
@@ -236,7 +236,7 @@ impl App {
     }
 
     /// Colour on screen, onion skins included.
-    fn seen_px(&mut self, x: u32, y: u32) -> [u8; 4] {
+    pub(super) fn seen_px(&mut self, x: u32, y: u32) -> [u8; 4] {
         self.test_frame();
         let t = self.canvas.final_tex();
         self.gpu.read_rgba(&t.texture, x, y, 1, 1).try_into().unwrap_or_default()
@@ -260,7 +260,7 @@ impl App {
         // Squares of the drawings 1 to 5, on the third one.
         let row = |app: &mut App| [20, 52, 84, 116, 148].map(|x| app.seen_px(x, 20));
         let off = row(self);
-        let mut o = crate::onion::Onion { count: [2, 1], opacity: 50, tint: [[255, 0, 0], [0, 0, 255]] };
+        let mut o = crate::onion::Onion { count: [2, 1], opacity: 50, tint: [[255, 0, 0], [0, 0, 255], [0, 255, 0]], ..Default::default() };
         self.time(Act::Skins(o));
         self.time(Act::Onion);
         let on = row(self);

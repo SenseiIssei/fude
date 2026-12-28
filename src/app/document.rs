@@ -192,7 +192,7 @@ impl App {
             c.push_layer_raw(&self.gpu, "Layer 1");
         }
         c.active = doc.active.min(c.layers.len() - 1);
-        if let Some(a) = doc.extra.anim.filter(|_| depth == Depth::U8) {
+        if let Some(a) = doc.extra.anim {
             c.set_anim_data(&self.gpu, a);
         }
         if let Some(l) = doc.extra.lapse {
@@ -204,13 +204,15 @@ impl App {
         less
     }
 
-    pub(super) fn fits(&self, w: u32, h: u32) -> Result<(), String> {
+    pub(crate) fn fits(&self, w: u32, h: u32) -> Result<(), String> {
         crate::guard::fits(w, h, self.gpu.max_tex)
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if ext == "ora" || ext == "kra" {
+        if crate::animin::moving(&ext) {
+            self.open_animation(p);
+        } else if ext == "ora" || ext == "kra" {
             let read = if ext == "ora" { crate::ora::load_ora(&p) } else { crate::ora::load_kra(&p) };
             match read.and_then(|d| self.fits(d.0.w, d.0.h).map(|_| d)) {
                 Ok((doc, notes)) => {
@@ -607,7 +609,7 @@ impl App {
     /// Asks which file to open.
     pub(super) fn ask_open(&mut self) {
         let file = rfd::FileDialog::new()
-            .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp"])
+            .add_filter("Images", &["fude", "psd", "ora", "kra", "png", "jpg", "jpeg", "tif", "tiff", "webp", "gif", "apng", "mp4", "mov", "m4v"])
             .add_filter("Fude", &["fude"])
             .add_filter("Photoshop", &["psd"])
             .add_filter("OpenRaster", &["ora"])

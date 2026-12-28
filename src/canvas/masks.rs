@@ -36,14 +36,27 @@ impl Canvas {
         true
     }
 
-    pub fn delete_mask(&mut self) -> bool {
+    pub fn delete_mask(&mut self, gpu: &Gpu) -> bool {
         let Some(i) = self.mask_index() else { return false };
-        let Some(old) = self.layers[i].mask.take() else { return false };
+        if self.layers[i].mask.is_none() {
+            return false;
+        }
         let id = self.layers[i].id;
+        // The mask's own drawings go with it.
+        let mut ops = Vec::new();
+        if self.layers[i].track.as_ref().is_some_and(|t| t.mask.is_some()) {
+            self.anim_stash(gpu);
+            ops.push(Op::Anim(self.anim_state(|l| l.id == id)));
+            if let Some(t) = &mut self.layers[i].track {
+                t.mask = None;
+            }
+        }
+        let Some(old) = self.layers[i].mask.take() else { return false };
+        ops.push(Op::Mask { id, tex: Some(old) });
         self.edit_mask = false;
         self.layers[i].rev += 1;
         self.full_dirty = true;
-        self.push_history("Delete layer mask", vec![Op::Mask { id, tex: Some(old) }]);
+        self.push_history("Delete layer mask", ops);
         true
     }
 
@@ -83,25 +96,23 @@ impl Canvas {
     pub fn apply_layer_mask(&mut self, gpu: &mut Gpu) -> bool {
         let Some(i) = self.paint_index() else { return false };
         let Some(m) = self.read_mask(gpu, i) else { return false };
+        // One mask fits every drawing, several do not.
+        if self.layers[i].track.as_ref().is_some_and(|t| t.mask.is_some()) {
+            return false;
+        }
+        let d = self.depth;
         let apply = |mut px: Vec<u8>| {
-            for (p, &v) in px.chunks_exact_mut(4).zip(&m) {
-                for c in p.iter_mut() {
-                    *c = ((*c as u32 * v as u32 + 127) / 255) as u8;
+            for (p, &v) in px.chunks_exact_mut(d.bytes()).zip(&m) {
+                if d == Depth::U8 {
+                    p.iter_mut().for_each(|c| *c = ((*c as u32 * v as u32 + 127) / 255) as u8);
+                } else {
+                    d.put(p, d.get(p).map(|c| c * v as f32 / 255.0));
                 }
             }
             px
         };
         let frames = self.anim_map(gpu, Some(self.layers[i].id), self.w, &mut |_, px| apply(px));
-        let px = match self.depth {
-            Depth::U8 => apply(self.read_layer(gpu, i)),
-            d => {
-                let mut px = self.read_raw(gpu, i);
-                for (p, &v) in px.chunks_exact_mut(d.bytes()).zip(&m) {
-                    d.put(p, d.get(p).map(|c| c * v as f32 / 255.0));
-                }
-                px
-            }
-        };
+        let px = apply(self.read_raw(gpu, i));
         let full = self.full();
         let mut enc = gpu.encoder("apply mask");
         let snap = self.snapshot(gpu, &mut enc, i, full);

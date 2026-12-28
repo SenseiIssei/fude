@@ -116,6 +116,7 @@ impl App {
         let said = self.wait_export();
         let left = std::fs::read_dir(dir).map_or(9, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("not.")).count());
         let nowhere = self.film_as(&dir.join("no such folder").join("a.mp4"), |_| {});
+        self.test_frame();
         check(r, said == "Export cancelled" && left == 0 && nowhere.starts_with("Export failed") && !self.exporting(), &format!("film: cancelling leaves nothing, a bad place gives a message ({said}, {left}, {nowhere})"));
 
         // The window with its settings.

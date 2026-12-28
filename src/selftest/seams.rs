@@ -651,11 +651,9 @@ impl App {
         let ok = moved == [was[0] + 20.0, was[1] + 5.0] && turned == [200.0 - moved[0], 140.0 - moved[1]] && at(self) == was;
         check(r, ok, &format!("seams: assistants follow the picture and undo ({was:?}, {moved:?}, {turned:?})"));
 
-        // Merging never drops the other frames of a layer without a word. Only 8 bit
-        // documents have frames.
+        // Merging never drops the other frames of a layer without a word.
         let mut bad = Vec::new();
-        let merges = if self.canvas.depth == crate::depth::Depth::U8 { 3 } else { 0 };
-        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown].into_iter().take(merges) {
+        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown] {
             self.page(160, 120);
             self.seam_layer("animated", dir);
             self.act(Action::GroupLayer);

@@ -263,6 +263,16 @@ impl App {
                 self.canvas.add_mask_from(&self.gpu, false);
             }
         }
+        // The pen would land somewhere else on a layer its keyframes moved.
+        if self.canvas.active_moved()
+            && !self.canvas.qm_on
+            && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone | Tool::Move)
+        {
+            self.say(crate::posed::MOVED);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         // Pixels drawn from a file or a shape are not painted on, only their mask.
         if self.canvas.active_source().is_some()
             && !self.canvas.qm_on
@@ -1030,6 +1040,8 @@ impl App {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                 if matches!(ext.as_str(), "fude" | "psd" | "ora" | "kra") {
                     self.actions.push(Action::OpenPath(path.clone()));
+                } else if crate::animin::moving(&ext) {
+                    self.import_animation(vec![path.clone()]);
                 } else {
                     self.place_image(path.clone());
                 }

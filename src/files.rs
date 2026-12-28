@@ -282,6 +282,9 @@ pub fn find_files(doc: &mut crate::io::DocData, at: &Path) {
             s.find_from(dir);
         }
     }
+    if let Some(s) = doc.extra.anim.as_mut().and_then(|a| a.doc.more.sound.as_mut()) {
+        s.find(at);
+    }
 }
 
 /// Watches the folders of some files until it is dropped.

@@ -186,6 +186,11 @@ impl Drop for Waves {
 }
 
 impl Waves {
+    /// Whether the outline is there.
+    pub fn done(&self) -> bool {
+        self.got.lock().is_ok_and(|g| matches!(&*g, Some(Ok(_))))
+    }
+
     /// Starts reading `path` unless it is the file already known. `wake` runs once done.
     pub fn want(&mut self, path: &Path, wake: impl FnOnce() + Send + 'static) {
         if self.path == path {
@@ -206,10 +211,6 @@ impl Waves {
     /// Runs `f` on the outline, or on why there is none. None while it is being read.
     pub fn with<R>(&self, f: impl FnOnce(&Result<Outline, String>) -> R) -> Option<R> {
         self.got.lock().ok()?.as_ref().map(f)
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.with(|r| r.as_ref().map_or(0, |o| o.peaks.capacity())).unwrap_or(0)
     }
 }
 

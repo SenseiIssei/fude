@@ -89,12 +89,33 @@ impl Canvas {
             return;
         }
         let (ow, oh) = (self.w, self.h);
+        let depth = self.depth;
         let frames = self.anim_map(gpu, None, w, &mut |gpu, px| {
-            let src = Tex::layer(&gpu.device, "layer", ow, oh, Depth::U8);
-            gpu.write_rgba(&src.texture, 0, 0, ow, oh, &px, 4);
+            let src = Tex::layer(&gpu.device, "layer", ow, oh, depth);
+            gpu.write_raw(&src.texture, 0, 0, ow, oh, &px);
             let tex = resized(gpu, &src, w, h, offset);
-            gpu.read_rgba(&tex.texture, 0, 0, w, h)
+            gpu.read_raw(&tex.texture, 0, 0, w, h)
         });
+        let grey = |src: &[u8]| match offset {
+            Some([dx, dy]) => {
+                let mut out = vec![0u8; (w * h) as usize];
+                for y in 0..h as i32 {
+                    let sy = y - dy;
+                    if sy < 0 || sy >= oh as i32 {
+                        continue;
+                    }
+                    for x in 0..w as i32 {
+                        let sx = x - dx;
+                        if sx >= 0 && sx < ow as i32 {
+                            out[(y as u32 * w + x as u32) as usize] = src[(sy as u32 * ow + sx as u32) as usize];
+                        }
+                    }
+                }
+                out
+            }
+            None => crate::raster::resample_gray(src, ow, oh, w, h),
+        };
+        self.anim_map_rest([w, h], &grey, &|m| m.resized([w as f32 / ow as f32, h as f32 / oh as f32], offset.map(|o| o.map(|v| v as f32))));
         let mut old = Vec::with_capacity(self.layers.len());
         for i in 0..self.layers.len() {
             if !self.layers[i].pixels() {
@@ -109,25 +130,7 @@ impl Canvas {
         let mut old_masks = Vec::new();
         for i in 0..self.layers.len() {
             let Some(src) = self.read_mask(gpu, i) else { continue };
-            let px = match offset {
-                Some([dx, dy]) => {
-                    let mut out = vec![0u8; (w * h) as usize];
-                    for y in 0..h as i32 {
-                        let sy = y - dy;
-                        if sy < 0 || sy >= oh as i32 {
-                            continue;
-                        }
-                        for x in 0..w as i32 {
-                            let sx = x - dx;
-                            if sx >= 0 && sx < ow as i32 {
-                                out[(y as u32 * w + x as u32) as usize] = src[(sy as u32 * ow + sx as u32) as usize];
-                            }
-                        }
-                    }
-                    out
-                }
-                None => crate::raster::resample_gray(&src, ow, oh, w, h),
-            };
+            let px = grey(&src);
             let tex = Tex::mask(&gpu.device, "layer mask", w, h);
             gpu.write_rgba(&tex.texture, 0, 0, w, h, &px, 1);
             let l = &mut self.layers[i];
@@ -190,6 +193,23 @@ impl Canvas {
             turn(&px, &mut o);
             o
         });
+        let turn_grey = |src: &[u8]| {
+            let mut m = vec![0u8; nw * nh];
+            for y in 0..oh {
+                for x in 0..ow {
+                    let (nx, ny) = match how {
+                        1 => (oh - 1 - y, x),
+                        2 => (ow - 1 - x, oh - 1 - y),
+                        3 => (y, ow - 1 - x),
+                        4 => (ow - 1 - x, y),
+                        _ => (x, oh - 1 - y),
+                    };
+                    m[ny * nw + nx] = src[y * ow + x];
+                }
+            }
+            m
+        };
+        self.anim_map_rest([nw as u32, nh as u32], &turn_grey, &|m| m.turned(how as u32, ow as f32, oh as f32));
         for i in 0..self.layers.len() {
             if !self.layers[i].pixels() {
                 continue;
@@ -206,19 +226,7 @@ impl Canvas {
         let mut old_masks = Vec::new();
         for i in 0..self.layers.len() {
             let Some(src) = self.read_mask(gpu, i) else { continue };
-            let mut m = vec![0u8; nw * nh];
-            for y in 0..oh {
-                for x in 0..ow {
-                    let (nx, ny) = match how {
-                        1 => (oh - 1 - y, x),
-                        2 => (ow - 1 - x, oh - 1 - y),
-                        3 => (y, ow - 1 - x),
-                        4 => (ow - 1 - x, y),
-                        _ => (x, oh - 1 - y),
-                    };
-                    m[ny * nw + nx] = src[y * ow + x];
-                }
-            }
+            let m = turn_grey(&src);
             let tex = Tex::mask(&gpu.device, "layer mask", nw as u32, nh as u32);
             gpu.write_rgba(&tex.texture, 0, 0, nw as u32, nh as u32, &m, 1);
             let l = &mut self.layers[i];

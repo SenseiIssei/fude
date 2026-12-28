@@ -82,6 +82,17 @@ Animation:
 - [x] Export as GIF, animated PNG and PNG sequence
 - [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 
+## In work
+
+Animation:
+
+- [x] MP4 export of animations and time lapses, sprite sheets
+- [x] Several frames at once, names, colour marks, light table
+- [x] Motion with keyframes, a camera
+- [x] Animated masks, animation in 16 and 32 bit
+- [x] Sound track
+- [x] Import of GIF, animated PNG, films and image sequences
+
 ## Later
 
 - [ ] Fixes from tablet and graphics card reports

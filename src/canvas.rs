@@ -40,7 +40,7 @@ pub struct Canvas {
     final_idx: usize,
     comp_n: usize,
     /// Full size scratch, only alive while a filter preview is shown.
-    scratch: Option<Tex>,
+    pub(crate) scratch: Option<Tex>,
     tmp: Option<Tex>,
     pub lut: Option<Tex>,
     pub(crate) mask: Tex,
@@ -84,6 +84,8 @@ pub struct Canvas {
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
     pub skins: crate::onion::Skins,
+    /// Layers moved by keyframes, as the frame shown has them (posed.rs).
+    pub posed: crate::posed::PosedSet,
     /// The time lapse being recorded (lapse.rs).
     pub lapse: Option<Box<crate::lapse::Rec>>,
 }
@@ -147,6 +149,7 @@ impl Canvas {
             steps_total: 0,
             anim: None,
             skins: Default::default(),
+            posed: Default::default(),
             lapse: None,
         };
         match background {

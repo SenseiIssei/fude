@@ -73,6 +73,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Export WebP | - | - | - | - |
 | Export for print (CMYK) | - | - | - | - |
 | Export animation | - | - | - | - |
+| Import animation | - | - | - | - |
 | Start or stop recording the time lapse | - | - | - | - |
 | Export time lapse | - | - | - | - |
 | Close | Ctrl+W | Ctrl+W | Ctrl+W | Ctrl+W |
@@ -365,6 +366,37 @@ its timeline panel is active.
 | Move frame later | - | - | Ctrl+Shift+Right | Ctrl+Shift+Right |
 | Onion skin of the layer | - | - | Shift+F9 | Shift+F9 |
 | Animate the layer, or stop animating it | - | - | - | - |
+| Animate the mask, or stop animating it | - | - | - | - |
+| Copy frames | - | - | - | - |
+| Cut frames | - | - | - | - |
+| Paste frames | - | - | - | - |
+| Select all frames of the layer | - | - | - | - |
+| Select all frames | - | - | - | - |
+| Reverse the selected frames | - | - | - | - |
+| Delete the selected frames | - | - | - | - |
+| Delete the selected frames and close the gap | - | - | - | - |
+| Move the selected frames to the left | - | - | - | - |
+| Move the selected frames to the right | - | - | - | - |
+| Hold the selected frames longer | - | - | - | - |
+| Hold the selected frames shorter | - | - | - | - |
+| Name frames | - | - | - | - |
+| Light table for the selected frames | - | - | - | - |
+| Keyframe for motion, or take it away | - | - | - | - |
+| Show motion, or layers as they were painted | - | - | - | - |
+| Add or delete the camera | - | - | - | - |
+| Sound file | - | - | - | - |
+| Mute the sound | - | - | - | - |
+
+In the timeline, with the mouse, as in Krita:
+
+| Key | What it does |
+|---|---|
+| Click, Shift + click, Ctrl + click | Select one frame, a range, one more or one less |
+| Drag a frame | Move the selected frames |
+| Ctrl or Alt + drag | Copy them |
+| Shift + drag | Move them with everything after them |
+| Drag from an empty place | Select with a box |
+| Drag the edge of a frame | Hold it longer or shorter |
 
 ### Help
 

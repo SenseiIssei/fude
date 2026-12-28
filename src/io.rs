@@ -74,6 +74,9 @@ impl Extra {
     fn write(&self, out: &mut Vec<u8>) {
         if let Some(a) = &self.anim {
             block(out, b"ANIM", |out| a.write(out));
+            if a.has_more() {
+                block(out, b"ANI2", |out| a.write_more(out));
+            }
         }
         if let Some(l) = &self.lapse {
             block(out, b"LAPS", |out| l.write(out));
@@ -90,6 +93,10 @@ impl Extra {
                 e.anim = data.and_then(|mut d| crate::anim::AnimData::read(&mut d, w, h, layers));
                 if e.anim.is_none() {
                     note = Some("its animation is damaged and was left out");
+                }
+            } else if let (b"ANI2", Some(a)) = (tag, &mut e.anim) {
+                if data.and_then(|mut d| a.read_more(&mut d, w, h)).is_none() {
+                    note = Some("a part of its animation (masks, motion, names or sound) is damaged and was left out");
                 }
             } else if tag == b"LAPS" {
                 e.lapse = data.and_then(|mut d| crate::lapse::Saved::read(&mut d));

@@ -3,12 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui};
 
 use crate::anim::{Anim, Cmd, Ready, MAX_FPS, MAX_FRAMES};
 use crate::app::{Action, App, Dialog, Pointer, Src};
+use crate::frameops::{Clip, Edit, MARK_COLORS, Pick};
+use crate::motion::{Ease, Pose};
 use crate::onion::{Onion, MAX_SIDE};
+use crate::sound::{Playing, Scrub, Sound, Waves};
 use crate::theme::{self, th, Tip};
+use crate::tracks::{Drag, Line, MAX_ROWS, ROW, RULER};
 
 /// What the timeline can be asked to do, by key, menu or button.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +33,32 @@ pub enum Act {
     /// How onion skins look.
     Skins(Onion),
     Cmd(Cmd),
+    /// On the picked frames, or on the one shown.
+    Edit(Edit),
+    /// Every frame of the row (false) or of all rows.
+    PickAll(bool),
+    Copy,
+    Cut,
+    Paste,
+    /// Opens the window for the picked frames' names.
+    Name,
+    /// The playhead was let go.
+    ScrubEnd,
+    /// Puts a keyframe where the playhead is, or takes it away.
+    Keyframe,
+    /// Keyframe with this pose or curve on a layer, 0 for the camera.
+    Pose(u64, Pose),
+    Ease(u64, Ease),
+    /// Layers where their keyframes put them, or where they were painted.
+    ShowMotion,
+    /// Adds a camera, or takes it away.
+    Camera,
+    /// Picks a sound file.
+    Sound,
+    NoSound,
+    Mute,
+    SoundAt(i32),
+    Volume(u32),
 }
 
 /// Playback: when it began, on which frame, and the drawings ready as textures.
@@ -36,27 +66,40 @@ struct Player {
     t0: Instant,
     from: u32,
     ready: Ready,
+    sound: Option<Playing>,
 }
 
-#[derive(Clone, Copy)]
-enum Drag {
-    Scrub,
-    /// Layer, the drawing's first frame, the frame pressed and the one under the pointer.
-    Key(u64, u32, u32, u32),
-    /// Layer, the drawing's first frame and how long it stays now.
-    Hold(u64, u32, u32),
+impl Player {
+    /// The sound device takes a moment to start. One that never does holds nothing up.
+    fn waits(&self) -> bool {
+        self.sound.as_ref().is_some_and(|s| s.zero().is_none()) && self.t0.elapsed() < Duration::from_secs(1)
+    }
 }
 
 #[derive(Default)]
 pub struct Timeline {
     pub open: bool,
     play: Option<Player>,
-    drag: Option<Drag>,
-    /// Frame rate, start, end, hold and the onion skin's numbers while being typed or
-    /// dragged.
-    edit: [Option<u32>; 7],
+    pub(crate) drag: Option<Drag>,
+    /// What is picked, and where a range begins.
+    pub picks: Vec<Pick>,
+    pub(crate) anchor: Option<Pick>,
+    clip: Clip,
+    /// The camera is picked instead of the active layer.
+    pub camera: bool,
+    /// Drawings kept as textures while the playhead is dragged.
+    ready: Option<Ready>,
+    pub(crate) waves: Waves,
+    scrub: Scrub,
+    /// Frame rate, start, end, hold, the onion skin's numbers and the volume while being
+    /// typed or dragged.
+    edit: [Option<u32>; 9],
+    /// Width and height of a pose change together.
+    pub(crate) uneven: bool,
+    /// The curve being dragged.
+    pub(crate) curve: Option<[f32; 4]>,
     /// The frame last scrolled to.
-    seen: u32,
+    pub(crate) seen: u32,
     /// The numbers (hold, range, speed) on a row of their own, when they do not fit beside
     /// the buttons; and how wide they were last time.
     two_rows: bool,
@@ -69,13 +112,8 @@ impl Timeline {
     }
 }
 
-const CELL: f32 = 14.0;
 /// Height of a header row.
 const HEAD: f32 = 34.0;
-const ROW: f32 = 22.0;
-const RULER: f32 = 18.0;
-const NAMES: f32 = 132.0;
-const MAX_ROWS: usize = 6;
 
 /// Frame shown `n` frames after `from`; None when a run without loop is over.
 fn frame_after(a: &Anim, from: u32, n: u64) -> Option<u32> {
@@ -97,6 +135,11 @@ fn keeps_playing(a: &Action) -> bool {
 }
 
 impl App {
+    /// Video memory of the drawings kept while the playhead is dragged.
+    pub fn ready_bytes(&self) -> u64 {
+        self.timeline.ready.as_ref().map_or(0, |r| r.bytes())
+    }
+
     pub fn playing(&self) -> bool {
         self.timeline.play.is_some()
     }
@@ -122,6 +165,22 @@ impl App {
     /// Shows the frame that is due. Called at the start of every redraw.
     pub(crate) fn play_tick(&mut self) {
         let (Some(p), Some(a)) = (&mut self.timeline.play, self.canvas.anim.as_deref()) else { return };
+        // The ear notices a gap, the eye does not: the frames follow the sound.
+        if let Some(z) = p.sound.as_ref().and_then(|s| s.zero()) {
+            let off = z.max(p.t0) - z.min(p.t0);
+            if off > Duration::from_millis(12) {
+                p.t0 = z;
+            }
+        }
+        if let Some(e) = p.sound.as_ref().and_then(|s| s.error()) {
+            p.sound = None;
+            self.say(e);
+            return;
+        }
+        // Without this the first frames would go by and come again once the sound is there.
+        if p.waits() {
+            return;
+        }
         let n = (p.t0.elapsed().as_secs_f64() * a.fps as f64) as u64;
         match frame_after(a, p.from, n) {
             Some(f) if f != a.frame => self.canvas.play_show(&self.gpu, f, &mut p.ready),
@@ -142,13 +201,172 @@ impl App {
         let a = self.canvas.anim.as_deref()?;
         let begun = Instant::now();
         while begun.elapsed() < Duration::from_millis(6) && self.canvas.play_prepare(&self.gpu, &mut p.ready) {}
+        if p.waits() {
+            return Some(Instant::now() + Duration::from_millis(5));
+        }
         let n = (p.t0.elapsed().as_secs_f64() * a.fps as f64) as u64;
         Some(p.t0 + Duration::from_secs_f64((n + 1) as f64 / a.fps as f64) + Duration::from_micros(200))
     }
 
+    /// When the first moment of the sound was heard, for the self test.
+    pub(crate) fn heard_from(&self) -> Option<Instant> {
+        self.timeline.play.as_ref()?.sound.as_ref()?.zero()
+    }
+
     /// Video memory of the drawings kept ready while playing.
     pub fn play_bytes(&self) -> u64 {
-        self.timeline.play.as_ref().map_or(0, |p| p.ready.bytes())
+        self.timeline.play.as_ref().map_or(0, |p| p.ready.bytes()) + self.timeline.ready.as_ref().map_or(0, |r| r.bytes())
+    }
+
+    /// The sound from the first frame on, going round with the frames.
+    fn sound_from(&self, a: &Anim, f: u32) -> Option<Playing> {
+        let clip = a.more.sound.as_ref()?.clip(a.start, a.fps)?;
+        let len = (a.end + 1 - a.start) as f64 / a.fps as f64;
+        Some(Playing::start(clip, f.saturating_sub(a.start) as f64 / a.fps as f64, a.looped.then_some(len)))
+    }
+
+    /// The sound at a frame, while going through them by hand.
+    fn hear(&mut self, f: u32) {
+        let Some(a) = self.canvas.anim.as_deref() else { return };
+        let Some(clip) = a.more.sound.as_ref().and_then(|s| s.clip(a.start, a.fps)) else { return };
+        let at = (f as f64 - a.start as f64) / a.fps as f64;
+        self.timeline.scrub.hear(clip, at);
+    }
+
+    /// Runs a command that changes the timeline and says what went wrong.
+    fn time_try(&mut self, r: Result<(), &'static str>) {
+        match r {
+            Ok(()) => self.say_frame(),
+            Err(e) => self.say(e),
+        }
+    }
+
+    /// What the motion panel and its keys mean: the camera or the active layer.
+    pub(crate) fn motion_target(&self) -> u64 {
+        if self.timeline.camera { 0 } else { self.canvas.active_layer().map_or(0, |l| l.id) }
+    }
+
+    /// The commands of the timeline that need more than the canvas.
+    fn time_edit(&mut self, act: Act) {
+        match act {
+            Act::Edit(e) => {
+                let picks = std::mem::take(&mut self.timeline.picks);
+                match self.canvas.anim_edit(&self.gpu, e, &picks) {
+                    Ok(now) => {
+                        // Without a selection there is none afterwards either.
+                        self.timeline.picks = if picks.is_empty() { picks } else { now };
+                        self.say_frame();
+                    }
+                    Err(e) => {
+                        self.timeline.picks = picks;
+                        self.say(e);
+                    }
+                }
+            }
+            Act::PickAll(all) => {
+                let shown = self.canvas.pick_shown();
+                let rows = self.canvas.anim_rows();
+                let rows = rows.into_iter().filter(|&(l, r)| all || if self.timeline.camera { l == 0 } else { shown.is_some_and(|p| (p.layer, p.row) == (l, r)) });
+                self.timeline.picks = rows.flat_map(|(layer, row)| self.canvas.row_places(layer, row).into_iter().map(move |k| Pick { layer, row, key: k.0 })).collect();
+            }
+            Act::Copy | Act::Cut => {
+                self.timeline.clip = self.canvas.anim_copy(&self.gpu, &self.timeline.picks);
+                if act == Act::Cut {
+                    self.time_edit(Act::Edit(Edit::Delete(false)));
+                } else {
+                    self.say("Frames copied");
+                }
+            }
+            Act::Paste => match self.canvas.anim_paste(&self.gpu, &self.timeline.clip) {
+                Ok(now) => self.timeline.picks = now,
+                Err(e) => self.say(e),
+            },
+            Act::Name => {
+                let p = self.timeline.picks.first().copied().or_else(|| self.canvas.pick_shown());
+                let Some(k) = p.and_then(|p| self.canvas.key_of(&p)) else { return self.say("Only drawings have names") };
+                self.dialog = Dialog::FrameName { name: k.name.as_deref().unwrap_or("").into() };
+            }
+            Act::Keyframe => {
+                let id = self.motion_target();
+                let shown = self.canvas.pose_of(id);
+                let r = self.canvas.motion_edit(&self.gpu, id, "Keyframe", |m, f| match m.keys.iter().position(|k| k.at == f) {
+                    Some(k) => {
+                        m.keys.remove(k);
+                    }
+                    None => {
+                        m.set(f, shown);
+                    }
+                });
+                self.time_try(r);
+            }
+            Act::Pose(id, pose) => {
+                let r = self.canvas.motion_set(&self.gpu, id, pose);
+                self.time_try(r);
+            }
+            Act::Ease(id, ease) => {
+                let r = self.canvas.motion_edit(&self.gpu, id, "Keyframe curve", |m, f| {
+                    if !m.keys.is_empty() {
+                        let k = m.index_at(f);
+                        m.keys[k].ease = ease;
+                    }
+                });
+                self.time_try(r);
+            }
+            Act::ShowMotion => {
+                self.canvas.posed.off = !self.canvas.posed.off;
+                self.say(if self.canvas.posed.off { "Layers stand where they were painted" } else { "Layers move with their keyframes" });
+            }
+            Act::Camera => {
+                let on = self.canvas.anim.as_ref().is_some_and(|a| a.more.camera.is_some());
+                let r = self.canvas.motion_edit(&self.gpu, 0, if on { "Delete camera" } else { "Camera" }, |m, f| {
+                    if on {
+                        m.keys.clear();
+                    } else {
+                        m.set(f, Pose::default());
+                    }
+                });
+                self.timeline.camera = !on && r.is_ok();
+                self.time_try(r);
+            }
+            Act::Sound => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Sound", &crate::sound::ENDINGS).pick_file() {
+                    self.set_sound(p);
+                }
+            }
+            Act::NoSound => {
+                self.canvas.anim_doc_edit("Remove sound", |a| a.more.sound = None);
+                self.timeline.waves = Waves::default();
+            }
+            Act::Mute | Act::SoundAt(_) | Act::Volume(_) => {
+                let label = match act {
+                    Act::Mute => "Mute sound",
+                    Act::Volume(_) => "Sound volume",
+                    _ => "Move sound",
+                };
+                self.canvas.anim_doc_edit(label, |a| {
+                    let Some(s) = &mut a.more.sound else { return };
+                    match act {
+                        Act::Mute => s.muted = !s.muted,
+                        Act::Volume(v) => s.volume = v.min(200),
+                        Act::SoundAt(f) => s.at = f.clamp(-(MAX_FRAMES as i32) * 10, MAX_FRAMES as i32),
+                        _ => {}
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Lays a sound file under the animation, from its first frame on.
+    pub(crate) fn set_sound(&mut self, path: std::path::PathBuf) {
+        if let Err(e) = crate::mf::SoundReader::open(&path) {
+            return self.say(format!("This sound cannot be used. {e}"));
+        }
+        self.canvas.anim_doc_edit("Sound", |a| {
+            let at = a.start as i32;
+            a.more.sound = Some(Sound { at, ..Sound::new(path) });
+        });
+        self.say("The document remembers where the sound file is. Keep both together");
     }
 
     pub(crate) fn time_act(&mut self, act: Act) {
@@ -157,12 +375,16 @@ impl App {
             self.settings.set("timeline", self.timeline.open as u8);
             return;
         }
+        if act == Act::ScrubEnd {
+            self.timeline.ready = None;
+            return;
+        }
         // Not under a pen that is down or a dialog that shows a preview of this frame.
         if !self.pointer_idle() || self.canvas.preview.is_some() || !matches!(self.dialog, Dialog::None) {
             return;
         }
         if let Act::Cmd(c) = act {
-            if matches!(c, Cmd::New | Cmd::Animate | Cmd::Duplicate) && !self.timeline.open {
+            if matches!(c, Cmd::New | Cmd::Animate | Cmd::AnimateMask | Cmd::Duplicate) && !self.timeline.open {
                 self.time_act(Act::Show);
             }
             match self.canvas.anim_cmd(&self.gpu, c) {
@@ -172,7 +394,12 @@ impl App {
             return;
         }
         // Without frames the arrow keys do nothing.
-        let Some(a) = self.canvas.anim.as_deref().cloned().filter(|_| self.canvas.animated()) else { return };
+        let Some(a) = self.canvas.anim.as_deref().cloned().filter(|_| self.canvas.animated()) else {
+            if !matches!(act, Act::Step(_) | Act::First | Act::Last | Act::Goto(_) | Act::Drawing(_)) {
+                self.say(crate::anim::NOT_ANIMATED);
+            }
+            return;
+        };
         let to = match act {
             Act::Play => {
                 if self.playing() {
@@ -184,7 +411,8 @@ impl App {
                     self.canvas.anim_stash(&self.gpu);
                     let from = if a.frame < a.start || a.frame > a.end || (!a.looped && a.frame == a.end) { a.start } else { a.frame };
                     self.canvas.skins.paused = true;
-                    self.timeline.play = Some(Player { t0: Instant::now(), from, ready: Ready::default() });
+                    let sound = self.sound_from(&a, from);
+                    self.timeline.play = Some(Player { t0: Instant::now(), from, ready: Ready::default(), sound });
                 } else {
                     self.say("Only one frame to play. New frame adds another");
                 }
@@ -192,8 +420,9 @@ impl App {
             }
             Act::Loop => {
                 // The clock starts over, or a changed loop would jump to another frame.
+                let sound = self.playing().then(|| self.sound_from(&Anim { looped: !a.looped, ..a.clone() }, a.frame)).flatten();
                 if let Some(p) = &mut self.timeline.play {
-                    (p.t0, p.from) = (Instant::now(), a.frame);
+                    (p.t0, p.from, p.sound) = (Instant::now(), a.frame, sound);
                 }
                 if let Some(a) = &mut self.canvas.anim {
                     a.looped = !a.looped;
@@ -233,8 +462,24 @@ impl App {
                 }
             }
             Act::Show | Act::Cmd(_) => return,
+            act => return self.time_edit(act),
         };
-        self.canvas.anim_goto(&self.gpu, to);
+        if matches!(self.timeline.drag, Some(Drag::Scrub)) {
+            // Nothing is edited on the way, so what was packed stays right, and the textures
+            // seen before are there again.
+            let mut ready = self.timeline.ready.take().unwrap_or_else(|| {
+                self.canvas.anim_stash(&self.gpu);
+                Ready::default()
+            });
+            self.canvas.play_show(&self.gpu, to.min(MAX_FRAMES), &mut ready);
+            self.timeline.ready = Some(ready);
+        } else {
+            self.timeline.ready = None;
+            self.canvas.anim_goto(&self.gpu, to);
+        }
+        if to != a.frame {
+            self.hear(to);
+        }
         self.say_frame();
     }
 
@@ -256,6 +501,36 @@ impl App {
         self.item(ui, "Hold frame longer", "", c(Cmd::Hold(true)));
         self.item(ui, "Hold frame shorter", "", c(Cmd::Hold(false)));
         ui.separator();
+        let e = |e| Action::Time(Act::Edit(e));
+        self.item(ui, "Copy frames", "", Action::Time(Act::Copy));
+        self.item(ui, "Cut frames", "", Action::Time(Act::Cut));
+        self.item(ui, "Paste frames", "", Action::Time(Act::Paste));
+        self.item(ui, "Select all frames of the layer", "", Action::Time(Act::PickAll(false)));
+        self.item(ui, "Select all frames", "", Action::Time(Act::PickAll(true)));
+        self.item(ui, "Reverse the selected frames", "", e(Edit::Reverse));
+        self.item(ui, "Delete the selected frames", "", e(Edit::Delete(false)));
+        self.item(ui, "Delete them and close the gap", "", e(Edit::Delete(true)));
+        self.item(ui, "Name frames...", "", Action::Time(Act::Name));
+        let now = self.timeline.picks.first().copied().or_else(|| self.canvas.pick_shown()).and_then(|p| self.canvas.key_of(&p)).map_or((0, false), |k| (k.mark, k.lit));
+        self.item(ui, &tick(now.1, "On the light table"), "", e(Edit::Lit));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for m in 0..=MARK_COLORS.len() as u8 {
+                let name = m.checked_sub(1).map_or("No colour", |m| MARK_COLORS[m as usize].0);
+                let r = theme::draw_button(ui, 20.0, m == now.0, |p, r, col| match m.checked_sub(1) {
+                    Some(m) => {
+                        let [r8, g, b] = MARK_COLORS[m as usize].1;
+                        p.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(r8, g, b));
+                    }
+                    None => drop(p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.5, col))),
+                });
+                if r.tip(name).clicked() {
+                    self.actions.push(e(Edit::Mark(m)));
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
         self.item(ui, "Play or stop", "", Action::Time(Act::Play));
         self.item(ui, "Next frame", "", Action::Time(Act::Step(true)));
         self.item(ui, "Previous frame", "", Action::Time(Act::Step(false)));
@@ -266,6 +541,16 @@ impl App {
         ui.separator();
         self.item(ui, "Onion skin", "", Action::Time(Act::Onion));
         self.item(ui, if animated { "Stop animating the layer" } else { "Animate the layer" }, "", c(Cmd::Animate));
+        let masked = self.canvas.active_layer().and_then(|l| l.track.as_ref()).is_some_and(|t| t.mask.is_some());
+        self.item(ui, if masked { "Stop animating the mask" } else { "Animate the mask" }, "", c(Cmd::AnimateMask));
+        self.item(ui, "Keyframe here, or take it away", "", Action::Time(Act::Keyframe));
+        self.item(ui, &tick(!self.canvas.posed.off, "Show motion"), "", Action::Time(Act::ShowMotion));
+        let more = self.canvas.anim.as_deref().map(|a| (a.more.camera.is_some(), a.more.sound.is_some())).unwrap_or_default();
+        self.item(ui, if more.0 { "Delete the camera" } else { "Add a camera" }, "", Action::Time(Act::Camera));
+        self.item(ui, "Sound file...", "", Action::Time(Act::Sound));
+        if more.1 {
+            self.item(ui, "Remove the sound", "", Action::Time(Act::NoSound));
+        }
     }
 
     /// The dock area between the picture and the status bar.
@@ -273,7 +558,7 @@ impl App {
         if !self.timeline.open {
             return;
         }
-        let rows: Vec<usize> = (0..self.canvas.layers.len()).rev().filter(|&i| self.canvas.layers[i].track.is_some()).collect();
+        let rows: Vec<Line> = self.timeline_lines();
         let shown = rows.len().clamp(1, MAX_ROWS) as f32;
         // Header, ruler, rows and the scroll bar.
         let h = HEAD * if self.timeline.two_rows { 2.0 } else { 1.0 } + RULER + shown * ROW + 12.0;
@@ -297,10 +582,7 @@ impl App {
 
     fn timeline_header(&mut self, ui: &mut Ui) {
         let doc = self.canvas.anim.as_deref().cloned().filter(|_| self.canvas.animated());
-        let hold = doc.as_ref().and_then(|a| {
-            let t = self.canvas.active_layer()?.track.as_ref()?;
-            Some(t.hold(t.index_at(a.frame), a.end))
-        });
+        let hold = self.canvas.pick_shown().and_then(|p| self.canvas.row_places(p.layer, p.row).into_iter().find(|k| k.0 == p.key)).map(|k| k.2);
         let two = self.timeline.two_rows;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), HEAD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let play = if self.playing() { Glyph::Pause } else { Glyph::Play };
@@ -338,6 +620,14 @@ impl App {
                 }
                 let r = theme::icon_button(ui, theme::Icon::ChevronDown, 20.0, false, "Onion skin settings");
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.onion_settings(ui, a.onion));
+                let on = self.canvas.motion_of(self.motion_target()).is_some();
+                let r = theme::draw_button(ui, 26.0, on, |p, r, col| glyph(p, r, Glyph::Motion, col)).tip("Motion: place, turn, size and opacity with keyframes");
+                let open = egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.motion_panel(ui, a.frame)).is_some();
+                if !open {
+                    self.canvas.posed.trial = None;
+                }
+                let r = theme::draw_button(ui, 26.0, a.more.sound.is_some(), |p, r, col| glyph(p, r, Glyph::Sound, col)).tip("Sound");
+                egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.sound_panel(ui, a));
             }
             ui.add_space(8.0);
             let Some(a) = &doc else {
@@ -375,7 +665,13 @@ impl App {
             let mut cmd = None;
             if let Some(h) = hold {
                 ui.label("Hold");
-                cmd = number(ui, &mut edit[3], h, 1..=MAX_FRAMES, "How many frames the drawing stays").map(Cmd::SetHold);
+                if let Some(n) = number(ui, &mut edit[3], h, 1..=MAX_FRAMES, "How many frames the drawing stays, or every one picked") {
+                    if self.timeline.picks.len() > 1 {
+                        self.actions.push(Action::Time(Act::Edit(Edit::Hold(n))));
+                    } else {
+                        cmd = Some(Cmd::SetHold(n));
+                    }
+                }
             }
             ui.label("Range");
             if let Some(v) = number(ui, &mut edit[1], a.start + 1, 1..=a.end + 1, "First frame that plays and exports") {
@@ -425,12 +721,7 @@ impl App {
                 if let Some(n) = number(ui, &mut self.timeline.edit[4 + k], o.count[k], 0..=MAX_SIDE, "How many drawings show") {
                     o.count[k] = n;
                 }
-                let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                let [red, green, blue] = o.tint[k];
-                ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(theme::RADIUS), Color32::from_rgb(red, green, blue));
-                if resp.tip("Tint. Click to use the brush colour").clicked() {
-                    o.tint[k] = self.color.map(|v| (v * 255.0).round() as u8);
-                }
+                self.tint_field(ui, &mut o.tint[k]);
             });
         }
         ui.horizontal(|ui| {
@@ -443,176 +734,67 @@ impl App {
             }
             ui.label("%");
         });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(LABEL_W, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(LABEL_W);
+                ui.label("Light table");
+            });
+            if let Some(n) = number(ui, &mut self.timeline.edit[7], o.light, 0..=100, "Of the drawings put on the light table, in percent. 0 switches it off") {
+                o.light = n;
+            }
+            self.tint_field(ui, &mut o.tint[2]);
+            ui.checkbox(&mut o.plain, "Own colours").tip("Drawings on the light table keep their colours");
+        });
+        theme::hint(ui, "A drawing on the light table shows through on every frame of its layer. Right click it in the timeline to put it there.");
         if o != now {
             self.actions.push(Action::Time(Act::Skins(o)));
         }
     }
 
-    fn timeline_grid(&mut self, ui: &mut Ui, rows: &[usize]) {
-        let Some(a) = self.canvas.anim.as_deref().cloned().filter(|_| !rows.is_empty()) else { return };
-        let t = th();
-        let tall = rows.len() > MAX_ROWS;
-        // Without this egui makes it at least 64 points high and the panel overflows.
-        egui::ScrollArea::vertical().id_salt("timeline rows").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let height = RULER + rows.len() as f32 * ROW;
-                let (names, resp) = ui.allocate_exact_size(vec2(NAMES, height), Sense::click());
-                let p = ui.painter_at(names);
-                for (k, &i) in rows.iter().enumerate() {
-                    let l = &self.canvas.layers[i];
-                    let r = Rect::from_min_size(names.min + vec2(0.0, RULER + k as f32 * ROW), vec2(NAMES, ROW));
-                    if i == self.canvas.active {
-                        p.rect_filled(r, CornerRadius::same(theme::RADIUS), t.select);
-                    }
-                    let g = ui.painter().layout_job(egui::text::LayoutJob {
-                        wrap: egui::text::TextWrapping::truncate_at_width(NAMES - 32.0),
-                        ..egui::text::LayoutJob::simple_singleline(l.name.clone(), FontId::proportional(theme::SMALL), if l.visible { t.text } else { t.text_dim })
-                    });
-                    p.galley(pos2(r.min.x + 6.0, r.center().y - g.size().y * 0.5), g, t.text);
-                    let on = l.track.as_ref().is_some_and(|t| t.onion);
-                    glyph(&p, Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(12.0, 12.0)), Glyph::Onion, if on { t.accent } else { t.text_dim.gamma_multiply(0.6) });
-                }
-                if let Some(&i) = resp.interact_pointer_pos().filter(|_| resp.clicked()).and_then(|q| rows.get(((q.y - names.min.y - RULER) / ROW).max(0.0) as usize)) {
-                    self.canvas.active = i;
-                    self.canvas.edit_mask = false;
-                    if resp.interact_pointer_pos().is_some_and(|q| q.x > names.max.x - 22.0) {
-                        self.actions.push(Action::Time(Act::Onion));
-                    }
-                }
-                let bar = if tall { 12.0 } else { 0.0 };
-                egui::ScrollArea::horizontal().id_salt("timeline frames").auto_shrink([false, true]).max_width(ui.available_width() - bar).show(ui, |ui| {
-                    self.timeline_frames(ui, rows, &a, height);
-                });
-            });
+    /// A colour with its picker, and a button that takes the brush colour.
+    fn tint_field(&mut self, ui: &mut Ui, c: &mut [u8; 3]) {
+        theme::swatch_rim(ui.color_edit_button_srgb(c)).tip("Tint");
+        if theme::icon_button(ui, theme::Icon::Tool(crate::app::Tool::Brush), 20.0, false, "Use the brush colour").clicked() {
+            *c = self.color.map(|v| (v * 255.0).round() as u8);
+        }
+    }
+
+    /// Sound file, volume and where it begins.
+    fn sound_panel(&mut self, ui: &mut Ui, a: &Anim) {
+        ui.style_mut().visuals.widgets = ui.ctx().global_style().visuals.widgets.clone();
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.set_min_width(220.0);
+        if ui.button(if a.more.sound.is_some() { "Another file..." } else { "Sound file..." }).clicked() {
+            self.actions.push(Action::Time(Act::Sound));
+            ui.close();
+        }
+        let Some(s) = &a.more.sound else {
+            theme::hint(ui, "A WAV or MP3 file under the frames. It plays along and goes into MP4 films.");
+            return;
+        };
+        ui.add(egui::Label::new(egui::RichText::new(s.path.to_string_lossy()).color(th().text_dim)).truncate());
+        ui.horizontal(|ui| {
+            ui.label("Volume");
+            if let Some(v) = number(ui, &mut self.timeline.edit[8], s.volume, 0..=200, "In percent") {
+                self.actions.push(Action::Time(Act::Volume(v)));
+            }
+            ui.label("%");
+            let mut mute = s.muted;
+            if ui.checkbox(&mut mute, "Mute").changed() {
+                self.actions.push(Action::Time(Act::Mute));
+            }
         });
+        ui.label(format!("Starts at frame {}. Drag it in the timeline to move it.", s.at + 1));
+        if ui.button("Remove the sound").clicked() {
+            self.actions.push(Action::Time(Act::NoSound));
+            ui.close();
+        }
     }
+}
 
-    fn timeline_frames(&mut self, ui: &mut Ui, rows: &[usize], a: &Anim, height: f32) {
-        let t = th();
-        // Room after the end to drag frames into.
-        let last = rows.iter().filter_map(|&i| self.canvas.layers[i].track.as_ref()).filter_map(|t| t.keys.last()).map(|k| k.at).max().unwrap_or(0);
-        let cols = a.end.max(last).max(a.frame) + 1 + 24;
-        let width = (cols as f32 * CELL).max(ui.available_width());
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
-        let x = |f: u32| rect.min.x + f as f32 * CELL;
-        let frame_at = |q: Pos2| (((q.x - rect.min.x) / CELL).max(0.0) as u32).min(MAX_FRAMES);
-        if self.timeline.seen != a.frame {
-            self.timeline.seen = a.frame;
-            let at = Rect::from_min_size(pos2(x(a.frame) - CELL, rect.min.y), vec2(CELL * 3.0, height));
-            ui.scroll_to_rect_animation(at, None, egui::style::ScrollAnimation::none());
-        }
-
-        // A press picks the row's layer and the frame; what a drag then does depends on
-        // where it began.
-        let press = resp.interact_pointer_pos();
-        if let Some(q) = press.filter(|_| resp.drag_started() || resp.clicked() || resp.secondary_clicked()) {
-            // A drag starts where the button went down, not where it was noticed.
-            let q = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()).unwrap_or(q) } else { q };
-            let f = frame_at(q);
-            let row = ((q.y - rect.min.y - RULER) / ROW).floor();
-            let mut go = f;
-            self.timeline.drag = Some(Drag::Scrub);
-            if let Some(&i) = (row >= 0.0).then(|| rows.get(row as usize)).flatten() {
-                self.canvas.active = i;
-                self.canvas.edit_mask = false;
-                let l = &self.canvas.layers[i];
-                if let Some(tr) = &l.track {
-                    let k = tr.index_at(f);
-                    let (at, n) = (tr.keys[k].at, tr.hold(k, a.end));
-                    if (x(at + n) - q.x).abs() < 4.0 && f >= at {
-                        self.timeline.drag = Some(Drag::Hold(l.id, at, n));
-                        go = at;
-                    } else if (at..at + n).contains(&f) {
-                        self.timeline.drag = Some(Drag::Key(l.id, at, f, f));
-                    }
-                }
-            }
-            self.actions.push(Action::Time(Act::Goto(go)));
-            if !resp.drag_started() {
-                self.timeline.drag = None;
-            }
-        }
-        if let (Some(q), true) = (press, resp.dragged()) {
-            let f = frame_at(q);
-            match &mut self.timeline.drag {
-                Some(Drag::Scrub) if f != a.frame => self.actions.push(Action::Time(Act::Goto(f))),
-                Some(Drag::Key(_, _, _, to)) => *to = f,
-                Some(Drag::Hold(_, at, n)) => *n = (((q.x - x(*at)) / CELL).round() as i32).max(1) as u32,
-                _ => {}
-            }
-        }
-        if resp.drag_stopped() {
-            let cmd = match self.timeline.drag.take() {
-                Some(Drag::Key(_, at, from, to)) => Some(Cmd::Move(at, (at + to).saturating_sub(from))),
-                Some(Drag::Hold(_, _, n)) => Some(Cmd::SetHold(n)),
-                _ => None,
-            };
-            self.actions.extend(cmd.map(|c| Action::Time(Act::Cmd(c))));
-        }
-        resp.context_menu(|ui| self.animation_menu(ui));
-
-        let clip = ui.clip_rect().intersect(rect);
-        let p = ui.painter_at(clip);
-        let seen = frame_at(clip.left_top())..=frame_at(clip.right_top()) + 1;
-        // Ruler: a tick per frame, a number every five.
-        let ruler = Rect::from_min_size(rect.min, vec2(width, RULER));
-        p.rect_filled(ruler, CornerRadius::ZERO, t.chrome);
-        for f in seen.clone() {
-            let five = f == 0 || (f + 1) % 5 == 0;
-            p.vline(x(f), (ruler.max.y - if five { 6.0 } else { 3.0 })..=ruler.max.y, Stroke::new(1.0, t.line));
-            if five {
-                p.text(pos2(x(f) + 3.0, ruler.min.y + 1.0), Align2::LEFT_TOP, f + 1, FontId::proportional(10.0), t.text_dim);
-            }
-        }
-        for (r, &i) in rows.iter().enumerate() {
-            let l = &self.canvas.layers[i];
-            let Some(tr) = &l.track else { continue };
-            let y = rect.min.y + RULER + r as f32 * ROW;
-            let active = i == self.canvas.active;
-            let shown = tr.index_at(a.frame);
-            let mut shift = 0i64;
-            for (k, key) in tr.keys.iter().enumerate() {
-                let (mut at, mut n) = (key.at, tr.hold(k, a.end));
-                at = (at as i64 + shift) as u32;
-                let mut lifted = false;
-                match self.timeline.drag {
-                    Some(Drag::Hold(id, from, to)) if id == l.id && from == key.at => {
-                        shift = to as i64 - n as i64;
-                        n = to;
-                    }
-                    Some(Drag::Key(id, from, f0, f1)) if id == l.id && from == key.at => {
-                        at = (from + f1).saturating_sub(f0);
-                        lifted = f0 != f1;
-                    }
-                    _ => {}
-                }
-                if at > *seen.end() || at + n < *seen.start() {
-                    continue;
-                }
-                let b = Rect::from_min_max(pos2(x(at) + 0.5, y + 2.0), pos2(x(at + n) - 0.5, y + ROW - 2.0));
-                let on = active && k == shown;
-                p.rect_filled(b, CornerRadius::same(3), if on { t.accent } else if active { t.pressed } else { t.raised });
-                p.rect_stroke(b, CornerRadius::same(3), Stroke::new(1.0, if lifted { t.accent } else { t.line }), StrokeKind::Inside);
-                // Filled dot: something is drawn. Ring: empty. The drawing being worked on
-                // may have changed since it was packed, so it counts as drawn.
-                let c = pos2(x(at) + CELL * 0.5, b.center().y);
-                let col = if on { t.on_accent } else { t.text_dim };
-                if key.cel.rect.is_empty() && !tr.changed(l.rev, key.id) {
-                    p.circle_stroke(c, 2.5, Stroke::new(1.0, col));
-                } else {
-                    p.circle_filled(c, 3.0, col);
-                }
-            }
-        }
-        // Frames outside the range are dimmed, the playhead goes over everything.
-        let dim = t.panel.gamma_multiply(0.6);
-        p.rect_filled(Rect::from_min_max(rect.min, pos2(x(a.start), rect.max.y)), CornerRadius::ZERO, dim);
-        p.rect_filled(Rect::from_min_max(pos2(x(a.end + 1), rect.min.y), rect.max), CornerRadius::ZERO, dim);
-        let head = Rect::from_min_size(pos2(x(a.frame), rect.min.y), vec2(CELL, RULER));
-        p.rect_filled(head.shrink(1.0), CornerRadius::same(3), t.accent);
-        p.vline(head.center().x, head.max.y..=rect.max.y, Stroke::new(1.0, t.accent));
-    }
+fn tick(on: bool, name: &str) -> String {
+    if on { format!("\u{2713} {name}") } else { name.into() }
 }
 
 /// A number box that reports once, when it is let go or left.
@@ -628,7 +810,9 @@ fn number(ui: &mut Ui, slot: &mut Option<u32>, now: u32, range: std::ops::RangeI
 }
 
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(crate) enum Glyph {
+    Motion,
+    Sound,
     First,
     Back,
     Play,
@@ -642,7 +826,7 @@ enum Glyph {
     Onion,
 }
 
-fn glyph(p: &Painter, r: Rect, g: Glyph, col: Color32) {
+pub(crate) fn glyph(p: &Painter, r: Rect, g: Glyph, col: Color32) {
     let ppp = p.ctx().pixels_per_point();
     let s = Stroke::new(theme::crisp_width(ppp), col);
     let at = |x: f32, y: f32| pos2(r.min.x + r.width() * x, r.min.y + r.height() * y);
@@ -668,6 +852,15 @@ fn glyph(p: &Painter, r: Rect, g: Glyph, col: Color32) {
             p.line_segment([at(0.15, 0.15), at(0.15, 0.85)], s);
             if matches!(g, Glyph::First) {
                 p.line_segment([at(-0.05, 0.15), at(-0.05, 0.85)], s);
+            }
+        }
+        Glyph::Motion => {
+            p.add(Shape::convex_polygon(vec![at(0.3, 0.45), at(0.55, 0.7), at(0.3, 0.95), at(0.05, 0.7)], col, Stroke::NONE));
+            p.add(Shape::closed_line(vec![at(0.75, 0.05), at(0.95, 0.25), at(0.75, 0.45), at(0.55, 0.25)], s));
+        }
+        Glyph::Sound => {
+            for (x, h) in [(0.1, 0.2), (0.3, 0.45), (0.5, 0.3), (0.7, 0.5), (0.9, 0.15)] {
+                p.line_segment([at(x, 0.5 - h), at(x, 0.5 + h)], s);
             }
         }
         Glyph::Loop => {

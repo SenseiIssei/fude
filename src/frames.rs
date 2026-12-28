@@ -16,6 +16,7 @@ use crate::gpu::{self, Gpu};
 use crate::icc::{self, DocProfile, Intent, Transform};
 use crate::io::{encode_png, encode_png_in, file_stem, unpremultiply, write_atomic_with};
 use crate::lapse::{Replay, Tools};
+use crate::sheet::{Layout, Sheet};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Kind {
@@ -24,14 +25,17 @@ pub enum Kind {
     Gif,
     Apng,
     Mp4,
+    /// All drawings in one PNG with a JSON file (sheet.rs).
+    Sheet,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &'static str, &'static str); 4] = [
+    pub const ALL: [(Kind, &'static str, &'static str); 5] = [
         (Kind::Mp4, "MP4 video", "H.264, plays on phones, on television and on every site for films. No transparency"),
         (Kind::Gif, "GIF", "Plays everywhere. At most 255 colours a frame, no soft transparency"),
         (Kind::Apng, "Animated PNG", "Every colour and soft transparency. Plays in browsers"),
         (Kind::Png, "PNG sequence", "One file per frame in a folder, for video programs"),
+        (Kind::Sheet, "Sprite sheet", "Every drawing in one PNG, with a JSON file for games"),
     ];
 }
 
@@ -49,11 +53,12 @@ pub struct Choice {
     pub quality: u32,
     /// What a film shows where the picture is see-through.
     pub back: [u8; 3],
+    pub sheet: Layout,
 }
 
 impl Choice {
     pub fn new(kind: Kind, pct: u32, secs: Option<u32>) -> Self {
-        Self { kind, pct, secs, fps: if secs.is_some() { 30 } else { 0 }, quality: 80, back: [255; 3] }
+        Self { kind, pct, secs, fps: if secs.is_some() { 30 } else { 0 }, quality: 80, back: [255; 3], sheet: Layout::default() }
     }
 
     /// Size of the result for a canvas of this size, and whether that is smaller than asked.
@@ -78,12 +83,15 @@ pub struct Spec {
     pub quality: u32,
     pub back: [u8; 3],
     pub sound: Option<crate::sound::Clip>,
+    pub sheet: Layout,
 }
 
 enum Msg {
     /// Premultiplied pixels of the whole picture, its size, what its colours mean, and how
     /// many frames it stays.
     Frame(Vec<u8>, [u32; 2], DocProfile, u32),
+    /// The same seen through the camera: where it is, and what it turns round.
+    Seen(Vec<u8>, [u32; 2], DocProfile, u32, crate::motion::Pose, [f32; 2]),
     End,
 }
 
@@ -117,7 +125,7 @@ struct Apng<'a> {
     last: Option<(Vec<u8>, u32)>,
 }
 
-fn chunk(out: &mut impl Write, tag: &[u8; 4], parts: &[&[u8]]) -> io::Result<()> {
+pub(crate) fn chunk(out: &mut impl Write, tag: &[u8; 4], parts: &[&[u8]]) -> io::Result<()> {
     let mut crc = crc32fast::Hasher::new();
     crc.update(tag);
     out.write_all(&(parts.iter().map(|p| p.len()).sum::<usize>() as u32).to_be_bytes())?;
@@ -256,7 +264,14 @@ fn each(rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn(), mut f: impl FnMut(Vec<
     // Pictures come in the document's colours, in a time lapse also in those it had before.
     let mut turn: Option<(DocProfile, Transform)> = None;
     loop {
-        match rx.recv() {
+        let msg = match rx.recv() {
+            Ok(Msg::Seen(px, from, profile, n, pose, pivot)) => {
+                Ok(Msg::Frame(crate::motion::film(&px, from, &pose, pivot, spec.w, spec.h), [spec.w, spec.h], profile, n))
+            }
+            m => m,
+        };
+        match msg {
+            Ok(Msg::Seen(..)) => {}
             Ok(Msg::Frame(mut px, from, profile, n)) => {
                 wake();
                 if from != [spec.w, spec.h] {
@@ -325,6 +340,20 @@ fn write(path: &Path, rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn()) -> Resul
             each(rx, spec, wake, |px, n| a.push(px, n))?;
             a.finish()
         })?,
+        Kind::Sheet => {
+            let mut s = Sheet::new([spec.w, spec.h], spec.fps, spec.sheet);
+            each(rx, spec, wake, |px, n| {
+                s.push(px, n);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+            let mut json = String::new();
+            write_atomic_with(path, |out| {
+                json = s.write(out, &file_stem(path), &spec.profile)?;
+                Ok(())
+            })?;
+            crate::sheet::write_json(path, &json).map_err(|e| e.to_string())?;
+        }
         Kind::Mp4 => {
             let film = crate::mf::FilmSpec { w: spec.w, h: spec.h, fps: spec.fps, quality: spec.quality, sound: spec.sound.is_some() };
             let look = crate::film::Look { spec: film, back: spec.back, sound: spec.sound.as_ref() };
@@ -373,6 +402,7 @@ impl App {
             Kind::Gif => ("GIF", "gif"),
             Kind::Apng => ("Animated PNG", "png"),
             Kind::Mp4 => ("MP4 video", "mp4"),
+            Kind::Sheet => ("Sprite sheet", "png"),
         };
         if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
             self.start_export_as(crate::io::ensure_ext(p, ext), c);
@@ -393,7 +423,7 @@ impl App {
             return;
         }
         let profile = if matches!(kind, Kind::Gif | Kind::Mp4) { None } else { self.canvas.profile.clone() };
-        let spec = Spec { kind, w, h, fps: 0, looped: true, profile, quality: c.quality, back: c.back, sound: None };
+        let spec = Spec { kind, w, h, fps: 0, looped: true, profile, quality: c.quality, back: c.back, sound: None, sheet: c.sheet };
         if let Some(secs) = c.secs {
             self.canvas.lapse_flush(&self.gpu, true);
             let Some(data) = self.canvas.lapse_data() else {
@@ -421,7 +451,7 @@ impl App {
         let mut list: Vec<(u32, u32)> = Vec::new();
         for f in a.start..=a.end {
             match list.last_mut() {
-                Some((g, n)) if self.canvas.same_frame(*g, f) => *n += 1,
+                Some((g, n)) if self.canvas.same_frame(*g, f) && self.canvas.same_view(*g, f) => *n += 1,
                 _ => list.push((f, 1)),
             }
         }
@@ -430,7 +460,8 @@ impl App {
             fps = c.fps.min(60);
             retime(&mut list, a.fps, fps);
         }
-        let tx = self.spawn_writer(path, Spec { fps, looped: a.looped, ..spec });
+        let sound = a.more.sound.as_ref().filter(|_| kind == Kind::Mp4).and_then(|s| s.clip(a.start, a.fps));
+        let tx = self.spawn_writer(path, Spec { fps, looped: a.looped, sound, ..spec });
         self.frame_export = Some(Export { tx, held: None, next: 0, len: list.len(), source: Source::Timeline { list, back: a.frame } });
         self.dialog = Dialog::ExportFrames(Box::new(c));
         self.window.request_redraw();
@@ -469,7 +500,11 @@ impl App {
                         let (f, n) = list[e.next];
                         e.next += 1;
                         self.canvas.anim_goto(&self.gpu, f);
-                        Msg::Frame(self.canvas.read_composite(&mut self.gpu), [self.canvas.w, self.canvas.h], self.canvas.profile.clone(), n)
+                        let (px, size, icc) = (self.canvas.read_composite(&mut self.gpu), [self.canvas.w, self.canvas.h], self.canvas.profile.clone());
+                        match self.canvas.camera_shown() {
+                            Some((pose, pivot)) if pose != crate::motion::Pose::default() => Msg::Seen(px, size, icc, n, pose, pivot),
+                            _ => Msg::Frame(px, size, icc, n),
+                        }
                     }
                     Source::Lapse(r, hold) => {
                         // Many strokes may fall into one frame: a little at a time, so the
@@ -522,7 +557,8 @@ impl App {
                 _ => None,
             };
         }
-        for (k, name, about) in Kind::ALL {
+        // A time lapse has far too many pictures for one sheet.
+        for (k, name, about) in Kind::ALL.into_iter().filter(|k| c.secs.is_none() || k.0 != Kind::Sheet) {
             ui.radio_value(&mut c.kind, k, name);
             theme::hint(ui, about);
             ui.add_space(2.0);
@@ -533,6 +569,16 @@ impl App {
             let (w, h, less) = c.size(self.canvas.w, self.canvas.h);
             ui.label(format!("{w} x {h} px{}", if less { ", the largest a film can be" } else { "" }));
         });
+        if c.kind == Kind::Sheet {
+            ui.horizontal(|ui| {
+                ui.label("In a line");
+                let auto = |v: f64, _: std::ops::RangeInclusive<usize>| if v < 1.0 { "Automatic".into() } else { format!("{v:.0}") };
+                ui.add(egui::DragValue::new(&mut c.sheet.cols).range(0..=256).custom_formatter(auto));
+                ui.label("Gap");
+                ui.add(egui::DragValue::new(&mut c.sheet.gap).range(0..=64).suffix(" px"));
+            });
+            ui.checkbox(&mut c.sheet.trim, "Leave out the empty border all drawings share");
+        }
         if c.kind == Kind::Mp4 {
             let own = self.canvas.anim.as_ref().map_or(24, |a| a.fps);
             ui.horizontal(|ui| {

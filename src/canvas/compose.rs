@@ -5,10 +5,12 @@ use super::{ActiveStroke, Canvas, IRect, Layer, Node, node_count, node_depth};
 
 impl Canvas {
     /// A layer's pixels as shown and where they start: the filter or transform preview,
-    /// always as large as the document, stands in for its layer.
+    /// always as large as the document, stands in for its layer, and so does its picture
+    /// where keyframes move it.
     pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> (&'a wgpu::TextureView, [i32; 2]) {
-        match (&self.scratch, self.preview == Some(l.id)) {
-            (Some(s), true) => (&s.view, [0, 0]),
+        match (&self.scratch, self.preview == Some(l.id), self.posed.picture(l.id)) {
+            (_, _, Some((t, org))) => (&t.view, org),
+            (Some(s), true, _) => (&s.view, [0, 0]),
             _ => (&l.tex.view, l.origin),
         }
     }
@@ -50,6 +52,7 @@ impl Canvas {
             self.draw_gradient(gpu, enc);
         }
         self.sync_skins(gpu);
+        self.sync_posed(gpu, enc);
         self.bake_styles(gpu, enc, 0..0);
         let nodes = self.build_nodes(0, self.layers.len(), 0);
         // Buffers only for groups that must be drawn on their own; dropped once unneeded.
@@ -139,7 +142,9 @@ impl Canvas {
     /// A layer's uniform with its live stroke, and its mask when it counts.
     pub(crate) fn layer_uniform<'a>(&self, layer: &'a Layer) -> (CompUniform, Option<&'a Tex>) {
         let painting_mask = self.stroke.as_ref().is_some_and(|st| st.layer == layer.id && st.on_mask);
-        let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask() };
+        // A moved layer has its mask in the picture already.
+        let baked = self.posed.picture(layer.id).is_some();
+        let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask().filter(|_| !baked) };
         let u = match &self.stroke {
             Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
             _ => CompUniform {
@@ -184,6 +189,7 @@ impl Canvas {
                         u.layer_opacity = layer.opacity * f.opacity;
                         u.mode = f.draw_mode();
                     }
+                    u.layer_opacity *= self.posed.opacity(layer.id);
                     u.offset = at;
                     if let Some((id, off)) = self.move_offset {
                         if id == layer.id || self.is_inside(*li, id) {

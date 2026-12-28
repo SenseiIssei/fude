@@ -376,6 +376,26 @@ impl App {
             self.say(crate::source::LOCKED);
             return false;
         }
+        // A selection is where the layer shows, its pixels are somewhere else.
+        let part = self.canvas.sel.is_some()
+            && matches!(
+                a,
+                Action::Copy
+                    | Action::Cut
+                    | Action::ClearLayer
+                    | Action::FillFg
+                    | Action::FillBg
+                    | Action::Filter(_)
+                    | Action::Invert
+                    | Action::Desaturate
+                    | Action::LevelsDialog
+                    | Action::CurvesDialog
+                    | Action::Tint(_)
+            );
+        if self.canvas.active_moved() && (part || matches!(a, Action::Transform | Action::Liquify)) {
+            self.say(crate::posed::MOVED);
+            return false;
+        }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
             && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
@@ -488,6 +508,7 @@ impl App {
             Action::SaveAs => self.ask_save(),
             Action::ExportPng | Action::ExportJpeg | Action::ExportPsd | Action::ExportOra | Action::ExportTiff | Action::ExportWebp => self.ask_export(a),
             Action::ExportFrames => self.export_dialog(),
+            Action::ImportFrames => self.ask_animation(),
             Action::LapseRecord | Action::LapseExport | Action::LapseDelete => self.lapse_action(&a),
             Action::OpenReference => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Images", &io::IMAGE_EXTS).pick_file() {
@@ -679,7 +700,7 @@ impl App {
                 }
             }
             Action::DeleteMask => {
-                if self.canvas.delete_mask() {
+                if self.canvas.delete_mask(&self.gpu) {
                     self.say("Mask deleted");
                 }
             }
@@ -687,7 +708,8 @@ impl App {
                 if self.canvas.apply_layer_mask(&mut self.gpu) {
                     self.say("Mask applied to the pixels");
                 } else {
-                    self.say("This layer has no mask to apply");
+                    let moves = self.canvas.active_layer().and_then(|l| l.track.as_ref()).is_some_and(|t| t.mask.is_some());
+                    self.say(if moves { "The mask is animated. Stop animating it first (timeline)" } else { "This layer has no mask to apply" });
                 }
             }
             Action::InvertMask => {
