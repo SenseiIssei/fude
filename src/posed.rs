@@ -221,7 +221,11 @@ impl Canvas {
         let (s, c) = pose.turn.to_radians().sin_cos();
         let mid = pose.forward(pivot, [(own.x0 + own.x1) as f32 * 0.5, (own.y0 + own.y1) as f32 * 0.5]);
         let center = [mid[0] - to.x0 as f32, mid[1] - to.y0 as f32];
-        let u = gpu::XformUniform::affine([c / pose.w, -s / pose.h, s / pose.w, c / pose.h], center, [w as f32, h as f32], false);
+        let mut u = gpu::XformUniform::affine([c / pose.w, -s / pose.h, s / pose.w, c / pose.h], center, [w as f32, h as f32], false);
+        // Pixel art keeps its hard pixels.
+        if self.sampling == crate::canvas::Sampling::Nearest {
+            u.way = self.sampling as u32;
+        }
         let off = gpu.arena.push(&u);
         let bind = gpu.pair_bind::<gpu::XformUniform>(&src.view, &src.view);
         let mut pass = gpu::load_pass(enc, &tex.view, "moved layer");

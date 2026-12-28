@@ -40,7 +40,7 @@ impl App {
 
     fn joined_pixels(&mut self, r: &mut String, check: Check) {
         let old = self.brush.clone();
-        let hairs = Brush { size: 60.0, tip: TIP_HAIRS, hardness: 0.6, smoothing: 0.0, dy: Dynamics { hair: [0.4, 0.2], noise: 0.6, wet: 0.8, air: 20.0, ..Default::default() }, ..Brush::base("Test") };
+        let hairs = Brush { size: 60.0, tip: TIP_HAIRS, hardness: 0.6, smoothing: 0.0, size_pressure: 0.0, dy: Dynamics { hair: [0.4, 0.2], noise: 0.6, wet: 0.8, air: 20.0, ..Default::default() }, ..Brush::base("Test") };
         let half = |px: &[u8]| (px.chunks_exact(4).filter(|p| p[3] > 0).count(), px.chunks_exact(4).filter(|p| p[3] > 0 && p[3] < 255).count());
         let mut seen = Vec::new();
         for on in [true, false] {
