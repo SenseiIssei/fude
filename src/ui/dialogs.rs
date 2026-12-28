@@ -34,9 +34,9 @@ impl App {
             Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
             Dialog::Press(p) => keep = self.press_dialog(ctx, p),
             Dialog::NewDoc { w, h, bg, depth, prof } => keep = self.new_doc_dialog(ctx, w, h, bg, depth, prof),
-            Dialog::ExportFrames { kind, pct, secs } => match modal(ctx, "exportframes", if secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, kind, pct, secs)) {
+            Dialog::ExportFrames(c) => match modal(ctx, "exportframes", if c.secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, c)) {
                 Some(true) => {
-                    self.export_frames(*kind, *pct, *secs);
+                    self.export_frames((**c).clone());
                     keep = !self.exporting();
                 }
                 Some(false) => keep = false,

@@ -404,7 +404,7 @@ impl App {
     }
 
     /// The picture of every frame, straight colours.
-    fn frames_seen(&mut self) -> Vec<Vec<u8>> {
+    pub(super) fn frames_seen(&mut self) -> Vec<Vec<u8>> {
         let Some(a) = self.canvas.anim.as_deref().cloned() else { return Vec::new() };
         let all = (0..=a.end)
             .map(|f| {

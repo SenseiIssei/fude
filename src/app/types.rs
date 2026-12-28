@@ -217,8 +217,8 @@ pub enum Dialog {
     Preferences { tab: usize },
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
-    /// Animation export: what kind and the size in percent; shows progress once running.
-    ExportFrames { kind: crate::frames::Kind, pct: u32, secs: Option<u32> },
+    /// Animation export; shows progress once running.
+    ExportFrames(Box<crate::frames::Choice>),
     /// Text being typed at a document point, shown live on its own new layer.
     Text { at: [f32; 2], text: String, layer: Option<u64> },
 }

@@ -1,4 +1,4 @@
-//! Animation export: PNG sequence, GIF and APNG. The window reads one frame per redraw and
+//! Animation export: PNG sequence, GIF, APNG and MP4. The window reads one frame per redraw and
 //! hands it to a thread that scales, encodes and writes; at most one frame waits in
 //! between, so a long animation needs no more memory than a short one.
 
@@ -17,23 +17,54 @@ use crate::icc::{self, DocProfile, Intent, Transform};
 use crate::io::{encode_png, encode_png_in, file_stem, unpremultiply, write_atomic_with};
 use crate::lapse::{Replay, Tools};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Kind {
     Png,
+    #[default]
     Gif,
     Apng,
+    Mp4,
 }
 
 impl Kind {
-    pub const ALL: [(Kind, &'static str, &'static str); 3] = [
+    pub const ALL: [(Kind, &'static str, &'static str); 4] = [
+        (Kind::Mp4, "MP4 video", "H.264, plays on phones, on television and on every site for films. No transparency"),
         (Kind::Gif, "GIF", "Plays everywhere. At most 255 colours a frame, no soft transparency"),
         (Kind::Apng, "Animated PNG", "Every colour and soft transparency. Plays in browsers"),
         (Kind::Png, "PNG sequence", "One file per frame in a folder, for video programs"),
     ];
 }
 
-/// How the file gets written.
+/// What the export window asks for.
 #[derive(Clone, PartialEq, Debug)]
+pub struct Choice {
+    pub kind: Kind,
+    /// Size in percent.
+    pub pct: u32,
+    /// Length of a time lapse, None for the animation.
+    pub secs: Option<u32>,
+    /// Film pictures a second; 0 takes the animation's own.
+    pub fps: u32,
+    /// 1 to 100, of a film.
+    pub quality: u32,
+    /// What a film shows where the picture is see-through.
+    pub back: [u8; 3],
+}
+
+impl Choice {
+    pub fn new(kind: Kind, pct: u32, secs: Option<u32>) -> Self {
+        Self { kind, pct, secs, fps: if secs.is_some() { 30 } else { 0 }, quality: 80, back: [255; 3] }
+    }
+
+    /// Size of the result for a canvas of this size, and whether that is smaller than asked.
+    fn size(&self, w: u32, h: u32) -> (u32, u32, bool) {
+        let (w, h) = scaled(w, h, self.pct);
+        if self.kind == Kind::Mp4 { crate::film::film_size(w, h) } else { (w, h, false) }
+    }
+}
+
+/// How the file gets written.
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Spec {
     pub kind: Kind,
     /// Size of the result.
@@ -41,8 +72,12 @@ pub struct Spec {
     pub h: u32,
     pub fps: u32,
     pub looped: bool,
-    /// What the file's colours mean. PNG files say so; a GIF cannot and is always sRGB.
+    /// What the file's colours mean. PNG files say so; GIF and MP4 are always sRGB.
     pub profile: DocProfile,
+    /// Of a film only.
+    pub quality: u32,
+    pub back: [u8; 3],
+    pub sound: Option<crate::sound::Clip>,
 }
 
 enum Msg {
@@ -192,6 +227,15 @@ impl Apng<'_> {
 /// is centred with see-through borders.
 fn fit(px: Vec<u8>, from: [u32; 2], to: [u32; 2]) -> Option<Vec<u8>> {
     let img = image::RgbaImage::from_raw(from[0], from[1], px)?;
+    // Films have even sides: leaving out the last line keeps all others sharp.
+    if (0..2).all(|i| to[i] <= from[i] && from[i] - to[i] <= 1) {
+        return Some(image::imageops::crop_imm(&img, 0, 0, to[0], to[1]).to_image().into_raw());
+    }
+    // Whole times as large: every pixel becomes a square, for pixel art.
+    let times = to[0] / from[0].max(1);
+    if times > 1 && [0, 1].iter().all(|&i| to[i] == from[i] * times) {
+        return Some(image::imageops::resize(&img, to[0], to[1], image::imageops::FilterType::Nearest).into_raw());
+    }
     let k = (to[0] as f64 / from[0] as f64).min(to[1] as f64 / from[1] as f64);
     let size = [0, 1].map(|i| {
         let v = (from[i] as f64 * k).round() as u32;
@@ -281,6 +325,11 @@ fn write(path: &Path, rx: &Receiver<Msg>, spec: &Spec, wake: &dyn Fn()) -> Resul
             each(rx, spec, wake, |px, n| a.push(px, n))?;
             a.finish()
         })?,
+        Kind::Mp4 => {
+            let film = crate::mf::FilmSpec { w: spec.w, h: spec.h, fps: spec.fps, quality: spec.quality, sound: spec.sound.is_some() };
+            let look = crate::film::Look { spec: film, back: spec.back, sound: spec.sound.as_ref() };
+            crate::film::write(path, &look, |put| each(rx, spec, wake, |px, n| put(&px, n).map_err(io::Error::other)).map_err(|e| e.to_string()))?
+        }
     }
     Ok(path.to_path_buf())
 }
@@ -291,48 +340,76 @@ pub fn scaled(w: u32, h: u32, pct: u32) -> (u32, u32) {
     (f(w), f(h))
 }
 
+/// Turns how long pictures stay from frames at `from` a second into frames at `to`. The
+/// whole keeps its length; pictures too short to be seen drop out.
+fn retime(list: &mut Vec<(u32, u32)>, from: u32, to: u32) {
+    let at = |t: u64| (t * to as u64 + from as u64 / 2) / from.max(1) as u64;
+    let mut t = 0u64;
+    for (_, n) in list.iter_mut() {
+        let end = t + *n as u64;
+        *n = (at(end) - at(t)) as u32;
+        t = end;
+    }
+    // Even the shortest film shows its first picture.
+    if let Some(f) = list.first_mut().filter(|_| at(t) == 0) {
+        f.1 = 1;
+    }
+    list.retain(|f| f.1 > 0);
+}
+
 impl App {
     pub(crate) fn exporting(&self) -> bool {
         self.frame_export.is_some()
     }
 
-    /// Asks where to, then starts. `secs` is the length of a time lapse, None exports the
-    /// animation.
-    pub(crate) fn export_frames(&mut self, kind: Kind, pct: u32, secs: Option<u32>) {
+    /// Asks where to, then starts.
+    pub(crate) fn export_frames(&mut self, c: Choice) {
         let mut name = self.path.as_deref().map(file_stem).unwrap_or_else(|| "Untitled".into());
-        if secs.is_some() {
+        if c.secs.is_some() {
             name.push_str(" time lapse");
         }
-        let (label, ext) = match kind {
+        let (label, ext) = match c.kind {
             Kind::Png => ("Folder of PNG files", "png"),
             Kind::Gif => ("GIF", "gif"),
             Kind::Apng => ("Animated PNG", "png"),
+            Kind::Mp4 => ("MP4 video", "mp4"),
         };
         if let Some(p) = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(format!("{name}.{ext}")).save_file() {
-            self.start_export(crate::io::ensure_ext(p, ext), kind, pct, secs);
+            self.start_export_as(crate::io::ensure_ext(p, ext), c);
         }
     }
 
+    /// The plain settings, for the self test.
     pub(crate) fn start_export(&mut self, path: PathBuf, kind: Kind, pct: u32, secs: Option<u32>) {
+        self.start_export_as(path, Choice::new(kind, pct, secs));
+    }
+
+    pub(crate) fn start_export_as(&mut self, path: PathBuf, c: Choice) {
         self.stop_playing();
-        let (w, h) = scaled(self.canvas.w, self.canvas.h, pct);
+        let kind = c.kind;
+        let (w, h, _) = c.size(self.canvas.w, self.canvas.h);
         if kind == Kind::Gif && w.max(h) > 65535 {
             self.say("Too large for a GIF");
             return;
         }
-        let profile = if kind == Kind::Gif { None } else { self.canvas.profile.clone() };
-        if let Some(secs) = secs {
+        let profile = if matches!(kind, Kind::Gif | Kind::Mp4) { None } else { self.canvas.profile.clone() };
+        let spec = Spec { kind, w, h, fps: 0, looped: true, profile, quality: c.quality, back: c.back, sound: None };
+        if let Some(secs) = c.secs {
             self.canvas.lapse_flush(&self.gpu, true);
             let Some(data) = self.canvas.lapse_data() else {
                 self.say("There is no time lapse. Record one first");
                 return;
             };
             // GIF times are hundredths of a second: 20 a second is exact.
-            let fps = if kind == Kind::Gif { 20 } else { 24 };
+            let fps = match kind {
+                Kind::Gif => 20,
+                Kind::Mp4 => c.fps.clamp(1, 60),
+                _ => 24,
+            };
             let replay = Box::new(Replay::new(&self.gpu, data));
-            let tx = self.spawn_writer(path, Spec { kind, w, h, fps, looped: true, profile });
+            let tx = self.spawn_writer(path, Spec { fps, ..spec });
             self.frame_export = Some(Export { tx, held: None, source: Source::Lapse(replay, fps * 2), next: 0, len: (secs.max(1) * fps) as usize });
-            self.dialog = Dialog::ExportFrames { kind, pct, secs: Some(secs) };
+            self.dialog = Dialog::ExportFrames(Box::new(c));
             self.window.request_redraw();
             return;
         }
@@ -348,9 +425,14 @@ impl App {
                 _ => list.push((f, 1)),
             }
         }
-        let tx = self.spawn_writer(path, Spec { kind, w, h, fps: a.fps, looped: a.looped, profile });
+        let mut fps = a.fps;
+        if kind == Kind::Mp4 && c.fps > 0 && c.fps != fps {
+            fps = c.fps.min(60);
+            retime(&mut list, a.fps, fps);
+        }
+        let tx = self.spawn_writer(path, Spec { fps, looped: a.looped, ..spec });
         self.frame_export = Some(Export { tx, held: None, next: 0, len: list.len(), source: Source::Timeline { list, back: a.frame } });
-        self.dialog = Dialog::ExportFrames { kind, pct, secs };
+        self.dialog = Dialog::ExportFrames(Box::new(c));
         self.window.request_redraw();
     }
 
@@ -377,7 +459,7 @@ impl App {
     pub(crate) fn export_tick(&mut self) {
         let Some(mut e) = self.frame_export.take() else { return };
         // Esc or Cancel closed the window.
-        let mut over = !matches!(self.dialog, Dialog::ExportFrames { .. });
+        let mut over = !matches!(self.dialog, Dialog::ExportFrames(_));
         if !over {
             let msg = match e.held.take() {
                 Some(m) => m,
@@ -421,7 +503,7 @@ impl App {
             if let Source::Timeline { back, .. } = e.source {
                 self.canvas.anim_goto(&self.gpu, back);
             }
-            if matches!(self.dialog, Dialog::ExportFrames { .. }) {
+            if matches!(self.dialog, Dialog::ExportFrames(_)) {
                 self.dialog = Dialog::None;
             }
         } else {
@@ -430,7 +512,7 @@ impl App {
     }
 
     /// Inside of the export window. Some(true) starts, Some(false) closes.
-    pub(crate) fn export_body(&self, ui: &mut Ui, kind: &mut Kind, pct: &mut u32, secs: &mut Option<u32>) -> Option<bool> {
+    pub(crate) fn export_body(&self, ui: &mut Ui, c: &mut Choice) -> Option<bool> {
         use crate::theme;
         if let Some(e) = &self.frame_export {
             ui.label(format!("Frame {} of {}", e.next, e.len));
@@ -441,17 +523,35 @@ impl App {
             };
         }
         for (k, name, about) in Kind::ALL {
-            ui.radio_value(kind, k, name);
+            ui.radio_value(&mut c.kind, k, name);
             theme::hint(ui, about);
             ui.add_space(2.0);
         }
         ui.horizontal(|ui| {
             ui.label("Size");
-            ui.add(egui::DragValue::new(pct).range(5..=100).suffix("%"));
-            let (w, h) = scaled(self.canvas.w, self.canvas.h, *pct);
-            ui.label(format!("{w} x {h} px"));
+            ui.add(egui::DragValue::new(&mut c.pct).range(5..=800).suffix("%"));
+            let (w, h, less) = c.size(self.canvas.w, self.canvas.h);
+            ui.label(format!("{w} x {h} px{}", if less { ", the largest a film can be" } else { "" }));
         });
-        if let Some(s) = secs {
+        if c.kind == Kind::Mp4 {
+            let own = self.canvas.anim.as_ref().map_or(24, |a| a.fps);
+            ui.horizontal(|ui| {
+                ui.label("Pictures a second");
+                let mut fps = if c.fps == 0 { own } else { c.fps };
+                if ui.add(egui::DragValue::new(&mut fps).range(1..=60)).changed() {
+                    c.fps = if c.secs.is_none() && fps == own { 0 } else { fps };
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Quality");
+                ui.add(egui::Slider::new(&mut c.quality, 1..=100));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Behind see-through parts");
+                ui.color_edit_button_srgb(&mut c.back);
+            });
+        }
+        if let Some(s) = &mut c.secs {
             ui.horizontal(|ui| {
                 ui.label("Length");
                 ui.add(egui::DragValue::new(s).range(2..=300).suffix(" s"));
@@ -471,7 +571,7 @@ impl App {
     /// Opens the export window, or says what is missing.
     pub(crate) fn export_dialog(&mut self) {
         if self.canvas.animated() {
-            self.dialog = Dialog::ExportFrames { kind: Kind::Gif, pct: 100, secs: None };
+            self.dialog = Dialog::ExportFrames(Box::new(Choice::new(Kind::Mp4, 100, None)));
         } else {
             self.say("Nothing is animated yet. New frame turns a layer into an animated one");
         }
@@ -534,7 +634,7 @@ impl App {
             _ => {
                 // About 1000 pixels are plenty for a film of a painting.
                 let side = self.canvas.w.max(self.canvas.h).max(1);
-                self.dialog = Dialog::ExportFrames { kind: Kind::Gif, pct: (100_000 / side).clamp(5, 100), secs: Some(20) };
+                self.dialog = Dialog::ExportFrames(Box::new(Choice::new(Kind::Mp4, (100_000 / side).clamp(5, 100), Some(20))));
             }
         }
     }
@@ -556,7 +656,7 @@ mod tests {
     #[test]
     fn apng_holds_every_frame() {
         let path = std::env::temp_dir().join(format!("fude-apng-{}.png", std::process::id()));
-        let spec = Spec { kind: Kind::Apng, w: 8, h: 6, fps: 24, looped: true, profile: None };
+        let spec = Spec { kind: Kind::Apng, w: 8, h: 6, fps: 24, looped: true, ..Default::default() };
         let (tx, rx) = sync_channel(8);
         let frame = |n: usize| (0..48).flat_map(|i| if i == n { [9, 8, 7, 255] } else { [200, 100, 50, 255] }).collect::<Vec<u8>>();
         for n in [0, 1, 1, 9] {
@@ -590,7 +690,7 @@ mod tests {
             let (tx, rx) = sync_channel(4);
             tx.send(Msg::Frame(px.repeat(4), [2, 2], from, 1)).unwrap();
             tx.send(Msg::End).unwrap();
-            write(&path, &rx, &Spec { kind, w: 2, h: 2, fps: 12, looped: true, profile: to }, &|| {}).unwrap()
+            write(&path, &rx, &Spec { kind, w: 2, h: 2, fps: 12, looped: true, profile: to, ..Default::default() }, &|| {}).unwrap()
         };
         // PNG files keep the numbers and carry the profile.
         for kind in [Kind::Apng, Kind::Png] {
@@ -617,7 +717,27 @@ mod tests {
     fn another_shape_gets_borders() {
         let out = fit(vec![255; 4 * 2 * 4], [4, 2], [4, 4]).unwrap();
         assert!(out[..16].iter().all(|&v| v == 0) && out[16..48].iter().all(|&v| v == 255) && out[48..].iter().all(|&v| v == 0));
-        assert_eq!(fit(vec![255; 3 * 3 * 4], [3, 3], [2, 2]).unwrap(), [255; 16]);
+        assert_eq!(fit(vec![255; 3 * 3 * 4], [3, 3], [1, 1]).unwrap(), [255; 4]);
+        // One line less is cut off, twice the size repeats pixels: no blur in either.
+        let px: Vec<u8> = (0..3 * 2 * 4).collect();
+        assert_eq!(fit(px.clone(), [3, 2], [2, 2]).unwrap(), [&px[..8], &px[12..20]].concat());
+        assert_eq!(fit(px.clone(), [3, 2], [6, 4]).unwrap()[..12], [&px[..4], &px[..4], &px[4..8]].concat());
+    }
+
+    #[test]
+    fn another_rate_keeps_the_length() {
+        let run = |mut l: Vec<(u32, u32)>, a, b| {
+            retime(&mut l, a, b);
+            l
+        };
+        assert_eq!(run(vec![(0, 2), (2, 1), (3, 3)], 12, 24), [(0, 4), (2, 2), (3, 6)]);
+        // Six frames at 24 are three at 12; a single one falls between two pictures.
+        assert_eq!(run(vec![(0, 2), (2, 1), (3, 3)], 24, 12), [(0, 1), (2, 1), (3, 1)]);
+        for (a, b) in [(12, 25), (25, 24), (60, 7), (7, 60)] {
+            let all: u32 = run((0..100).map(|i| (i, 1 + i % 3)).collect(), a, b).iter().map(|f| f.1).sum();
+            assert_eq!(all, (199 * b + a / 2) / a, "{a} to {b}");
+        }
+        assert_eq!(run(vec![(4, 1)], 60, 1), [(4, 1)]);
     }
 
     #[test]
@@ -628,7 +748,7 @@ mod tests {
             tx.send(Msg::Frame(vec![255; 16], [2, 2], None, 3)).unwrap();
             drop(tx);
             std::fs::create_dir_all(&dir).unwrap();
-            let r = write(&dir.join("walk.png"), &rx, &Spec { kind, w: 2, h: 2, fps: 12, looped: false, profile: None }, &|| {});
+            let r = write(&dir.join("walk.png"), &rx, &Spec { kind, w: 2, h: 2, fps: 12, ..Default::default() }, &|| {});
             assert_eq!(r, Err("cancelled".into()));
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }

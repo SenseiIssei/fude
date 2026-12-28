@@ -34,6 +34,7 @@ mod color;
 mod depth;
 mod planes;
 mod display;
+mod film;
 mod frames;
 #[cfg(test)]
 mod fuzz;
@@ -49,6 +50,8 @@ mod liquify;
 mod text;
 mod frame;
 mod lat;
+mod mf;
+mod sound;
 mod theme;
 mod tint;
 mod tips;
