@@ -95,7 +95,7 @@ impl App {
     /// Opens the style window for the active layer.
     fn open_style(&mut self) {
         let Some(i) = self.canvas.style_index() else {
-            self.say("Layer styles need a pixel or fill layer");
+            self.say("An adjustment layer has nothing to put a style on");
             return;
         };
         let l = &self.canvas.layers[i];
@@ -159,7 +159,7 @@ impl App {
             Action::PasteStyle => match self.style_clip.as_deref().cloned() {
                 Some(s) => {
                     if !self.canvas.apply_style(Some(s), "Paste layer style") {
-                        self.say("Layer styles need a pixel or fill layer");
+                        self.say("An adjustment layer has nothing to put a style on");
                     }
                 }
                 None => self.say("Copy a layer style first"),

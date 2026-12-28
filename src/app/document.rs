@@ -146,7 +146,11 @@ impl App {
             let i = if l.group {
                 let g = c.create_group(&self.gpu, &l.name);
                 c.layers.push(g);
-                c.layers.len() - 1
+                let i = c.layers.len() - 1;
+                if let Some(m) = &l.mask {
+                    c.put_mask_raw(&self.gpu, i, m, l.mask_on);
+                }
+                i
             } else if let Some(a) = &l.adjust {
                 let g = c.create_adjust(&self.gpu, &l.name, a.clone());
                 c.layers.push(g);
@@ -178,7 +182,7 @@ impl App {
             layer.lock_alpha = l.lock_alpha;
             layer.clip = l.clip;
             layer.open = l.open;
-            layer.style = l.extra.style.clone().filter(|_| !l.group).map(crate::stylegpu::Styled::new);
+            layer.style = l.extra.style.clone().map(crate::stylegpu::Styled::new);
             layer.source = l.extra.source.clone().filter(|_| layer.pixels()).map(Box::new);
         }
         // Parents are stored as positions in the file; the canvas links by id.

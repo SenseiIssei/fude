@@ -67,7 +67,12 @@ pub struct UiState {
     /// Title bar of this frame: whole bar, maximize button, fude's controls (points).
     pub caption: Option<(Rect, Rect, Vec<Rect>)>,
     pub rename: Option<(u64, String)>,
-    pub props_before: Option<(u64, crate::canvas::LayerProps)>,
+    /// The settings of the picked layers before the opacity slider was moved.
+    pub props_before: Option<Vec<(u64, crate::canvas::LayerProps)>>,
+    /// The rows of the layer list in the last frame: layer and place.
+    pub layer_rows: Vec<(usize, Rect)>,
+    /// Where Shift+click counts from in the layer list.
+    pub pick_from: Option<u64>,
     pub layer_drag: Option<usize>,
     pub hex: String,
     pub hex_for: [u8; 3],

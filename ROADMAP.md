@@ -67,6 +67,8 @@ Layers:
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
 - [x] Shape layers: lines, shapes and curves edited with the path tool
+- [x] Several layers at once, also in one transform
+- [x] Masks and layer styles on groups
 
 Colour and files:
 

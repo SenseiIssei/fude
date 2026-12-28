@@ -139,6 +139,7 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Clipping mask | Ctrl+Alt+G | Ctrl+Shift+G (quick clipping group) | Ctrl+Alt+G | Ctrl+Shift+G |
 | Move layer up | Ctrl+] | Ctrl+PageUp | Ctrl+] | Ctrl+PageUp |
 | Move layer down | Ctrl+[ | Ctrl+PageDown | Ctrl+[ | Ctrl+PageDown |
+| Select all layers | Ctrl+Alt+A | - | Ctrl+Alt+A | Ctrl+Alt+A |
 | Select layer above | Alt+] | PageUp | Alt+] | PageUp |
 | Select layer below | Alt+[ | PageDown | Alt+[ | PageDown |
 | Flip layer horizontally | - | - | - | - |

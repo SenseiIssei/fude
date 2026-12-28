@@ -239,7 +239,7 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if !self.canvas.qm_on && self.canvas.active_is_group() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
+        if !self.canvas.qm_on && self.canvas.active_is_group() && !self.canvas.painting_mask() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
             self.window.request_redraw();

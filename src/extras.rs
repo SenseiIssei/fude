@@ -21,6 +21,22 @@ pub struct Extras {
     pub lost: Vec<&'static str>,
 }
 
+/// A group's mask in a .fude file: whether it is on, then a grey PNG.
+pub const GROUP_MASK: &[u8; 4] = b"gmsk";
+
+/// The first block called `tag`.
+pub fn find<'a>(mut b: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    while b.len() >= 8 {
+        let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+        let data = b.get(8..8usize.saturating_add(len))?;
+        if &b[..4] == tag {
+            return Some(data);
+        }
+        b = &b[8 + len..];
+    }
+    None
+}
+
 impl Extras {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();

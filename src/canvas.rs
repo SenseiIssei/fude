@@ -2,14 +2,17 @@
 
 mod compose;
 mod filters;
+mod groupfx;
 mod history;
 mod layers;
 mod masks;
+mod multi;
 mod pixels;
 mod rect;
 mod size;
 mod stroke;
 mod transform;
+mod together;
 mod tree;
 mod types;
 mod xform;
@@ -28,6 +31,13 @@ pub struct Canvas {
     pub h: u32,
     pub layers: Vec<Layer>,
     pub active: usize,
+    /// Layers picked together in the panel, the active one among them; empty for one alone
+    /// (multi.rs).
+    pub picked: Vec<u64>,
+    /// Group buffers the pictures of styled groups needed, until nothing happens.
+    pub(crate) flat_need: usize,
+    /// Collects the steps of `as_one`.
+    batch: Option<Vec<Op>>,
     /// What the colours mean, None is sRGB.
     pub profile: crate::icc::DocProfile,
     /// Bits per channel of layers and composites.
@@ -97,6 +107,9 @@ impl Canvas {
             h,
             layers: Vec::new(),
             active: 0,
+            picked: Vec::new(),
+            flat_need: 0,
+            batch: None,
             profile: None,
             depth,
             next_id: 1,

@@ -82,15 +82,27 @@ pub struct Layer {
     pub source: Option<Box<Source>>,
     /// An animated layer's drawings (anim.rs); `tex` holds the one under the playhead.
     pub track: Option<Box<crate::anim::Track>>,
+    pub tags: Tags,
 }
 
-/// Name, opacity, blend, visible, lock alpha, clip, parent, mask on: what a "Layer
+/// What the layers panel keeps about a layer besides its look (layerui.rs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Tags {
+    /// Colour mark, 0 for none.
+    pub mark: u8,
+    /// `lock::` bits.
+    pub lock: u8,
+    /// Layers with the same number move together, 0 for none.
+    pub link: u32,
+}
+
+/// Name, opacity, blend, visible, lock alpha, clip, parent, mask on, tags: what a "Layer
 /// properties" step restores.
-pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool);
+pub type LayerProps = (String, f32, u32, bool, bool, bool, u64, bool, Tags);
 
 impl Layer {
     pub fn props(&self) -> LayerProps {
-        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on)
+        (self.name.clone(), self.opacity, self.blend, self.visible, self.lock_alpha, self.clip, self.parent, self.mask_on, self.tags)
     }
 
     /// Holds pixels of its own (not a group, not an adjustment or fill layer).
@@ -224,12 +236,30 @@ pub struct Gradient {
     pub opacity: f32,
 }
 
+/// What the locks of a layer keep from changing.
+pub mod lock {
+    pub const PIXELS: u8 = 1;
+    pub const POSITION: u8 = 2;
+    pub const ALL: u8 = 4;
+}
+
 pub struct Selection {
     pub tex: Tex,
     pub mask: Vec<u8>,
     pub bounds: IRect,
     /// Outlines in document pixels, drawn as marching ants.
     pub outlines: Vec<Vec<[f32; 2]>>,
+}
+
+impl Selection {
+    /// The rows inside `r` of a selection `w` wide, so it can follow a transform.
+    pub(super) fn part(&self, r: IRect, w: u32) -> Vec<u8> {
+        let mut m = Vec::with_capacity((r.w() * r.h()) as usize);
+        for y in r.y0 as usize..r.y1 as usize {
+            m.extend_from_slice(&self.mask[y * w as usize + r.x0 as usize..y * w as usize + r.x1 as usize]);
+        }
+        m
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

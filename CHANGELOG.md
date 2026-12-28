@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Several layers at once: Ctrl+click and Shift+click pick them in the layers panel, Ctrl+Alt+A
+  picks all. They move, change order, go into a group, are duplicated, deleted and merged
+  (Ctrl+E) together, and blend mode, opacity, lock and clip change for all of them, each in
+  one undo step. Ctrl+click on the thumbnail loads a layer as a selection.
+- Free transform works on several layers and on whole groups at once, in all three modes.
+- Layer masks move and transform along with their layer.
+- Groups can have a mask and a layer style. The style follows the outline of everything in
+  the group together. Both are kept in Fude and PSD files; other formats get the finished look.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,

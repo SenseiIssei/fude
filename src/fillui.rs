@@ -313,6 +313,9 @@ impl App {
         for i in 0..doc.layers.len().min(self.canvas.layers.len()) {
             let l = &self.canvas.layers[i];
             let styled = l.style.as_ref().is_some_and(|s| s.set.live());
+            if l.group {
+                continue;
+            }
             let fill = l.fill.is_some();
             if !psd && (styled || fill) {
                 doc.layers[i].rgba = self.canvas.read_styled(&mut self.gpu, i);
@@ -321,6 +324,37 @@ impl App {
                 doc.layers[i].rgba = self.canvas.read_fill(&mut self.gpu, i);
             }
         }
+        if !psd {
+            self.bake_groups(doc);
+        }
+    }
+
+    /// Groups with a mask or a style become one layer of pixels.
+    fn bake_groups(&mut self, doc: &mut crate::io::DocData) {
+        let n = doc.layers.len().min(self.canvas.layers.len());
+        let mut gone = vec![false; doc.layers.len()];
+        for i in (0..n).rev() {
+            let l = &self.canvas.layers[i];
+            if gone[i] || !l.group || !(self.canvas.styled_group(i) || l.live_mask().is_some()) {
+                continue;
+            }
+            let tex = self.canvas.group_picture(&mut self.gpu, i);
+            let out = &mut doc.layers[i];
+            out.rgba = self.gpu.read_raw(&tex.texture, 0, 0, self.canvas.w, self.canvas.h);
+            (out.group, out.mask, out.extra) = (false, None, Default::default());
+            gone[self.canvas.block_start(i)..i].fill(true);
+        }
+        if !gone.contains(&true) {
+            return;
+        }
+        let place: Vec<usize> = gone.iter().scan(0, |at, &g| Some(std::mem::replace(at, *at + !g as usize))).collect();
+        let mut i = 0;
+        doc.layers.retain_mut(|l| {
+            l.parent = l.parent.map(|p| place[p]);
+            i += 1;
+            !gone[i - 1]
+        });
+        doc.active = place.get(doc.active).copied().unwrap_or(0).min(doc.layers.len().saturating_sub(1));
     }
 }
 

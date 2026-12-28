@@ -177,7 +177,7 @@ impl Style {
 impl Canvas {
     /// The active layer when it can have a style.
     pub fn style_index(&self) -> Option<usize> {
-        self.layers.get(self.active).filter(|l| l.pixels() || l.fill.is_some()).map(|_| self.active)
+        self.layers.get(self.active).filter(|l| l.pixels() || l.fill.is_some() || l.group).map(|_| self.active)
     }
 
     pub fn active_style(&self) -> Option<&Style> {
@@ -309,6 +309,10 @@ impl Canvas {
     /// Turns the active layer's style into pixels.
     pub fn rasterize_style(&mut self, gpu: &mut Gpu) -> bool {
         let Some(i) = self.style_index().filter(|&i| self.layers[i].style.is_some()) else { return false };
+        if self.layers[i].group {
+            self.rasterize_group(gpu, i, "Rasterize layer style");
+            return true;
+        }
         self.ensure_full(gpu, i);
         let tex = self.styled_picture(gpu, i, None);
         if self.layers[i].fill.is_some() || self.layers[i].source.is_some() {

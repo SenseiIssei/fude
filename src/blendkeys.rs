@@ -48,15 +48,9 @@ pub fn commands() -> impl Iterator<Item = Cmd> {
 }
 
 impl App {
-    /// Gives the active layer a blend mode, as one history step.
+    /// Gives the picked layers a blend mode, as one history step.
     pub(crate) fn set_layer_blend(&mut self, mode: u32) {
-        let l = &mut self.canvas.layers[self.canvas.active];
-        if l.blend != mode {
-            let (id, before) = (l.id, l.props());
-            l.blend = mode;
-            self.canvas.record_props(id, before);
-            self.canvas.mark_all_dirty();
-        }
+        self.canvas.change_picks("Layer properties", |l| l.blend = mode);
         self.say(format!("Blend mode: {}", BLEND_NAMES[mode as usize]));
     }
 

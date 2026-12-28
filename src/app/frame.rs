@@ -83,7 +83,7 @@ impl App {
             let tile = crate::fillui::tile_view(l, tw as f32, th as f32);
             let (pw, ph, k) = tile.unwrap_or((w, h, k));
             let pixels = l.pixels() || tile.is_some();
-            if Some(l.id) == stroke_layer || budget == 0 || l.group || (!pixels && l.mask.is_none()) {
+            if Some(l.id) == stroke_layer || budget == 0 || (!pixels && l.mask.is_none()) {
                 continue;
             }
             let key = if pixels { l.id } else { l.id ^ MASK_THUMB };

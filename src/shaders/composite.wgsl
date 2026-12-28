@@ -45,6 +45,8 @@ const ATOP: u32 = 32768u;
 const FILL: u32 = 65536u;
 // With OUT_LAYER: cuts colours above full off (a float layer on its way down).
 const CUT: u32 = 131072u;
+// The picture of a group: its mask starts at u.clip_off.
+const GROUP: u32 = 262144u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -337,10 +339,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // layer's table is not.
     var mv = 1.0;
     if ((u.flags & LMASK) != 0u) {
-        mv = 0.0;
-        if (all(lp >= vec2(0)) && all(lp < vec2<i32>(textureDimensions(lmask_tex)))) {
-            mv = textureLoad(lmask_tex, lp, 0).r;
-        }
+        // Beyond its edges a mask goes on as it ends there (a layer being moved).
+        let mp = select(lp, p - u.clip_off, (u.flags & GROUP) != 0u);
+        mv = textureLoad(lmask_tex, clamp(mp, vec2(0), vec2<i32>(textureDimensions(lmask_tex)) - 1), 0).r;
     }
     if ((u.flags & STROKE_MASK) != 0u) {
         // Painting on the layer mask: the stroke changes the mask value, grey from the colour.

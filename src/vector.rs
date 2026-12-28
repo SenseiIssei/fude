@@ -655,7 +655,18 @@ impl Canvas {
     pub(crate) fn apply_vector_transform(&mut self, gpu: &Gpu, x: Xform) {
         let Some(i) = self.index_of(x.layer).filter(|_| !x.identity()) else { return };
         let Some(Source::Vector(v)) = self.layers[i].source.as_deref() else { return };
-        let mut v = v.clone();
+        let v = x.vector(v);
+        let t = self.draw_vector(gpu, &v, self.full());
+        if let Some(op) = self.swap_source(gpu, x.layer, Some(Box::new(Source::Vector(v))), Some(t)) {
+            self.push_history("Transform", vec![op]);
+        }
+    }
+}
+
+impl Xform {
+    /// The shape after the transform.
+    pub(crate) fn vector(&self, v: &Vector) -> Vector {
+        let (x, mut v) = (self, v.clone());
         let k = x.growth();
         if x.mode == XMode::Free {
             v.map(&|p| x.forward(p), k);
@@ -685,10 +696,7 @@ impl Canvas {
             }
             v.width *= k;
         }
-        let t = self.draw_vector(gpu, &v, self.full());
-        if let Some(op) = self.swap_source(gpu, x.layer, Some(Box::new(Source::Vector(v))), Some(t)) {
-            self.push_history("Transform", vec![op]);
-        }
+        v
     }
 }
 

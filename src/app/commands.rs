@@ -22,18 +22,10 @@ impl App {
 
     /// The next layer up or down the layer list, as shown: rows inside folded groups are skipped.
     fn step_layer(&mut self, up: bool) {
-        let n = self.canvas.layers.len();
-        let mut folded = vec![false; n];
-        for i in (0..n).rev() {
-            let p = self.canvas.layers[i].parent;
-            if let Some(j) = self.canvas.index_of(p).filter(|&j| p != 0 && j > i) {
-                folded[i] = folded[j] || !self.canvas.layers[j].open;
-            }
-        }
-        let a = self.canvas.active;
-        let next = if up { (a + 1..n).find(|&i| !folded[i]) } else { (0..a).rev().find(|&i| !folded[i]) };
+        let (rows, a) = (self.canvas.open_rows(), self.canvas.active);
+        let next = if up { rows.iter().find(|&&i| i > a) } else { rows.iter().rev().find(|&&i| i < a) }.copied();
         if let Some(i) = next {
-            self.canvas.active = i;
+            self.canvas.pick_only(i);
             self.canvas.edit_mask = false;
         }
     }
@@ -307,8 +299,7 @@ impl App {
         if self.canvas.active_is_group()
             && matches!(
                 a,
-                Action::Transform
-                    | Action::Copy
+                Action::Copy
                     | Action::Cut
                     | Action::ClearLayer
                     | Action::FillFg
@@ -323,9 +314,7 @@ impl App {
                     | Action::LevelsDialog
                     | Action::CurvesDialog
                     | Action::Tint(_)
-                    | Action::AddMask
                     | Action::ApplyMask
-                    | Action::InvertMask
             )
         {
             self.say(GROUP_NO_PIXELS);
@@ -334,8 +323,7 @@ impl App {
         if self.canvas.active_computed()
             && matches!(
                 a,
-                Action::Transform
-                    | Action::Copy
+                Action::Copy
                     | Action::Cut
                     | Action::ClearLayer
                     | Action::FillFg
@@ -392,6 +380,14 @@ impl App {
             return;
         }
         match a {
+            Action::Transform if self.canvas.transforms_several() => {
+                if self.canvas.begin_transform_all(&mut self.gpu) {
+                    self.say(TRANSFORM_HELP);
+                } else {
+                    self.say("Nothing to transform on these layers");
+                }
+            }
+            Action::Transform if self.canvas.active_computed() => self.say(self.no_pixels_msg()),
             Action::Transform if self.canvas.active_vector().is_some() => {
                 if self.canvas.begin_vector_transform(&mut self.gpu) {
                     self.say(TRANSFORM_HELP);
@@ -508,14 +504,29 @@ impl App {
                 None => self.say("Nothing to redo"),
             },
             Action::NewLayer => self.canvas.add_layer(&self.gpu),
+            Action::PickLayers => self.canvas.pick_every(),
+            Action::DuplicateLayer if self.canvas.several() => self.canvas.duplicate_picks(&self.gpu),
             Action::DuplicateLayer => self.canvas.duplicate_layer(&self.gpu),
+            Action::DeleteLayer if self.canvas.several() => {
+                if !self.canvas.delete_picks() {
+                    self.say("One layer has to stay");
+                }
+            }
             Action::DeleteLayer => self.canvas.delete_layer(),
+            Action::MergeDown if self.canvas.several() => match self.canvas.merge_picks(&mut self.gpu) {
+                Ok(()) => self.say("Layers merged"),
+                Err(e) => self.say(e),
+            },
             Action::MergeDown => {
                 let group = self.canvas.active_is_group();
                 match self.canvas.merge_down(&mut self.gpu) {
                     Ok(()) => self.say(if group { "Group flattened into one layer" } else { "Merged down" }),
                     Err(e) => self.say(e),
                 }
+            }
+            Action::GroupLayer if self.canvas.several() => {
+                self.canvas.group_picks(&self.gpu);
+                self.say("Grouped. Ctrl+Shift+G ungroups");
             }
             Action::GroupLayer => {
                 if self.canvas.group_layer(&self.gpu) {
@@ -527,6 +538,7 @@ impl App {
                     self.say("Pick a group to ungroup");
                 }
             }
+            Action::MoveLayerUp | Action::MoveLayerDown if self.canvas.several() => self.canvas.step_picks(a == Action::MoveLayerUp),
             Action::MoveLayerUp => self.canvas.move_up(),
             Action::MoveLayerDown => self.canvas.move_down(),
             Action::Reorient(how) => self.reorient_image(how),

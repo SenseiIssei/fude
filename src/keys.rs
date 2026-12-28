@@ -138,6 +138,7 @@ pub fn commands() -> Vec<Cmd> {
         c("layer_down", "Layer", "Move layer down", "Ctrl+[", "Ctrl+PageDown", Act(A::MoveLayerDown)),
         c("layer_above", "Layer", "Select layer above", "Alt+]", "PageUp", Act(A::StepLayer(true))),
         c("layer_below", "Layer", "Select layer below", "Alt+[", "PageDown", Act(A::StepLayer(false))),
+        c("pick_layers", "Layer", "Select all layers", "Ctrl+Alt+A", "=", Act(A::PickLayers)),
         c("flip_layer_h", "Layer", "Flip layer horizontally", "", "=", Act(A::FlipLayerH)),
         c("flip_layer_v", "Layer", "Flip layer vertically", "", "=", Act(A::FlipLayerV)),
         c("add_mask", "Layer", "Add layer mask", "", "=", Act(A::AddMask)),

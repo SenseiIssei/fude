@@ -255,6 +255,7 @@ impl App {
             self.item(ui, "Merge visible", "", Action::MergeVisible);
             self.item(ui, "Flatten image", "", Action::FlattenImage);
             ui.separator();
+            self.item(ui, "Select all layers", "Ctrl+Alt+A", Action::PickLayers);
             self.item(ui, "Group", "Ctrl+G", Action::GroupLayer);
             if group {
                 self.item(ui, "Ungroup", "Ctrl+Shift+G", Action::Ungroup);
@@ -283,7 +284,7 @@ impl App {
             self.item(ui, "Invert selection", "Ctrl+Shift+I", Action::InvertSel);
             let qm = if self.canvas.qm_on { format!("{TICK}Quick mask") } else { "    Quick mask".to_string() };
             self.item(ui, &qm, "Q", Action::QuickMask);
-            self.item(ui, "Layer pixels", "Ctrl+click layer", Action::SelectLayerPixels);
+            self.item(ui, "Layer pixels", "Ctrl+click thumbnail", Action::SelectLayerPixels);
             self.item(ui, "Colour range...", "", Action::ColourRange);
             ui.separator();
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));

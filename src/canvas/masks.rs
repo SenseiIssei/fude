@@ -131,7 +131,7 @@ impl Canvas {
 
     /// Painting goes to the mask: the active layer has one and it is the edit target.
     pub fn painting_mask(&self) -> bool {
-        // An adjustment layer has nothing else to paint on.
-        self.mask_index().is_some_and(|i| self.layers[i].mask.is_some() && (self.edit_mask || self.layers[i].computed()))
+        // An adjustment layer or a group has nothing else to paint on.
+        self.mask_index().is_some_and(|i| self.layers[i].mask.is_some() && (self.edit_mask || self.layers[i].computed() || self.layers[i].group))
     }
 }

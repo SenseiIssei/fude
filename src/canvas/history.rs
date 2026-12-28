@@ -8,6 +8,10 @@ const UNDO_STEPS: usize = 100;
 
 impl Canvas {
     pub fn push_history(&mut self, label: &'static str, mut ops: Vec<Op>) {
+        if let Some(b) = &mut self.batch {
+            b.append(&mut ops);
+            return;
+        }
         self.steps_total += 1;
         let stroke = self.lapse_step(&ops);
         // A layer waiting in the history needs no effect pictures.
@@ -103,7 +107,7 @@ impl Canvas {
                 let i = self.index_of(id)?;
                 let l = &mut self.layers[i];
                 let inv = Op::Props { id, props: l.props() };
-                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip, l.parent, l.mask_on) = props;
+                (l.name, l.opacity, l.blend, l.visible, l.lock_alpha, l.clip, l.parent, l.mask_on, l.tags) = props;
                 self.full_dirty = true;
                 Some(inv)
             }

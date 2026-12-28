@@ -503,7 +503,7 @@ impl Canvas {
         new.group = false;
         new.tex = tex;
         let l = &self.layers[i];
-        (new.name, new.opacity, new.blend, new.visible, new.lock_alpha, new.clip, new.parent, new.mask_on) = l.props();
+        (new.name, new.opacity, new.blend, new.visible, new.lock_alpha, new.clip, new.parent, new.mask_on, new.tags) = l.props();
         if keep {
             new.style = l.style.as_ref().map(|s| crate::stylegpu::Styled::new(s.set.clone()));
             if let Some(m) = &l.mask {

@@ -107,11 +107,11 @@ impl Placed {
 
 /// What the baked pictures were made from.
 #[derive(Clone, Copy, PartialEq)]
-struct Key {
-    rev: u64,
-    mask: bool,
+pub(crate) struct Key {
+    pub rev: u64,
+    pub mask: bool,
     /// A stroke or preview was shown on the layer.
-    live: bool,
+    pub live: bool,
 }
 
 struct Baked {
@@ -131,16 +131,19 @@ pub struct Styled {
     baked: Option<Box<Baked>>,
     /// Known bounds of the paint for the next full bake.
     hint: Option<IRect>,
+    /// A group: what its picture was made from (canvas/groupfx.rs).
+    pub(crate) flat: Option<Key>,
 }
 
 impl Styled {
     pub fn new(set: Style) -> Box<Self> {
-        Box::new(Self { set, baked: None, hint: None })
+        Box::new(Self { set, baked: None, hint: None, flat: None })
     }
 
     /// Frees everything that can be worked out again (hidden layers, the history).
     pub fn free(&mut self) {
         self.baked = None;
+        self.flat = None;
     }
 
     /// The layer with its inner effects, when it has any: drawn instead of its pixels.
@@ -418,8 +421,11 @@ impl crate::canvas::Canvas {
         let dirty = if self.full_dirty { Some(self.full()) } else { self.dirty };
         for i in 0..self.layers.len() {
             let Some(mut st) = self.layers[i].style.take() else { continue };
+            // Effects of layers in a group change what the group looks like.
+            let dirty = if self.layers[i].group && !self.full_dirty { self.dirty } else { dirty };
             if !st.set.live() || !(force.contains(&i) || self.shows(i)) {
                 st.free();
+                self.drop_group_look(gpu, i);
             } else if let Some(r) = self.bake_style(gpu, enc, i, &mut st, dirty) {
                 self.mark_dirty(r);
             }
@@ -429,9 +435,12 @@ impl crate::canvas::Canvas {
 
     /// Updates one layer's pictures; returns the document area that looks different.
     fn bake_style(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, i: usize, st: &mut Styled, dirty: Option<IRect>) -> Option<IRect> {
+        if self.layers[i].group {
+            self.group_look(gpu, enc, i, st, dirty);
+        }
+        let live = self.live_look(i);
         let l = &self.layers[i];
-        let live = self.stroke.as_ref().is_some_and(|s| s.layer == l.id) || self.preview == Some(l.id);
-        let key = Key { rev: l.rev, mask: l.live_mask().is_some(), live };
+        let key = Key { rev: self.look_rev(i), mask: l.live_mask().is_some(), live };
         let whole = IRect::new(l.origin[0], l.origin[1], l.origin[0] + l.tex.w as i32, l.origin[1] + l.tex.h as i32);
         let fresh = st.baked.is_none();
         // The part of the layer that changed since the last time.
@@ -458,11 +467,13 @@ impl crate::canvas::Canvas {
                 let content = match st.hint.take() {
                     _ if live => self.full(),
                     Some(h) => h,
+                    // Looked at once nothing happens, its picture is still being made.
+                    None if l.group => self.full(),
                     None if !self.is_full(i) => whole,
                     None if l.fill.is_some() => self.fill_bounds(gpu, i),
                     None => self.depth.bounds(&gpu.read_raw(&l.tex.texture, 0, 0, self.w, self.h), self.w),
                 };
-                Box::new(Baked { key, set: st.set.clone(), content, loose: live, behind: [None, None, None], front: None })
+                Box::new(Baked { key, set: st.set.clone(), content, loose: live || l.group, behind: [None, None, None], front: None })
             }
         };
         let restyled = st.set != b.set;
@@ -558,15 +569,16 @@ impl crate::canvas::Canvas {
 
     /// Something of the styles can be made smaller or let go.
     pub fn style_idle_due(&self) -> bool {
-        self.style_tmp.is_some() || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
+        self.style_tmp.is_some() || self.flat_need > 0 || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
     }
 
     /// Run when nothing has happened for a moment: lets the working textures go and cuts
     /// one layer's effect pictures back to its paint. Returns true when it did something.
     pub fn style_idle(&mut self, gpu: &mut Gpu) -> bool {
-        if self.stroke.is_some() || self.preview.is_some() {
+        if self.stroke.is_some() || self.preview.is_some() || self.xform.is_some() {
             return false;
         }
+        self.flat_need = 0;
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
         let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
         let l = &self.layers[i];

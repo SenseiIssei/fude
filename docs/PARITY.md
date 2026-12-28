@@ -68,11 +68,12 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Layers, groups, opacity, visibility | yes | yes | yes | Done |
 | Blend modes | 27 | over 70 | 27, Photoshop's full list including hue / saturation / colour / luminosity and dissolve, kept in PSD both ways | Done |
 | Lock alpha | yes | yes | yes | Done |
+| Several layers at once | yes | yes | yes: picked with Ctrl and Shift, then moved, sorted, grouped, copied, deleted, merged, transformed together, with one undo step each | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels; every other format gets pixels | Done |
-| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups; OpenRaster gets the finished pixels | Done |
+| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. On groups they follow the outline of the whole group. Not yet: bevel, satin, gradient and pattern effects; OpenRaster gets the finished pixels | Done |
 | Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels, and smart objects in PSD files open as pixels | Done |
 | Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize. Not yet: dashes, joining shapes other than holes, SVG, text as shapes; other formats get their pixels | Done |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
@@ -120,7 +121,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Open and save PSD with layers and groups | yes | yes | yes, RLE, raw and ZIP compressed layers, 8, 16 and 32 bit | Done |
 | Clipping masks in PSD files | yes | no, Krita 5.3 neither reads nor writes the clipping flag | yes, read and written as in Photoshop's files | Done |
 | Adjustment layers in PSD files | yes | no, Krita 5.3 shows fude's without effect | yes, read and written with their masks; threshold and colorize open as gradient maps, kinds fude does not have are named as left out. Not tried in Photoshop itself, whose formulas differ a little for some kinds | Done |
-| Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones; masks on groups are named as left out | Done |
+| Layer masks in PSD files | yes | yes | yes, read and written, also switched off ones, on groups too | Done |
 | Own lossless format with masks | PSD | KRA | `.fude` | Done |
 | PNG, JPEG export | yes | yes | yes | Done |
 | OpenRaster (ORA) | no | yes | yes, read and write: layers, groups, all blend modes, opacity, visibility; masks, clipping, layer styles and fill layers baked into the pixels. OpenRaster has no adjustment layers: they are left out and named, only the flat picture in the file shows them | Done |

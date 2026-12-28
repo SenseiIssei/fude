@@ -224,8 +224,16 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
-        let extra = l.extra.encode();
+        let mut extra = l.extra.encode();
         if l.group {
+            // Its mask is a block of its own, which older versions skip.
+            if let Some(m) = &l.mask {
+                let png = encode_gray_png(m, doc.w, doc.h)?;
+                extra.extend_from_slice(crate::extras::GROUP_MASK);
+                extra.extend_from_slice(&(png.len() as u32 + 1).to_le_bytes());
+                extra.push(l.mask_on as u8);
+                extra.extend_from_slice(&png);
+            }
             out.extend_from_slice(&0u32.to_le_bytes());
             out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
             out.extend_from_slice(&extra);
@@ -375,6 +383,10 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             let start = c.position() as usize;
             let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
             extra = crate::extras::Extras::decode(&bytes[start..end]);
+            if let Some((on, png)) = crate::extras::find(&bytes[start..end], crate::extras::GROUP_MASK).filter(|_| group).and_then(|d| d.split_first()) {
+                mask_on = *on != 0;
+                mask = Some(guard::png(png, w, h)?.into_luma8().into_raw());
+            }
             c.set_position(end as u64);
         }
         layers.push(LayerData {
@@ -529,6 +541,17 @@ enum Rec<'a> {
     End,
 }
 
+impl Rec<'_> {
+    /// It has channels of its own; the others get four empty ones.
+    fn has_blob(&self) -> bool {
+        match self {
+            Rec::Pixels(_) => true,
+            Rec::Group(l) => l.mask.is_some(),
+            Rec::End => false,
+        }
+    }
+}
+
 /// Photoshop's bottom to top record order: an end marker, the group's layers, then the
 /// group itself.
 fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
@@ -626,9 +649,12 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     let (mut buf, mut row, mut counts) = (Vec::new(), Vec::with_capacity(w as usize), Vec::new());
     let mut blobs: Vec<Vec<(i16, Vec<u8>)>> = Vec::new();
     for rec in &recs {
-        let Rec::Pixels(l) = rec else { continue };
+        let (Rec::Pixels(l) | Rec::Group(l)) = rec else { continue };
+        if l.group && l.mask.is_none() {
+            continue;
+        }
         let mask = l.mask.as_ref().map(|m| (-2i16, if d == Depth::U8 { mask_channel(m, w as usize) } else { crate::planes::pack_mask(d, m, w as usize, &[0, 3]) }));
-        if l.adjust.is_some() {
+        if l.adjust.is_some() || l.group {
             // No pixels: four empty channels, as Photoshop writes them.
             blobs.push([-1i16, 0, 1, 2].map(|id| (id, vec![0; 2])).into_iter().chain(mask).collect());
             continue;
@@ -685,10 +711,10 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             Rec::Group(l) => (Some(*l), Some(if l.open { 1u32 } else { 2 })),
             Rec::End => (None, Some(3)),
         };
-        // Groups and their end markers carry no pixels.
-        let pixels = if section.is_none() { pixel_blobs.next() } else { None };
+        // Groups and their end markers carry no pixels, but a group can have a mask.
+        let pixels = if rec.has_blob() { pixel_blobs.next() } else { None };
         let adjust = l.and_then(|l| l.adjust.as_ref());
-        let (bh, bw) = if pixels.is_some() && adjust.is_none() { (h, w) } else { (0, 0) };
+        let (bh, bw) = if section.is_none() && adjust.is_none() { (h, w) } else { (0, 0) };
         for v in [0u32, 0, bh, bw] {
             be32(&mut info, v);
         }
@@ -738,6 +764,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
                     be32(&mut s, kind);
                     s.extend_from_slice(b"8BIM");
                     s.extend_from_slice(key);
+                    s.extend(l.map(|l| l.extra.psd_blocks(false)).unwrap_or_default());
                 }
                 s
             }
@@ -799,13 +826,12 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         f.write_all(&info)?;
         let mut pixel_blobs = blobs.iter();
         for rec in &recs {
-            match rec {
-                Rec::Pixels(_) => {
-                    for (_, c) in pixel_blobs.next().into_iter().flatten() {
-                        f.write_all(c)?;
-                    }
+            if rec.has_blob() {
+                for (_, c) in pixel_blobs.next().into_iter().flatten() {
+                    f.write_all(c)?;
                 }
-                _ => f.write_all(&[0; 8])?,
+            } else {
+                f.write_all(&[0; 8])?;
             }
         }
         f.write_all(&[0; 3][..pad])?;
@@ -1217,15 +1243,16 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
         let visible = rec.flags & 2 == 0;
         let opacity = rec.opacity as f32 / 255.0;
         if matches!(rec.section, 1..=3) {
-            for &(_, len) in &rec.chans {
-                r.take(len)?;
+            let mut mask = None;
+            for &(id, len) in &rec.chans {
+                let data = r.take(len)?;
+                if let (-2, Some(m), 1..=2) = (id, &rec.mask, rec.section) {
+                    mask = Some(read_psd_mask(data, m, bpc, w, h, &mut scratch)?);
+                }
             }
             if rec.section == 3 {
                 open.push(Vec::new());
                 continue;
-            }
-            if rec.mask.is_some() {
-                notes.add("a group's mask");
             }
             let idx = layers.len();
             for c in open.pop().unwrap_or_default() {
@@ -1236,8 +1263,8 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
                 _ => blend_from_key(&rec.blend),
             };
             layers.push(LayerData {
-                mask: None,
-                mask_on: true,
+                mask,
+                mask_on: rec.mask.as_ref().is_none_or(|m| !m.off),
                 adjust: None,
                 name: rec.name.clone(),
                 opacity,
@@ -1249,11 +1276,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
                 open: rec.section == 1,
                 parent: None,
                 rgba: Vec::new(),
-                extra: crate::extras::Extras {
-                    // Effects on a whole group are not there yet.
-                    lost: if rec.extra.style.is_some() { vec!["styles on groups"] } else { Vec::new() },
-                    ..Default::default()
-                },
+                extra: rec.extra.settled(),
             });
             if let Some(top) = open.last_mut() {
                 top.push(idx);

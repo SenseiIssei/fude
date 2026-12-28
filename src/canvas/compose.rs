@@ -7,6 +7,9 @@ impl Canvas {
     /// A layer's pixels as shown and where they start: the filter or transform preview,
     /// always as large as the document, stands in for its layer.
     pub(crate) fn shown<'a>(&'a self, l: &'a Layer) -> (&'a wgpu::TextureView, [i32; 2]) {
+        if let Some(t) = self.xform.as_ref().and_then(|x| x.part(l.id, false)) {
+            return (&t.view, [0, 0]);
+        }
         match (&self.scratch, self.preview == Some(l.id)) {
             (Some(s), true) => (&s.view, [0, 0]),
             _ => (&l.tex.view, l.origin),
@@ -53,7 +56,7 @@ impl Canvas {
         self.bake_styles(gpu, enc, 0..0);
         let nodes = self.build_nodes(0, self.layers.len(), 0);
         // Buffers only for groups that must be drawn on their own; dropped once unneeded.
-        let need = node_depth(&nodes);
+        let need = node_depth(&nodes).max(self.flat_need);
         if self.group_comp.len() != need {
             self.group_comp.truncate(need);
             self.ensure_levels(gpu, need);
@@ -98,7 +101,11 @@ impl Canvas {
             }
             let l = &self.layers[j];
             if l.visible {
-                if l.group {
+                if self.styled_group(j) {
+                    // Its picture is drawn like a layer.
+                    out.extend(self.style_nodes(j).map(|s| Node::Fx(j, s)));
+                    out.push(Node::Layer(j));
+                } else if l.group {
                     let kids = self.build_nodes(i, j, l.id);
                     if !kids.is_empty() {
                         let normal = |n: &Node| match n {
@@ -106,7 +113,7 @@ impl Canvas {
                             Node::Fx(k, s) => self.style_behind(*k, *s).is_none_or(|(_, f)| f.draw_mode() == 0),
                             Node::Skin(..) => true,
                         };
-                        if l.opacity >= 1.0 && l.blend == 0 && kids.iter().all(normal) {
+                        if l.opacity >= 1.0 && l.blend == 0 && !self.masked_group(j) && kids.iter().all(normal) {
                             out.extend(kids);
                         } else {
                             out.push(Node::Group(j, kids));
@@ -137,9 +144,10 @@ impl Canvas {
     }
 
     /// A layer's uniform with its live stroke, and its mask when it counts.
-    pub(crate) fn layer_uniform<'a>(&self, layer: &'a Layer) -> (CompUniform, Option<&'a Tex>) {
+    pub(crate) fn layer_uniform<'a>(&'a self, layer: &'a Layer) -> (CompUniform, Option<&'a Tex>) {
         let painting_mask = self.stroke.as_ref().is_some_and(|st| st.layer == layer.id && st.on_mask);
         let lmask = if painting_mask { layer.mask.as_ref() } else { layer.live_mask() };
+        let lmask = lmask.map(|m| self.xform.as_ref().and_then(|x| x.part(layer.id, true)).unwrap_or(m));
         let u = match &self.stroke {
             Some(st) if st.layer == layer.id && st.smudge.is_none() => self.stroke_uniform(st, layer, 0),
             _ => CompUniform {
@@ -186,14 +194,16 @@ impl Canvas {
                     }
                     u.offset = at;
                     if let Some((id, off)) = self.move_offset {
-                        if id == layer.id || self.is_inside(*li, id) {
+                        if self.shown_moved(*li, id) {
                             u.offset = [at[0] + off[0], at[1] + off[1]];
                         }
                     }
                     let base = self.clip_base(*li).map(|b| {
                         let (view, org) = self.shown(&self.layers[b]);
                         u.flags |= cflag::CLIP;
-                        u.clip_off = org;
+                        // The base may be on its way as well.
+                        let off = self.move_offset.filter(|(id, _)| self.travels(b, *id)).map_or([0, 0], |m| m.1);
+                        u.clip_off = [org[0] + off[0], org[1] + off[1]];
                         view
                     });
                     if lmask.is_some() {
@@ -226,19 +236,13 @@ impl Canvas {
                 }
                 Node::Group(gi, kids) => {
                     let fi = self.compose(gpu, enc, kids, level + 1, region);
-                    let g = &self.layers[*gi];
-                    let u = CompUniform {
-                        color: [0.0; 4],
-                        layer_opacity: g.opacity,
-                        stroke_opacity: 0.0,
-                        mode: g.blend,
-                        flags: 0,
-                        offset: [0, 0],
-                        origin: [0, 0],
-                        clip_off: [0, 0],
-                        pad: [0, 0],
-                    };
-                    (&self.group_comp[level][fi].view, None, u, None)
+                    let (mut u, lmask) = self.layer_uniform(&self.layers[*gi]);
+                    if lmask.is_some() {
+                        u.flags |= cflag::LMASK | cflag::GROUP;
+                        // What is in the group is moved already, the mask follows.
+                        u.clip_off = self.move_offset.filter(|(id, _)| self.travels(*gi, *id)).map_or([0, 0], |m| m.1);
+                    }
+                    (&self.group_comp[level][fi].view, None, u, lmask.map(|m| &m.view))
                 }
             };
             if k > 0 {

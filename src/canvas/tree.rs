@@ -76,9 +76,9 @@ impl Canvas {
         if self.painting_mask() { self.mask_index() } else { self.paint_index() }
     }
 
-    /// The active layer when it can have a mask (anything but a group).
+    /// The active layer or group, which can have a mask.
     pub fn mask_index(&self) -> Option<usize> {
-        self.layers.get(self.active).filter(|l| !l.group).map(|_| self.active)
+        self.layers.get(self.active).map(|_| self.active)
     }
 
     /// The active layer is hidden, itself or by a hidden group around it.
