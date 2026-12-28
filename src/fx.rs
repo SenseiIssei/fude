@@ -382,14 +382,16 @@ pub struct FxGpu {
     pipes: RefCell<HashMap<(&'static str, &'static str, wgpu::TextureFormat), wgpu::RenderPipeline>>,
 }
 
+/// The part of a shader file under the line "//# name", whatever ends its lines: Git makes
+/// CRLF of them on Windows.
+fn cut<'a>(all: &'a str, name: &str) -> Option<&'a str> {
+    all.split("//# ").skip(1).find_map(|p| p.strip_prefix(name)?.trim_start_matches('\r').strip_prefix('\n'))
+}
+
 /// The WGSL of one part: the common head, the piece itself and what it leaves out.
 fn source(part: &str) -> String {
     let all = include_str!("shaders/fx.wgsl");
-    let cut = |name: &str| {
-        let head = format!("//# {name}\n");
-        let from = all.find(&head).expect("part of fx.wgsl") + head.len();
-        &all[from..all[from..].find("//# ").map_or(all.len(), |n| from + n)]
-    };
+    let cut = |name: &str| cut(all, name).expect("part of fx.wgsl");
     let own = cut(part);
     let mut s = String::with_capacity(16 << 10);
     s.push_str(&all[..all.find("//# ").unwrap_or(0)]);
@@ -727,6 +729,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_parts_are_found_with_every_line_ending() {
+        let text = "head\n//# blurred\nx\n//# blur\nfn a() {}\n//# end\n";
+        for t in [text.to_string(), text.replace('\n', "\r\n")] {
+            assert_eq!(cut(&t, "blur").map(str::trim), Some("fn a() {}"));
+            assert_eq!(cut(&t, "blu"), None);
+        }
+    }
 
     #[test]
     fn the_list_is_in_order_and_sound() {
