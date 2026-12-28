@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (28 December 2026)
 
 ### Layers
 
@@ -19,9 +19,9 @@
 - Objects: Layer, Convert to object puts the selected layers into one layer that is scaled,
   turned and bent without loss. A double click opens what is in it as a picture of its own,
   and saving that brings every copy up to date. A PNG, PSD or Fude file can be put into one or taken
-  out of it. Photoshop's embedded smart objects open as objects and are written as such;
+  out of it. Smart objects embedded in PSD files open as objects and are written as such;
   those with smart filters or linked files keep their pixels, and fude says so.
-- Photoshop's large document format (.psb) opens.
+- Large documents (`.psb`) open.
 - The layers panel can search by name, kind and colour mark. A right click on a layer has its
   commands, colour marks, locks and the size of the previews.
 - Lock the pixels, the position or all of a layer, and link layers that should move together.
@@ -32,8 +32,8 @@
   tool can pick the layer or group it is put on (Auto-select, Ctrl turns it around).
 - Stamp visible (Ctrl+Alt+Shift+E) makes a new layer with the picture of all layers, Stamp this
   and below only of those up to the active one.
-- Four of Krita's blend modes: Grain Merge and Grain Extract for textures, Easy Dodge for soft
-  light and Gamma Dark for shadows. A PSD file gets the nearest of Photoshop's modes instead,
+- Four more blend modes: Grain Merge and Grain Extract for textures, Easy Dodge for soft
+  light and Gamma Dark for shadows. A PSD file gets the nearest mode the format has instead,
   and fude names them.
 
 ### Filters and adjustments
@@ -54,7 +54,7 @@
 - Auto tone, auto contrast and auto colour.
 - Every filter window has a Preview tick for before and after, opens with the values used
   last, and takes the centre of a spin, twirl or vignette from a click on the picture.
-- Last filter again (Ctrl+Alt+F, Krita keys Ctrl+F) and Fade (Ctrl+Shift+F) to mix what a
+- Last filter again (Ctrl+Alt+F, Ctrl+F in the second key set) and Fade (Ctrl+Shift+F) to mix what a
   filter or adjustment did with the pixels from before, with opacity and blend mode.
 - Filters run in bands. A blur of 1000 pixels works on 8000 x 8000 pixels without stalling
   the driver, what is on screen comes first, and a filter needs less memory than before.
@@ -75,7 +75,7 @@
   outline around the letters.
 - Free transform keeps text sharp and editable. Layer, Paths and shapes, "Text or lines to
   shapes" makes shape layers of it, Rasterize layer pixels.
-- Text layers of Photoshop files open as text. What is written into a PSD are the pixels.
+- Text layers of PSD files open as text. What is written into a PSD are the pixels.
 
 ### Paths and shapes
 
@@ -133,7 +133,7 @@
 - A mixing pad to mix colours on with the real brushes. It is in video memory only while its
   tab shows.
 - Gradients with up to 255 colours: an editor on a bar, a collection of your own, import of
-  `.grd` (Photoshop 6 and later) and `.ggr` files. The gradient tool draws angle, reflected
+  `.grd` (version 5) and `.ggr` files. The gradient tool draws angle, reflected
   and diamond gradients too, repeated or there and back.
 - Palettes from `.aco` and `.ase` files and from pictures, and export as `.gpl`, `.aco` and
   `.ase`. The recent colours go back further.
@@ -164,14 +164,14 @@
 - The brush list has a search field, tags and favourites (right click on a brush), shows the
   stroke each brush really paints and marks a changed brush with a star behind its name.
   With favourites the pop-up palette shows those.
-- Discard changes, Store as preset, New preset and Last brush (/ in the Krita set) are
+- Discard changes, Store as preset, New preset and Last brush (/ in the second key set) are
   commands now and can have keys.
 - Brush files: Export writes the brushes in the list with their tips and textures to a
   `.fudebrushes` file, Import reads it back.
-- Krita presets (`.kpp`) and bundles (`.bundle`) can be imported: pixel and colour smudge
+- Brush presets (`.kpp`) and bundles (`.bundle`) can be imported: pixel and colour smudge
   brushes with their sensors, curves, tips, texture, masked brush, airbrush and tags.
   Presets of the other engines or with a blend mode are left out, and fude says how many.
-- Photoshop brushes (`.abr`) bring more along: fade, tilt, rotation and wheel control,
+- `.abr` brushes bring more along: fade, tilt, rotation and wheel control,
   roundness and flow jitter, flips, noise, wet edges, build-up and bristle tips.
 - Eight new brushes: Tilt Shader, Speed Ink, Fade Out Ink, Dry Bristles, Wet Wash, Spray Can,
   Foliage and Ribbon. They are added once behind the brushes you have. "Factory presets",
@@ -200,8 +200,8 @@
 - A sound track: a WAV, MP3, M4A, AAC, WMA or FLAC file with its waveform in the timeline.
   You hear it while playing and while dragging the playhead, and it goes into the MP4. The
   document remembers where the file is, it does not contain it.
-- Sprite sheets for games: every drawing in one PNG, with a JSON file in the form Aseprite and
-  TexturePacker write.
+- Sprite sheets for games: every drawing in one PNG, with a JSON file in the common form that
+  names each picture with its place and time.
 - Import animated GIF and PNG files, films and numbered pictures as an animated layer (File,
   Import animation). GIF files and films also open directly.
 

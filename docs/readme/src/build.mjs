@@ -162,45 +162,30 @@ P.banner = (T) => {
   <text class="kick" x="92" y="104" font-size="22">A PAINTING APP FOR PEN TABLETS</text>
   <text x="84" y="236" font-size="150" font-weight="600">fude</text>
   ${hanko(T, 470, 180, 78)}
-  <text class="soft" x="92" y="292" font-size="30">Starts in 30 ms. One 15 MB file.</text>
+  <text class="soft" x="92" y="292" font-size="30">Starts in 30 ms. One 19 MB file.</text>
   `);
 };
 
-P.compare = (T) => {
-  const W = 1600, H = 700;
-  const rows = [
-    ["Window on screen", "after launch", 30, "30 ms", 4600, "4.6 s"],
-    ["Memory", "empty canvas", 103, "103 MB", 505, "505 MB"],
-    ["Size on disk", "everything installed", 15, "15 MB", 575, "575 MB"],
+P.numbers = (T) => {
+  const W = 1600, H = 420;
+  const cells = [
+    ["30 ms", "until the window is there", T.red],
+    ["104 MB", "memory, empty canvas", T.blue],
+    ["19 MB", "on disk, one file", T.red],
+    ["0 %", "CPU while you think", T.blue],
   ];
-  const X0 = 560, BW = 820;
-  let body = "";
-  rows.forEach(([lab, sub, a, as, b, bs], i) => {
-    const y = 236 + i * 128;
-    const wa = Math.max(10, (a / b) * BW);
-    body += `
-    <text x="92" y="${y + 30}" font-size="34" font-weight="600">${lab}</text>
-    <text class="soft" x="92" y="${y + 66}" font-size="22">${sub}</text>
-    <g filter="url(#rough)">
-      <rect x="${X0}" y="${y}" width="${wa}" height="36" rx="5" fill="${T.red}"/>
-      <rect x="${X0}" y="${y + 48}" width="${BW}" height="36" rx="5" fill="url(#dotsB)"/>
-      <rect x="${X0}" y="${y + 48}" width="${BW}" height="36" rx="5" fill="none" stroke="${T.blue}" stroke-width="3"/>
-    </g>
-    <text x="${X0 + wa + 16}" y="${y + 28}" font-size="28" font-weight="600" style="fill:${T.red}">${as}</text>
-    <text x="${X0 + BW + 16}" y="${y + 76}" font-size="28">${bs}</text>`;
-  });
+  const body = cells.map(([num, lab, c], i) => {
+    const x = 92 + i * 362;
+    return `
+    <text x="${x}" y="250" font-size="76" font-weight="600" style="fill:${c}">${num}</text>
+    <rect x="${x}" y="274" width="290" height="10" rx="5" fill="${c}" filter="url(#rough)"/>
+    <text class="soft" x="${x}" y="322" font-size="24">${lab}</text>`;
+  }).join("");
   return page(T, W, H, `
   ${frame(T, W, H)}
-  <text class="kick" x="92" y="104" font-size="22">MEASURED ON THE SAME PC</text>
-  <text x="90" y="172" font-size="56" font-weight="600">fude next to Krita 5.3.5</text>
-  <g transform="translate(1150 150)">
-    <rect x="0" y="-22" width="30" height="24" rx="4" fill="${T.red}" filter="url(#rough)"/>
-    <text x="42" y="0" font-size="26">fude</text>
-    <rect x="130" y="-22" width="30" height="24" rx="4" fill="url(#dotsB)" stroke="${T.blue}" stroke-width="3"/>
-    <text x="172" y="0" font-size="26">Krita</text>
-  </g>
+  <text class="kick" x="92" y="104" font-size="22">FUDE IN NUMBERS</text>
   ${body}
-  <text class="soft" x="92" y="${H - 52}" font-size="22">Windows 11, RTX 4080, release builds, warm start. Shorter is better.</text>
+  <text class="soft" x="92" y="${H - 44}" font-size="20">Windows 11, RTX 4080, release build, warm start.</text>
   `);
 };
 
@@ -259,7 +244,7 @@ P.download = (T) => {
     <path d="M0 -32 V14"/><path d="M-18 -4 L0 14 L18 -4"/><path d="M-26 30 H26"/>
   </g>
   <text x="130" y="74" font-size="46" font-weight="600" style="fill:#f4e9d8">Download fude</text>
-  <text x="132" y="116" font-size="26" style="fill:#f4e9d8;opacity:.9">Windows 10 and 11, one 15 MB file</text>
+  <text x="132" y="116" font-size="26" style="fill:#f4e9d8;opacity:.9">Windows 10 and 11, one 19 MB file</text>
   `, true);
 };
 
@@ -268,7 +253,7 @@ const [fonts, only] = process.argv.slice(2);
 if (!fonts) throw new Error("usage: node build.mjs <fonts folder> [picture]");
 const jobs = [
   ["banner", ["light", "dark"]],
-  ["compare", ["light", "dark"]],
+  ["numbers", ["light", "dark"]],
   ["features", ["light", "dark"]],
   ["download", ["light"]],
 ];

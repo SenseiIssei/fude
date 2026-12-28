@@ -1,10 +1,10 @@
 # fude roadmap
 
-The goal: everything Photoshop and Krita can do for painting and image editing, and more,
+The goal: everything painters need for painting and image editing, and more,
 free and open (MIT). fude stays the app that opens in a blink, keeps up with the pen and
 sleeps when nothing happens.
 
-[docs/PARITY.md](docs/PARITY.md) lists every feature next to Photoshop and Krita with a
+[docs/FEATURES.md](docs/FEATURES.md) lists every feature with a
 priority. This file says in which order they come.
 
 Every feature has to:
@@ -14,7 +14,7 @@ Every feature has to:
 - be measured before and after: start time, memory empty and with a test PSD, CPU while idle
 
 fude has no AI features, not even with local models. Classic algorithms are fine. See
-"Deliberately not in fude" in PARITY.md.
+"Deliberately not in fude" in FEATURES.md.
 
 ## 0.2: a calm workspace and the first gaps
 
@@ -37,7 +37,7 @@ Painting and files:
 - [x] Pulled string stabiliser
 - [x] Lasso fill (enclose and fill)
 - [x] Clipping masks in exported PSD checked in other apps and fixed if needed
-  (the file is right; Krita 5.3 does not read the clipping flag from any PSD)
+  (the file is right; not every program reads the clipping flag from a PSD)
 - [x] ZIP compressed PSD layers can be opened
 
 ## 0.3: layers that stay editable, colour, files and animation
@@ -58,13 +58,13 @@ Painting:
 - [x] Content aware fill with classic patch matching
 - [x] Second view of the same document
 - [x] More than 30 filters with live preview, last filter again, fade, automatic levels
-- [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
+- [x] A second shortcut set (every command can be bound)
 
 Layers:
 
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
 - [x] The rest of the usual adjustments, colour lookup from .cube files, filter layers (blur, unsharp mask, high pass)
-- [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
+- [x] Hue, saturation, colour and luminosity blend modes, then the rest of the PSD list
 - [x] Layer styles: stroke, drop shadow, glow, inner shadow, colour overlay
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
@@ -72,7 +72,7 @@ Layers:
 - [x] Several layers at once, also in one transform
 - [x] Masks and layer styles on groups
 - [x] The rest of the layer effects: bevel, satin, gradient and pattern overlay, presets
-- [x] Objects: layers inside a layer, and Photoshop's embedded smart objects
+- [x] Objects: layers inside a layer, and smart objects embedded in PSD files
 - [x] Search, colour marks, locks, links and layer comps in the layers panel
 - [x] Align and distribute layers, auto-select with the move tool, stamps
 - [x] Text layers that stay text: written on the canvas, frames, vertical, on a path
@@ -113,7 +113,7 @@ Animation:
 - [x] Noise, wet edges, hair tips, flipped tips, airbrush build-up while the pen rests
 - [x] Averaging stabiliser
 - [x] Brush list with search, tags, favourites and real strokes, brush files to pass on
-- [x] Krita presets and bundles
+- [x] Brush presets and bundles (`.kpp`, `.bundle`)
 
 ## Next: animation and film
 
@@ -126,7 +126,7 @@ Animation:
 ## Later
 
 - [ ] Fixes from tablet and graphics card reports
-- [ ] PSD files with adjustment layers, styles and fills checked in Photoshop itself
+- [ ] PSD files with adjustment layers, styles and fills checked in other programs
 - [ ] Linux and macOS
 - [ ] Scripting
 - [ ] Installer or winget, file association, code signing

@@ -1,4 +1,4 @@
-//! Self test checks for the features from docs/PARITY.md.
+//! Self test checks for the features from docs/FEATURES.md.
 
 use std::path::Path;
 use std::time::Instant;

@@ -1,7 +1,7 @@
 # fude: Plan bis v0.1 (Stand 09.12.2026)
 
-> Stand Dezember 2026: Wie es nach v0.1 weitergeht, steht in `ROADMAP.md`, der Vergleich mit
-> Photoshop und Krita in `docs/PARITY.md`.
+> Stand Dezember 2026: Wie es nach v0.1 weitergeht, steht in `ROADMAP.md`, was
+> fude schon kann, in `docs/FEATURES.md`.
 
 Ziel: fude so weit bringen, dass das Repo öffentlich gehen und ein erstes Release
 (`fude.exe` für Windows) bekommen kann. Veröffentlichen, Release anlegen und posten
