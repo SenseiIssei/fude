@@ -115,6 +115,14 @@ Animation:
 - [x] Brush list with search, tags, favourites and real strokes, brush files to pass on
 - [x] Krita presets and bundles
 
+## Next: animation and film
+
+- [x] MP4 export of animations and time lapses, sprite sheets
+- [x] Several frames at once, names, colour marks, light table
+- [x] Motion with keyframes, a camera
+- [x] Animated masks, animation in 16 and 32 bit
+- [x] Sound track
+- [x] Import of GIF, animated PNG, films and image sequences
 ## Later
 
 - [ ] Fixes from tablet and graphics card reports

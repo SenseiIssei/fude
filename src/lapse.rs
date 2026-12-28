@@ -667,6 +667,14 @@ impl Canvas {
         }
     }
 
+    /// The animation put another drawing into a layer's mask.
+    pub(crate) fn lapse_mask_turned(&mut self, i: usize) {
+        let (id, full) = (self.layers[i].id, self.full());
+        if let Some(r) = self.lapse.as_mut().filter(|r| r.on) {
+            r.spot(id, true, full);
+        }
+    }
+
     /// For a file. `lapse_flush` must have run.
     pub fn lapse_data(&self) -> Option<Saved> {
         let r = self.lapse.as_ref()?;

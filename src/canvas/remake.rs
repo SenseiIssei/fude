@@ -25,12 +25,14 @@ impl Canvas {
         self.ensure_all_full(gpu);
         let (ow, oh, w, h) = (self.w, self.h, r.w, r.h);
         let pixels = r.pixels;
+        let depth = self.depth;
         let frames = self.anim_map(gpu, None, w, &mut |gpu, px| {
-            let src = Tex::layer(&gpu.device, "layer", ow, oh, Depth::U8);
-            gpu.write_rgba(&src.texture, 0, 0, ow, oh, &px, 4);
+            let src = Tex::layer(&gpu.device, "layer", ow, oh, depth);
+            gpu.write_raw(&src.texture, 0, 0, ow, oh, &px);
             let tex = pixels(gpu, &src);
-            gpu.read_rgba(&tex.texture, 0, 0, w, h)
+            gpu.read_raw(&tex.texture, 0, 0, w, h)
         });
+        self.anim_map_rest([w, h], r.mask, &|m| m.mapped(r.point));
         let mut old = Vec::with_capacity(self.layers.len());
         for i in 0..self.layers.len() {
             if self.layers[i].pixels() {

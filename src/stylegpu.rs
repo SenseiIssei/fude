@@ -122,6 +122,8 @@ pub(crate) struct Key {
     pub mask: bool,
     /// A stroke or preview was shown on the layer.
     pub live: bool,
+    /// Number of the picture keyframes made of it, 0 for none.
+    pub moved: u64,
 }
 
 /// The picture of one effect behind the layer.
@@ -650,6 +652,10 @@ impl crate::canvas::Canvas {
             self.group_look(gpu, enc, i, st, dirty);
         }
         let live = self.live_look(i);
+        // Somewhere else on this frame: nothing of the old pictures is right any more.
+        if st.baked.as_ref().is_some_and(|b| b.key.moved != self.posed.area(self.layers[i].id).map_or(0, |m| m.1)) {
+            (st.baked, st.ink) = (None, None);
+        }
         if !st.set.aligned() {
             st.ink = None;
         } else if st.ink.is_none() {
@@ -659,7 +665,8 @@ impl crate::canvas::Canvas {
             st.ink = Some(self.ink_of(gpu, i));
         }
         let l = &self.layers[i];
-        let key = Key { rev: self.look_rev(i), mask: l.live_mask().is_some(), live };
+        let moved = self.posed.area(l.id);
+        let key = Key { rev: self.look_rev(i), mask: l.live_mask().is_some(), live, moved: moved.map_or(0, |m| m.1) };
         let whole = IRect::new(l.origin[0], l.origin[1], l.origin[0] + l.tex.w as i32, l.origin[1] + l.tex.h as i32);
         let fresh = st.baked.is_none();
         // The part of the layer that changed since the last time.
@@ -687,6 +694,7 @@ impl crate::canvas::Canvas {
             None => {
                 let content = match st.hint.take() {
                     _ if live => self.full(),
+                    _ if moved.is_some() => moved.map_or(whole, |m| m.0),
                     Some(h) => h,
                     // Looked at once nothing happens, its picture is still being made.
                     None if l.group => self.full(),
@@ -841,6 +849,9 @@ impl crate::canvas::Canvas {
     /// Where layer `i` really has paint.
     fn ink_of(&self, gpu: &mut Gpu, i: usize) -> IRect {
         let l = &self.layers[i];
+        if let Some((r, _)) = self.posed.area(l.id) {
+            return r;
+        }
         if l.fill.is_some() {
             return self.fill_bounds(gpu, i);
         }

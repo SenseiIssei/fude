@@ -177,6 +177,34 @@
   Foliage and Ribbon. They are added once behind the brushes you have. "Factory presets",
   which replaced the whole list, is now "Built-in presets" and only adds what is missing.
 
+### Animation
+
+- Animations and time lapses as MP4 video (H.264) with a frame rate, size and quality of
+  your choice, written by Windows itself. See-through parts get a background colour. Windows
+  N without the Media Feature Pack has no encoder, and fude says so.
+- Several frames at once in the timeline: click one, Shift+click a range, Ctrl+click for
+  more, or drag a box from an empty place. They move, copy (Ctrl+drag), take everything
+  after them along (Shift+drag), reverse, change their hold, and can be cut, copied and
+  pasted, also into another picture. Each is one undo step.
+- Frames can have names and colour marks.
+- Dragging along the ruler keeps up with the pointer in large pictures. It holds at most 64 MB
+  of ready frames and lets go of them afterwards.
+- Motion with keyframes: position, rotation, size and opacity of a layer, with curves in
+  between. Only the numbers are stored, no pictures. The layer's mask, clipping and style go
+  along. "Show motion" puts layers back to where they were painted, to paint on them.
+- A camera with pan, zoom and rotation for the exported film. Its frame shows on the canvas.
+- Animated masks: a layer mask can have its own drawing for every frame.
+- Animation in 16 and 32 bit documents. Changing the depth takes the frames along.
+- Light table: show any frames you pick, however far away. The colours of the onion skin and
+  the light table can be chosen, or switched off.
+- A sound track: a WAV, MP3, M4A, AAC, WMA or FLAC file with its waveform in the timeline.
+  You hear it while playing and while dragging the playhead, and it goes into the MP4. The
+  document remembers where the file is, it does not contain it.
+- Sprite sheets for games: every drawing in one PNG, with a JSON file in the form Aseprite and
+  TexturePacker write.
+- Import animated GIF and PNG files, films and numbered pictures as an animated layer (File,
+  Import animation). GIF files and films also open directly.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,

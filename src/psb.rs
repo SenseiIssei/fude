@@ -218,7 +218,8 @@ pub(crate) mod tests {
         let li = &lm[4..4 + be(lm)];
         let mut info = li[..2].to_vec();
         let (mut p, mut lens) = (2, Vec::new());
-        for _ in 0..u16::from_be_bytes([li[0], li[1]]) {
+        // Below zero when the picture has transparency.
+        for _ in 0..i16::from_be_bytes([li[0], li[1]]).unsigned_abs() {
             info.extend_from_slice(&li[p..p + 18]);
             let n = li[p + 17] as usize;
             p += 18;

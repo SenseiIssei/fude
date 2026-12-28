@@ -146,6 +146,7 @@ impl App {
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
             self.item(ui, "Place as object...", "", Action::Object(crate::object::Cmd::Place));
             self.item(ui, "Place SVG as shapes...", "", Action::Path(crate::pathui::Cmd::SvgOpen));
+            self.item(ui, "Import animation...", "", Action::ImportFrames);
             self.item(ui, "Import brushes...", "", Action::ImportBrushes);
             self.item(ui, "Export brushes...", "", Action::ExportBrushes);
             ui.separator();

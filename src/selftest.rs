@@ -11,6 +11,8 @@ use crate::gpu::Tex;
 
 mod anim;
 mod area;
+mod film;
+mod frames;
 #[cfg(feature = "demo")]
 mod demo;
 mod brushes;
@@ -52,7 +54,8 @@ fn set_frame_size(w: u32, h: u32) {
 // documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
 // shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together,
 // 9 the brush engine, 10 adjustments and filters, 11 several layers, groups and the layers
-// panel, 12 text, paths and comics, 14 selection, transform and colour. The parts need nothing
+// panel, 12 text, paths and comics, 13 films and the timeline's tools, 14 selection,
+// transform and colour. The parts need nothing
 // from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -291,20 +294,7 @@ impl App {
             self.depth_checks(dir, &mut r, &mut check);
         }
         if part(6) {
-            // Deep documents have none and say why, so the rest of this part is in 8 bit.
-            let d = depth();
-            if d != crate::depth::Depth::U8 {
-                self.new_document(64, 64, None);
-                let n = self.canvas.layers.len();
-                for (c, name) in [(crate::anim::Cmd::New, "New frame"), (crate::anim::Cmd::Animate, "Animate layer")] {
-                    self.cmd(c);
-                    let ok = !self.canvas.animated() && self.canvas.layers.len() == n && self.status_text().contains("8 bit");
-                    check(&mut r, ok, &format!("{name} in a {} document says why not ({})", d.name(), self.status_text()));
-                }
-                set_depth(8);
-            }
             self.animation(dir, &mut r, &mut check);
-            set_depth(d.bits() as u8);
         }
         if part(7) {
             self.time_lapse(dir, &mut r, &mut check);
@@ -325,6 +315,10 @@ impl App {
             self.text_layers(dir, &mut r, &mut check);
             self.path_tools(dir, &mut r, &mut check);
             self.comic_tools(dir, &mut r, &mut check);
+        }
+        if part(13) {
+            self.films(dir, &mut r, &mut check);
+            self.frame_tools(dir, &mut r, &mut check);
         }
         if part(14) {
             self.area_tools(dir, &mut r, &mut check);

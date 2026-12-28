@@ -32,6 +32,8 @@ impl Canvas {
             (l.id, l.rev, l.blend, l.opacity.to_bits(), l.visible, l.clip, l.parent, l.mask_on).hash(&mut h);
             l.adjust.as_ref().map(|a| a.encode()).hash(&mut h);
             l.style.as_ref().map(|s| s.set.encode()).hash(&mut h);
+            // Keyframes show it somewhere else on every frame.
+            (self.posed.area(l.id).map(|m| m.1), self.posed.opacity(l.id).to_bits()).hash(&mut h);
         }
         (self.layers[i].rev, h.finish()).hash(&mut h);
         h.finish()
@@ -56,7 +58,7 @@ impl Canvas {
 
     /// Brings the picture of the styled group `i` up to date.
     pub(crate) fn group_look(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, i: usize, st: &mut Styled, dirty: Option<IRect>) {
-        let key = Key { rev: self.look_rev(i), mask: false, live: self.live_look(i) };
+        let key = Key { rev: self.look_rev(i), mask: false, live: self.live_look(i), moved: 0 };
         let full = self.full();
         let l = &self.layers[i];
         let r = match st.flat {

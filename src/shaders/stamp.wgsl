@@ -71,7 +71,7 @@ fn corner(vi: u32, s: Stamp) -> VOut {
     let half = vec2(r + 1.0, ry + 1.0);
     let local = c * half;
     // Dabs of whole pixels stay upright and on them, also when symmetry turned them.
-    let whole = s.hardness > 1.5;
+    let whole = s.hardness > 3.5;
     let odd = fract(round(s.radius * 2.0) * 0.5);
     let pos = select(s.pos, floor(s.pos - odd + 0.5) + odd, whole);
     let ca = select(cos(s.angle), 1.0, whole);
@@ -83,7 +83,7 @@ fn corner(vi: u32, s: Stamp) -> VOut {
     o.aa = 1.0 / ry;
     o.hardness = s.hardness;
     // Tips smaller than a pixel fade instead of flickering in and out.
-    o.flow = s.flow * select(clamp(s.radius * 1.4, 0.0, 1.0), 1.0, s.hardness > 1.5);
+    o.flow = s.flow * select(clamp(s.radius * 1.4, 0.0, 1.0), 1.0, s.hardness > 3.5);
     o.opacity = s.opacity;
     o.seed = s.seed;
     return o;
@@ -116,8 +116,8 @@ fn grain(p: vec2<f32>) -> f32 {
 // Tip coverage at this pixel times `k` (the flow, or the ceiling), cut by the texture.
 fn tip_cover(v: VOut, k: f32) -> f32 {
     // Pixel art (pixelart.rs): a pixel is covered or it is not, by a disc or a square.
-    if (v.hardness > 1.5) {
-        let far = select(length(v.uv), max(abs(v.uv.x), abs(v.uv.y)), v.hardness > 2.5);
+    if (v.hardness > 3.5) {
+        let far = select(length(v.uv), max(abs(v.uv.x), abs(v.uv.y)), v.hardness > 4.5);
         return select(0.0, k, far <= 1.0);
     }
     let d = length(v.uv);

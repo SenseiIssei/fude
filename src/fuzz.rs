@@ -266,9 +266,23 @@ fn doc() -> DocData {
         layers.push(l);
     }
     let cel = Arc::new(crate::pack::Cel::pack(&pixels(5), W, [0, 0]));
+    let mask = Arc::new(crate::pack::Cel::pack_mask(&(0..W * H).map(|i| (i * 7) as u8).collect::<Vec<_>>(), W));
+    let motion = || {
+        let mut m = crate::motion::Motion::new(1, [4.0, 5.0]);
+        m.set(5, crate::motion::Pose { x: 3.0, turn: 90.0, opacity: 0.5, ..Default::default() });
+        m
+    };
+    use crate::anim::Key;
+    let mut keys = vec![Key::new(0, cel.clone()), Key::new(3, cel.clone()), Key::new(6, cel)];
+    keys[2].name = Some("Jump".into());
+    (keys[0].mark, keys[1].lit) = (2, true);
+    // The mask only counts on a layer that has one; the block is read all the same.
+    let masks = (vec![Key::new(0, mask.clone()), Key::new(4, mask)], 0);
+    let more = crate::anim::Extras { camera: Some(motion()), sound: Some(crate::sound::Sound::new("C:/none/walk.wav".into())) };
     let anim = crate::anim::AnimData {
-        doc: crate::anim::Anim { end: 8, ..Default::default() },
-        tracks: vec![crate::anim::TrackData { layer: 10, keys: vec![(0, cel.clone()), (3, cel.clone()), (6, cel)], live: 1, onion: true }],
+        doc: crate::anim::Anim { end: 8, more, ..Default::default() },
+        tracks: vec![crate::anim::TrackData { layer: 10, keys, live: 1, onion: true, mask: Some(masks), motion: Some(motion()) }],
+        depth: Depth::U8,
     };
     // Two events of the time lapse: a kind, the length, the content.
     let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
@@ -277,10 +291,13 @@ fn doc() -> DocData {
     DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse), saved, ..Default::default() } }
 }
 
-/// The same with more bits, which leaves the animation out.
+/// The same with more bits.
 fn deep_doc(d: Depth) -> DocData {
     let mut doc = doc();
-    doc.extra.anim = None;
+    if let Some(a) = &mut doc.extra.anim {
+        a.depth = d;
+        a.tracks[0].keys.iter_mut().for_each(|k| k.cel = Arc::new(k.cel.in_depth(d)));
+    }
     doc.convert(d);
     doc
 }
@@ -336,10 +353,17 @@ fn use_doc(d: DocData) {
     }
     if let Some(a) = &d.extra.anim {
         let mut out = Vec::new();
-        for (_, c) in a.tracks.iter().flat_map(|t| &t.keys) {
+        for c in a.tracks.iter().flat_map(|t| &t.keys).map(|k| &k.cel) {
             c.unpack(&mut out);
-            assert_eq!(out.len() as u64, c.rect.w() as u64 * c.rect.h() as u64 * 4);
-            assert_eq!(c.unpack_doc(d.w, d.h).len(), px * 4);
+            assert_eq!(out.len(), c.rect.w() as usize * c.rect.h() as usize * c.depth.bytes());
+            assert_eq!(c.unpack_doc(d.w, d.h).len(), px * c.depth.bytes());
+        }
+        for (m, live) in a.tracks.iter().filter_map(|t| t.mask.as_ref()) {
+            assert!(*live < m.len() && m.iter().all(|k| k.cel.unpack_mask(d.w, d.h).len() == px));
+        }
+        for m in a.tracks.iter().filter_map(|t| t.motion.as_ref()).chain(&a.doc.more.camera) {
+            let p = m.at(2.5);
+            assert!([p.x, p.y, p.turn, p.w, p.h, p.opacity].iter().all(|v| v.is_finite()) && p.w != 0.0 && p.h != 0.0);
         }
     }
 }
@@ -512,6 +536,17 @@ fn webp_png_jpeg() {
     let fine = |p: &Path| crate::io::export_png16(p, Depth::U8.converted(pixels(3), Depth::U16), Depth::U16, W, H, &p3).unwrap();
     run("png", vec![written("png", fine)], 60, 200, LIMIT, flat);
     run("jpg", vec![written("jpg", |p| crate::io::export_jpeg(p, pixels(3), W, H, &p3).unwrap())], 60, 200, 700 << 20, flat);
+}
+
+#[test]
+fn gif() {
+    run("gif", vec![("film".into(), crate::gifread::tests::film())], 800, 1500, 700 << 20, |b| {
+        let Ok(mut g) = crate::gifread::Reader::new(b) else { return };
+        let n = g.w * g.h * 4;
+        while let Ok(Some((px, _))) = g.next() {
+            assert_eq!(px.len(), n);
+        }
+    });
 }
 
 #[test]

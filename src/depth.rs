@@ -157,7 +157,7 @@ impl Depth {
 
     /// Whether a pixel has any coverage.
     #[inline]
-    fn covered(self, p: &[u8]) -> bool {
+    pub(crate) fn covered(self, p: &[u8]) -> bool {
         match self {
             Depth::U8 => p[3] != 0,
             Depth::U16 => p[6] != 0 || p[7] != 0,
@@ -228,8 +228,6 @@ fn hash(px: &[u8]) -> u64 {
 
 // ---------- the document ----------
 
-/// Why a document with an animation stays at 8 bit.
-pub const ANIMATED: &str = "Animation works in 8 bit. Stop animating the layers first (timeline)";
 
 impl Canvas {
     /// `copy_pixels` as straight 8 bit RGBA, for pictures that leave the document.
@@ -246,9 +244,8 @@ impl Canvas {
         if to == self.depth {
             return Ok(());
         }
-        if self.animated() {
-            return Err(ANIMATED);
-        }
+        // The drawings of an animation that are not shown right now.
+        let frames = self.anim_in_depth(gpu, to);
         let mut old = Vec::with_capacity(self.layers.len());
         for i in 0..self.layers.len() {
             if !self.layers[i].pixels() {
@@ -283,7 +280,7 @@ impl Canvas {
         }
         let was = self.depth;
         self.set_depth(gpu, to);
-        self.push_history("Convert bit depth", vec![Op::Depth { depth: was, texs: old }]);
+        self.push_history("Convert bit depth", [Op::Depth { depth: was, texs: old }].into_iter().chain(frames).collect());
         Ok(())
     }
 

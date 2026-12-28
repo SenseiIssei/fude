@@ -249,10 +249,14 @@ pub enum Dialog {
     Curves { pts: [Vec<[f32; 2]>; 4], ch: usize, drag: Option<usize>, hist: Vec<u32> },
     /// Preferences window and its open tab.
     Preferences { tab: usize },
+    /// Name for the picked frames of the timeline.
+    FrameName { name: String },
     /// Name for the current dock layout.
     SaveWorkspace { name: String },
-    /// Animation export: what kind and the size in percent; shows progress once running.
-    ExportFrames { kind: crate::frames::Kind, pct: u32, secs: Option<u32> },
+    /// Animation export; shows progress once running.
+    ExportFrames(Box<crate::frames::Choice>),
+    /// An animation being read (animin.rs).
+    ImportFrames,
 }
 
 /// The picture formats of the Export menu: action, menu entry, name in the file dialog,
@@ -283,6 +287,7 @@ pub enum Action {
     ExportWebp,
     /// The animation as GIF, APNG or PNG files (frames.rs).
     ExportFrames,
+    ImportFrames,
     /// Time lapse (lapse.rs): record on or off, export, throw away.
     LapseRecord,
     LapseExport,

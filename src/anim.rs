@@ -2,6 +2,9 @@
 //! until the next one. Only the drawing under the playhead is a texture; the others wait
 //! packed in memory (pack.rs). A picture without a track pays for none of this.
 //!
+//! A track can also carry the drawings of the layer's mask, a track of its own inside it,
+//! and keyframes that move the layer (motion.rs).
+//!
 //! History: the drawings are shared between steps, so a timeline step stores only the list
 //! of keys from before (`AnimState`). Every step also remembers the frame it was made on;
 //! undo goes there first, so pixels return to the drawing they came from.
@@ -10,9 +13,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::canvas::{Canvas, IRect, Layer, Op};
+use crate::depth::Depth;
 use crate::gpu::{Gpu, Tex};
+use crate::keylist::{self, Timed};
+use crate::motion::Motion;
 use crate::onion::Onion;
-use crate::pack::{Cel, take_u32};
+use crate::pack::{Cel, take, take_u32};
+use crate::sound::Sound;
 
 pub const MAX_FPS: u32 = 60;
 /// Longest timeline, in frames.
@@ -23,11 +30,11 @@ const PLAY_BUDGET: u64 = 64 * 1024 * 1024;
 /// Why animated layers are not merged.
 pub const ONE_FRAME: &str = "Merging would keep only the frame shown. Stop animating the layer first (timeline)";
 
-const NOT_ANIMATED: &str = "This layer has no frames yet. New frame makes it an animated layer";
+pub(crate) const NOT_ANIMATED: &str = "This layer has no frames yet. New frame makes it an animated layer";
 
 static NEXT_KEY: AtomicU32 = AtomicU32::new(1);
 
-fn new_key() -> u32 {
+pub(crate) fn new_key() -> u32 {
     NEXT_KEY.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -38,11 +45,31 @@ pub struct Key {
     pub at: u32,
     /// Out of date for the drawing being worked on, until `anim_stash`.
     pub cel: Arc<Cel>,
+    pub name: Option<Arc<str>>,
+    /// Colour in the timeline, 0 for none (frameops.rs).
+    pub mark: u8,
+    /// On the light table: shows through on every other frame (onion.rs).
+    pub lit: bool,
 }
 
 impl Key {
     pub fn new(at: u32, cel: Arc<Cel>) -> Self {
-        Self { id: new_key(), at, cel }
+        Self { id: new_key(), at, cel, name: None, mark: 0, lit: false }
+    }
+}
+
+impl Timed for Key {
+    fn id(&self) -> u32 {
+        self.id
+    }
+    fn at(&self) -> u32 {
+        self.at
+    }
+    fn set_at(&mut self, f: u32) {
+        self.at = f;
+    }
+    fn renewed(&self, at: u32) -> Self {
+        Self { id: new_key(), at, lit: false, ..self.clone() }
     }
 }
 
@@ -56,21 +83,57 @@ pub struct Track {
     pub onion: bool,
     /// The layer's `rev` when the live key's packed copy was last up to date.
     live_rev: u64,
+    /// The layer mask's own drawings, when it is animated.
+    pub mask: Option<Box<Track>>,
+    /// Keyframes that move, turn, scale and fade the layer.
+    pub motion: Option<Box<Motion>>,
 }
 
 impl Track {
     pub fn new(keys: Vec<Key>, live: u32) -> Self {
-        Self { keys, live, onion: false, live_rev: u64::MAX }
+        Self { keys, live, onion: false, live_rev: u64::MAX, mask: None, motion: None }
     }
 
     /// For a copy of the layer: the same drawings, the shown one still to be packed.
     pub(crate) fn copied(&self) -> Self {
-        Self { live_rev: u64::MAX, ..self.clone() }
+        let mask = self.mask.as_ref().map(|m| Box::new(m.copied()));
+        Self { live_rev: u64::MAX, mask, ..self.clone() }
     }
 
     /// Memory of the drawings, each counted by its share.
     pub fn bytes(&self) -> u64 {
-        self.keys.iter().map(|k| 24 + share(&k.cel)).sum()
+        let more = self.mask.as_ref().map_or(0, |m| m.bytes()) + self.motion.as_ref().map_or(0, |m| m.bytes());
+        self.keys.iter().map(|k| std::mem::size_of::<Key>() as u64 + share(&k.cel)).sum::<u64>() + more
+    }
+
+    /// The packed copies are up to date with the layer's `rev`.
+    fn fresh(&mut self, rev: u64) {
+        self.live_rev = rev;
+        if let Some(m) = &mut self.mask {
+            m.live_rev = rev;
+        }
+    }
+
+    /// Whether frames `a` and `b` show the layer the same way.
+    fn same(&self, a: u32, b: u32) -> bool {
+        let moves = |m: &Motion| m.at(a as f32) == m.at(b as f32);
+        self.index_at(a) == self.index_at(b) && self.motion.as_ref().is_none_or(|m| moves(m)) && self.mask.as_ref().is_none_or(|m| m.same(a, b))
+    }
+
+    /// Whether the layer and its mask show what belongs on frame `f`.
+    fn shows(&self, f: u32) -> bool {
+        self.keys[self.index_at(f)].id == self.live && self.mask.as_ref().is_none_or(|m| m.shows(f))
+    }
+
+    /// After a swap of timelines: finds the key whose drawing is in the texture, by its id
+    /// or its picture, and gives it the packed copy from right now.
+    fn adopt(&mut self, id: u32, cel: Option<&Arc<Cel>>) {
+        let is = |c: &Arc<Cel>| cel.is_some_and(|x| Arc::ptr_eq(x, c));
+        let same = self.keys.iter().position(|k| k.id == id).or_else(|| self.keys.iter().position(|k| is(&k.cel)));
+        if let (Some(k), Some(c)) = (same, cel) {
+            self.keys[k].cel = c.clone();
+        }
+        self.live = same.map_or(0, |k| self.keys[k].id);
     }
 
     /// Whether key `id` is being worked on and newer than its packed copy.
@@ -90,10 +153,7 @@ impl Track {
 
     /// How many frames key `i` stays; the last one stays to the end of the animation.
     pub fn hold(&self, i: usize, end: u32) -> u32 {
-        match self.keys.get(i + 1) {
-            Some(n) => n.at - self.keys[i].at,
-            None => (end + 1).saturating_sub(self.keys[i].at).max(1),
-        }
+        keylist::hold(&self.keys, i, end)
     }
 
     /// Adds a drawing for the playhead at `f`: on a held frame right there, on a drawing's
@@ -152,6 +212,14 @@ impl Track {
     }
 }
 
+/// Parts of the timeline few documents have.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Extras {
+    /// What films show of the picture, None for all of it.
+    pub camera: Option<Motion>,
+    pub sound: Option<Sound>,
+}
+
 /// The document's timeline. Frames count from 0 here and from 1 on screen.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Anim {
@@ -162,11 +230,12 @@ pub struct Anim {
     pub end: u32,
     pub looped: bool,
     pub onion: Onion,
+    pub more: Extras,
 }
 
 impl Default for Anim {
     fn default() -> Self {
-        Self { fps: 12, frame: 0, start: 0, end: 0, looped: true, onion: Onion::default() }
+        Self { fps: 12, frame: 0, start: 0, end: 0, looped: true, onion: Onion::default(), more: Extras::default() }
     }
 }
 
@@ -196,11 +265,14 @@ fn share(c: &Arc<Cel>) -> u64 {
     c.bytes() / Arc::strong_count(c).max(1) as u64
 }
 
-/// Timeline commands, all on the active layer.
+/// Timeline commands, all on the active layer, or on its mask while that is painted on and
+/// animated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
     /// Turns the layer into an animated one, or back into a still one.
     Animate,
+    /// The same for the layer's mask.
+    AnimateMask,
     /// An empty drawing after this one, or a copy of it.
     New,
     Duplicate,
@@ -220,6 +292,7 @@ impl Cmd {
     fn label(self) -> &'static str {
         match self {
             Cmd::Animate => "Animate layer",
+            Cmd::AnimateMask => "Animate mask",
             Cmd::New => "New frame",
             Cmd::Duplicate => "Duplicate frame",
             Cmd::Delete => "Delete frame",
@@ -259,10 +332,11 @@ impl Ready {
 pub(crate) fn cel_tex(gpu: &Gpu, c: &Cel, buf: &mut Vec<u8>, f: impl FnOnce(&mut [u8])) -> Tex {
     let (w, h) = (c.rect.w().max(1), c.rect.h().max(1));
     c.unpack(buf);
-    buf.resize((w * h * 4) as usize, 0);
+    buf.resize(w as usize * h as usize * c.depth.bytes(), 0);
     f(buf);
-    let tex = Tex::layer(&gpu.device, "drawing", w, h, crate::depth::Depth::U8);
-    gpu.write_rgba(&tex.texture, 0, 0, w, h, buf, 4);
+    // An empty drawing has no depth of its own: the layer's is made when it is painted on.
+    let tex = Tex::layer(&gpu.device, "drawing", w, h, c.depth);
+    gpu.write_raw(&tex.texture, 0, 0, w, h, buf);
     tex
 }
 
@@ -274,7 +348,8 @@ impl Canvas {
 
     /// Packed size of every drawing, for the status line and the tests.
     pub fn anim_bytes(&self) -> u64 {
-        self.layers.iter().filter_map(|l| l.track.as_ref()).flat_map(|t| t.keys.iter()).map(|k| k.cel.bytes()).sum()
+        let tracks = self.layers.iter().filter_map(|l| l.track.as_ref());
+        tracks.flat_map(|t| t.keys.iter().chain(t.mask.iter().flat_map(|m| &m.keys))).map(|k| k.cel.bytes()).sum()
     }
 
     /// The drawings a frame needs, in layer order.
@@ -282,19 +357,28 @@ impl Canvas {
         self.layers.iter().filter_map(move |l| l.track.as_ref().map(|t| &t.keys[t.index_at(f)].cel))
     }
 
-    /// Whether two frames show the same drawings on every layer.
+    /// Whether two frames show the same drawings at the same places on every layer.
     pub fn same_frame(&self, a: u32, b: u32) -> bool {
-        self.layers.iter().filter_map(|l| l.track.as_ref()).all(|t| t.index_at(a) == t.index_at(b))
+        self.layers.iter().filter_map(|l| l.track.as_ref()).all(|t| t.same(a, b))
     }
 
     /// Brings the packed copies of the drawings being worked on up to date.
     pub fn anim_stash(&mut self, gpu: &Gpu) {
         for l in &mut self.layers {
-            let Some(t) = l.track.as_mut().filter(|t| t.live_rev != l.rev) else { continue };
-            let Some(k) = t.keys.iter_mut().find(|k| k.id == t.live) else { continue };
-            let px = gpu.read_rgba(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
-            k.cel = Arc::new(Cel::pack(&px, l.tex.w, l.origin));
-            t.live_rev = l.rev;
+            let Some(t) = l.track.as_mut() else { continue };
+            if t.live_rev != l.rev {
+                if let Some(k) = t.keys.iter_mut().find(|k| k.id == t.live) {
+                    let px = gpu.read_raw(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
+                    k.cel = Arc::new(Cel::pack_in(self.depth, &px, l.tex.w, l.origin));
+                    t.live_rev = l.rev;
+                }
+            }
+            if let (Some(m), Some(tex)) = (t.mask.as_mut().filter(|m| m.live_rev != l.rev), &l.mask) {
+                if let Some(k) = m.keys.iter_mut().find(|k| k.id == m.live) {
+                    k.cel = Arc::new(Cel::pack_mask(&gpu.read_r8(&tex.texture, 0, 0, tex.w, tex.h), tex.w));
+                    m.live_rev = l.rev;
+                }
+            }
         }
     }
 
@@ -303,7 +387,7 @@ impl Canvas {
         let f = f.min(MAX_FRAMES);
         let Some(a) = &mut self.anim else { return };
         a.frame = f;
-        if self.layers.iter().filter_map(|l| l.track.as_ref()).any(|t| t.keys[t.index_at(f)].id != t.live) {
+        if self.layers.iter().filter_map(|l| l.track.as_ref()).any(|t| !t.shows(f)) {
             self.anim_stash(gpu);
             self.anim_show(gpu, &mut Ready::default(), 0);
         }
@@ -311,9 +395,10 @@ impl Canvas {
 
     /// Puts the current frame's drawings into the layers. Textures come from `ready` and
     /// the ones taken out go back there, up to `keep` bytes.
-    fn anim_show(&mut self, gpu: &Gpu, ready: &mut Ready, keep: u64) {
+    pub(crate) fn anim_show(&mut self, gpu: &Gpu, ready: &mut Ready, keep: u64) {
         let Some(f) = self.anim.as_ref().map(|a| a.frame) else { return };
         for i in 0..self.layers.len() {
+            self.show_mask(gpu, i, f);
             let l = &mut self.layers[i];
             let Some(t) = l.track.as_mut() else { continue };
             let k = &t.keys[t.index_at(f)];
@@ -321,7 +406,8 @@ impl Canvas {
                 continue;
             }
             let old = t.live_cel();
-            let tex = std::mem::replace(&mut l.tex, ready.take(gpu, &k.cel));
+            let new = if k.cel.rect.is_empty() { Tex::layer(&gpu.device, "drawing", 1, 1, self.depth) } else { ready.take(gpu, &k.cel) };
+            let tex = std::mem::replace(&mut l.tex, new);
             let was = IRect::new(l.origin[0], l.origin[1], l.origin[0] + tex.w as i32, l.origin[1] + tex.h as i32);
             let now = k.cel.rect;
             l.origin = if now.is_empty() { [0, 0] } else { [now.x0, now.y0] };
@@ -333,7 +419,7 @@ impl Canvas {
             }
             t.live = k.id;
             l.rev += 1;
-            t.live_rev = l.rev;
+            t.fresh(l.rev);
             l.seen_rev = l.rev;
             self.mark_dirty(was);
             self.mark_dirty(now);
@@ -343,6 +429,21 @@ impl Canvas {
                 self.ensure_full(gpu, i);
             }
         }
+    }
+
+    /// Puts the mask that belongs on frame `f` into layer `i`.
+    fn show_mask(&mut self, gpu: &Gpu, i: usize, f: u32) {
+        let l = &mut self.layers[i];
+        let (Some(t), Some(tex)) = (l.track.as_mut(), &l.mask) else { return };
+        let Some(m) = t.mask.as_mut().filter(|m| m.keys[m.index_at(f)].id != m.live) else { return };
+        let k = &m.keys[m.index_at(f)];
+        // The same texture again: a mask always covers the whole document.
+        gpu.write_rgba(&tex.texture, 0, 0, tex.w, tex.h, &k.cel.unpack_mask(tex.w, tex.h), 1);
+        m.live = k.id;
+        l.rev += 1;
+        t.fresh(l.rev);
+        self.mark_all_dirty();
+        self.lapse_mask_turned(i);
     }
 
     /// The next frame while playing. Nothing is being edited, so nothing needs packing.
@@ -364,10 +465,10 @@ impl Canvas {
         let far = |c: &Arc<Cel>| soon.clone().position(|f| self.cels_at(f).any(|x| Arc::ptr_eq(x, c))).unwrap_or(usize::MAX);
         for (n, f) in soon.clone().enumerate() {
             for c in self.cels_at(f) {
-                if shown(c) || ready.has(c) {
+                if c.rect.is_empty() || shown(c) || ready.has(c) {
                     continue;
                 }
-                let size = c.rect.w() as u64 * c.rect.h() as u64 * 4;
+                let size = c.rect.w() as u64 * c.rect.h() as u64 * c.depth.bytes() as u64;
                 while !ready.texs.is_empty() && ready.bytes() + size > PLAY_BUDGET {
                     let Some((d, k)) = ready.texs.iter().enumerate().map(|(k, t)| (far(&t.0), k)).max() else { break };
                     if d <= n {
@@ -388,7 +489,7 @@ impl Canvas {
     }
 
     /// Everything a timeline step may change. Packed copies must be up to date.
-    fn anim_state(&self, pick: impl Fn(&Layer) -> bool) -> AnimState {
+    pub(crate) fn anim_state(&self, pick: impl Fn(&Layer) -> bool) -> AnimState {
         let state = |l: &Layer| TrackState { layer: l.id, track: l.track.clone(), still: l.track.as_ref().and_then(|t| t.live_cel()) };
         AnimState { doc: self.anim.as_deref().cloned(), tracks: self.layers.iter().filter(|l| pick(l)).map(state).collect() }
     }
@@ -408,6 +509,8 @@ impl Canvas {
         s.doc = now.map(|b| *b);
         for t in &mut s.tracks {
             let Some(i) = self.index_of(t.layer) else { continue };
+            // The mask in the texture right now, when it is one of several.
+            let mask = self.layers[i].track.as_ref().and_then(|t| t.mask.as_ref()).map(|m| (m.live, m.live_cel()));
             // The drawing in the texture right now.
             let (id, cel) = match &self.layers[i].track {
                 Some(old) => (old.live, old.live_cel()),
@@ -424,12 +527,14 @@ impl Canvas {
                     // The drawing in the texture stays. What a step did to its pixels has an
                     // op of its own, which may come before or after this one, so its packed
                     // copy is the one from right now and never the one from the step.
-                    let same = new.keys.iter().position(|k| k.id == id).or_else(|| new.keys.iter().position(|k| is(&k.cel)));
-                    if let (Some(k), Some(c)) = (same, &cel) {
-                        new.keys[k].cel = c.clone();
+                    new.adopt(id, cel.as_ref());
+                    if let Some(m) = &mut new.mask {
+                        match &mask {
+                            Some((id, cel)) => m.adopt(*id, cel.as_ref()),
+                            None => m.live = 0,
+                        }
                     }
-                    new.live = same.map_or(0, |k| new.keys[k].id);
-                    new.live_rev = l.rev;
+                    new.fresh(l.rev);
                 }
                 (None, Some(c)) if !is(c) => {
                     l.tex = cel_tex(gpu, c, &mut Vec::new(), |_| {});
@@ -470,6 +575,21 @@ impl Canvas {
         Ok(())
     }
 
+    /// Changes something of the timeline itself as one undo step.
+    pub(crate) fn anim_doc_edit(&mut self, label: &'static str, f: impl FnOnce(&mut Anim)) {
+        let Some(doc) = self.anim.as_mut() else { return };
+        let old = (**doc).clone();
+        f(doc);
+        if **doc != old {
+            self.push_history(label, vec![Op::Anim(AnimState { doc: Some(old), tracks: Vec::new() })]);
+        }
+    }
+
+    /// Whether timeline commands mean the drawings of the active layer's mask.
+    pub fn on_mask_row(&self) -> bool {
+        self.edit_mask && self.active_layer().and_then(|l| l.track.as_ref()).is_some_and(|t| t.mask.is_some())
+    }
+
     /// Runs a timeline command as one undo step. Err says why it cannot be done.
     pub fn anim_cmd(&mut self, gpu: &Gpu, cmd: Cmd) -> Result<(), &'static str> {
         if matches!(cmd, Cmd::Range(..) | Cmd::Fps(_)) {
@@ -484,12 +604,13 @@ impl Canvas {
         };
         let id = self.layers[i].id;
         let still = self.layers[i].track.is_none();
-        if still && self.depth != crate::depth::Depth::U8 {
-            return Err("Animation works in 8 bit. Convert the picture first (Image > Bit depth)");
-        }
-        if still && !matches!(cmd, Cmd::Animate | Cmd::New | Cmd::Duplicate) {
+        if still && !matches!(cmd, Cmd::Animate | Cmd::AnimateMask | Cmd::New | Cmd::Duplicate) {
             return Err(NOT_ANIMATED);
         }
+        if cmd == Cmd::AnimateMask && self.layers[i].mask.is_none() {
+            return Err("The layer has no mask. Add one first (Layer menu)");
+        }
+        let on_mask = self.on_mask_row() && !matches!(cmd, Cmd::Animate | Cmd::AnimateMask);
         if matches!(cmd, Cmd::New | Cmd::Duplicate) && self.anim.as_ref().is_some_and(|a| a.end.max(a.frame) >= MAX_FRAMES) {
             return Err("The animation has reached its longest");
         }
@@ -506,6 +627,9 @@ impl Canvas {
         }
         let others = self.layers.iter().any(|l| l.id != id && l.track.is_some());
         let (Some(doc), Some(t)) = (self.anim.as_mut(), self.layers[i].track.as_mut()) else { return Err(NOT_ANIMATED) };
+        // Masks and motion share the time as other layers do.
+        let others = others || t.motion.is_some() || t.mask.is_some() || doc.more != Extras::default();
+        let t: &mut Track = if on_mask { t.mask.as_mut().ok_or(NOT_ANIMATED)? } else { t };
         // Longer or shorter by `d` frames, together with the drawings that moved. A shared
         // timeline is never cut: it would take frames from the other layers.
         let stretch = |doc: &mut Anim, d: i32| {
@@ -524,6 +648,14 @@ impl Canvas {
                     }
                 }
             }
+            Cmd::AnimateMask => match t.mask {
+                Some(_) => t.mask = None,
+                None => {
+                    let k = Key::new(first, Arc::new(Cel::empty()));
+                    let live = k.id;
+                    t.mask = Some(Box::new(Track::new(vec![k], live)));
+                }
+            },
             Cmd::New | Cmd::Duplicate => {
                 let cel = if cmd == Cmd::New { Arc::new(Cel::empty()) } else { t.keys[k].cel.clone() };
                 let (at, moved) = t.insert(f, cel);
@@ -580,15 +712,17 @@ impl Canvas {
             }
             Cmd::Range(..) | Cmd::Fps(_) => {}
         }
+        self.anim_stash(gpu);
         self.anim_show(gpu, &mut Ready::default(), 0);
         self.push_history(cmd.label(), vec![Op::Anim(before)]);
         Ok(())
     }
 
     /// Changes every drawing of the layers `pick` chooses in the same way (resize, turn,
-    /// apply a mask); `f` gets and returns whole document pictures, one at a time, and the
-    /// width of its result is `w`. The drawing being shown is left to the caller. Returns
-    /// what to add at the end of the history step, None without animation.
+    /// apply a mask); `f` gets and returns whole document pictures in the document's depth,
+    /// one at a time, and the width of its result is `w`. The drawing being shown is left to
+    /// the caller. Returns what to add at the end of the history step, None without
+    /// animation.
     pub(crate) fn anim_map(&mut self, gpu: &mut Gpu, pick: Option<u64>, w: u32, f: &mut dyn FnMut(&mut Gpu, Vec<u8>) -> Vec<u8>) -> Option<Op> {
         if !self.animated() {
             return None;
@@ -608,12 +742,55 @@ impl Canvas {
                     Some(d) => d.1.clone(),
                     None => {
                         let px = f(gpu, k.cel.unpack_doc(dw, dh));
-                        let new = Arc::new(Cel::pack(&px, w, [0, 0]));
+                        let new = Arc::new(Cel::pack_in(self.depth, &px, w, [0, 0]));
                         done.push((k.cel.clone(), new.clone()));
                         new
                     }
                 };
                 k.cel = new;
+            }
+        }
+        Some(Op::Anim(before))
+    }
+
+    /// The part of `anim_map` for animated masks and for motion, after it: `f` gets and
+    /// returns whole masks, `g` changes how things move.
+    pub(crate) fn anim_map_rest(&mut self, [w, h]: [u32; 2], f: &dyn Fn(&[u8]) -> Vec<u8>, g: &dyn Fn(&mut Motion)) {
+        let (dw, dh) = (self.w, self.h);
+        for t in self.layers.iter_mut().filter_map(|l| l.track.as_mut()) {
+            if let Some(m) = &mut t.mask {
+                for k in m.keys.iter_mut().filter(|k| k.id != m.live) {
+                    k.cel = Arc::new(Cel::pack_mask(&f(&k.cel.unpack_mask(dw, dh)), w));
+                }
+            }
+            if let Some(m) = &mut t.motion {
+                g(m);
+            }
+        }
+        if let Some(c) = self.anim.as_mut().and_then(|a| a.more.camera.as_mut()) {
+            g(c);
+            c.round([w as f32 * 0.5, h as f32 * 0.5]);
+        }
+    }
+
+    /// Every drawing not shown right now in another depth.
+    pub(crate) fn anim_in_depth(&mut self, gpu: &Gpu, to: Depth) -> Option<Op> {
+        if !self.animated() {
+            return None;
+        }
+        self.anim_stash(gpu);
+        let before = self.anim_state(|l| l.track.is_some());
+        let mut done: Vec<(Arc<Cel>, Arc<Cel>)> = Vec::new();
+        for t in self.layers.iter_mut().filter_map(|l| l.track.as_mut()) {
+            for k in t.keys.iter_mut().filter(|k| k.id != t.live && !k.cel.rect.is_empty()) {
+                k.cel = match done.iter().find(|d| Arc::ptr_eq(&d.0, &k.cel)) {
+                    Some(d) => d.1.clone(),
+                    None => {
+                        let new = Arc::new(k.cel.in_depth(to));
+                        done.push((k.cel.clone(), new.clone()));
+                        new
+                    }
+                };
             }
         }
         Some(Op::Anim(before))
@@ -624,15 +801,22 @@ impl Canvas {
 pub struct AnimData {
     pub doc: Anim,
     pub tracks: Vec<TrackData>,
+    pub depth: Depth,
 }
 
 pub struct TrackData {
     pub layer: usize,
-    pub keys: Vec<(u32, Arc<Cel>)>,
+    pub keys: Vec<Key>,
     /// Which key's drawing is in the layer's pixels.
     pub live: usize,
     pub onion: bool,
+    /// The mask's drawings and which of them is in the layer's mask.
+    pub mask: Option<(Vec<Key>, usize)>,
+    pub motion: Option<Motion>,
 }
+
+/// Longest name of a drawing, in bytes.
+pub const MAX_NAME: usize = 200;
 
 /// In a file: the drawing is the layer's own picture.
 const IN_LAYER: u32 = u32::MAX;
@@ -641,73 +825,234 @@ impl AnimData {
     pub fn write(&self, out: &mut Vec<u8>) {
         let mut n = |v: u32| out.extend_from_slice(&v.to_le_bytes());
         let d = &self.doc;
-        let [[r0, g0, b0], [r1, g1, b1]] = d.onion.tint;
-        // The layout's number, for later changes.
-        for v in [1, d.fps, d.frame, d.start, d.end, d.looped as u32, d.onion.count[0], d.onion.count[1], d.onion.opacity] {
+        let [[r0, g0, b0], [r1, g1, b1], _] = d.onion.tint;
+        // The layout's number. Drawings of more than 8 bits have one of their own, which
+        // older versions turn down instead of showing noise.
+        if self.depth == Depth::U8 {
+            n(1);
+        } else {
+            n(2);
+            n(self.depth.bits());
+        }
+        for v in [d.fps, d.frame, d.start, d.end, d.looped as u32, d.onion.count[0], d.onion.count[1], d.onion.opacity] {
             n(v);
         }
         n(u32::from_le_bytes([r0, g0, b0, 0]));
         n(u32::from_le_bytes([r1, g1, b1, 0]));
-        // Drawings used by several keys are stored once.
         let mut cels: Vec<&Arc<Cel>> = Vec::new();
         n(self.tracks.len() as u32);
         for t in &self.tracks {
             for v in [t.layer as u32, t.onion as u32, t.keys.len() as u32] {
-                n(v);
+                out.extend_from_slice(&v.to_le_bytes());
             }
-            for (k, (at, c)) in t.keys.iter().enumerate() {
-                n(*at);
-                n(if k == t.live {
-                    IN_LAYER
-                } else {
-                    cels.iter().position(|x| Arc::ptr_eq(x, c)).unwrap_or_else(|| {
-                        cels.push(c);
-                        cels.len() - 1
-                    }) as u32
-                });
+            write_keys(out, &t.keys, t.live, &mut cels);
+        }
+        write_cels(out, &cels);
+    }
+
+    /// Whether there is anything `write` has no place for.
+    pub fn has_more(&self) -> bool {
+        let o = &self.doc.onion;
+        self.doc.more != Extras::default()
+            || (o.tint[2], o.light, o.plain) != (Onion::default().tint[2], Onion::default().light, false)
+            || self.tracks.iter().any(|t| t.mask.is_some() || t.motion.is_some() || t.keys.iter().any(Key::told))
+    }
+
+    /// What came later than the first layout, in a block of its own that older versions
+    /// skip: names and marks, animated masks, motion, camera, light table and sound.
+    pub fn write_more(&self, out: &mut Vec<u8>) {
+        let n = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+        let o = &self.doc.onion;
+        let [r, g, b] = o.tint[2];
+        n(out, 1);
+        n(out, u32::from_le_bytes([r, g, b, o.plain as u8]));
+        n(out, o.light);
+        n(out, self.tracks.len() as u32);
+        let mut cels = Vec::new();
+        for t in &self.tracks {
+            write_notes(out, &t.keys);
+            n(out, t.mask.as_ref().map_or(0, |m| m.0.len() as u32));
+            if let Some((keys, live)) = &t.mask {
+                write_keys(out, keys, *live, &mut cels);
+                write_notes(out, keys);
+            }
+            n(out, t.motion.is_some() as u32);
+            if let Some(m) = &t.motion {
+                m.write(out);
             }
         }
-        n(cels.len() as u32);
-        for c in cels {
-            c.write(out);
+        write_cels(out, &cels);
+        n(out, self.doc.more.camera.is_some() as u32);
+        if let Some(m) = &self.doc.more.camera {
+            m.write(out);
         }
+        n(out, self.doc.more.sound.is_some() as u32);
+        if let Some(s) = &self.doc.more.sound {
+            s.write(out);
+        }
+    }
+
+    /// Adds what `write_more` wrote, or nothing when it is damaged or for another timeline.
+    pub fn read_more(&mut self, b: &mut &[u8], w: u32, h: u32) -> Option<()> {
+        if take_u32(b)? != 1 {
+            return None;
+        }
+        let [r, g, bl, plain] = take_u32(b)?.to_le_bytes();
+        let light = take_u32(b)?.min(100);
+        if take_u32(b)? as usize != self.tracks.len() {
+            return None;
+        }
+        let mut got = Vec::new();
+        for t in &self.tracks {
+            let notes = read_notes(b, t.keys.len())?;
+            let count = take_u32(b)?;
+            let mask = if count == 0 { None } else { Some((read_keys(b, count)?, read_notes(b, count as usize)?)) };
+            let motion = if take_u32(b)? != 0 { Some(Motion::read(b)?) } else { None };
+            got.push((notes, mask, motion));
+        }
+        let cels = read_cels(b, Depth::U8, w.div_ceil(4), h)?;
+        let camera = if take_u32(b)? != 0 { Some(Motion::read(b)?) } else { None };
+        let sound = if take_u32(b)? != 0 { Some(Sound::read(b)?) } else { None };
+        let mut masks = Vec::new();
+        for (_, mask, _) in &mut got {
+            masks.push(match mask.take() {
+                Some((refs, notes)) => {
+                    let (mut keys, live) = keys_of(refs, &cels)?;
+                    note(&mut keys, notes);
+                    Some((keys, live))
+                }
+                None => None,
+            });
+        }
+        // All of it is sound: now it counts.
+        for ((t, (notes, _, motion)), mask) in self.tracks.iter_mut().zip(got).zip(masks) {
+            note(&mut t.keys, notes);
+            (t.mask, t.motion) = (mask, motion);
+        }
+        let o = &mut self.doc.onion;
+        (o.tint[2], o.light, o.plain) = ([r, g, bl], light, plain != 0);
+        self.doc.more = Extras { camera, sound };
+        Some(())
     }
 
     /// None when it is damaged. A layout from a later version counts as damaged too.
     pub fn read(b: &mut &[u8], w: u32, h: u32, layers: usize) -> Option<Self> {
-        if take_u32(b)? != 1 {
-            return None;
-        }
+        let depth = match take_u32(b)? {
+            1 => Depth::U8,
+            2 => Depth::from_bits(take_u32(b)?)?,
+            _ => return None,
+        };
         let mut n = || take_u32(b);
         let (fps, frame, start, end, looped) = (n()?, n()?, n()?, n()?, n()? != 0);
         let count = [n()?, n()?].map(|v| v.min(crate::onion::MAX_SIDE));
         let opacity = n()?.min(100);
-        let tint = [n()?, n()?].map(|v| v.to_le_bytes()).map(|[r, g, b, _]| [r, g, b]);
+        let [before, after] = [n()?, n()?].map(|v| v.to_le_bytes()).map(|[r, g, b, _]| [r, g, b]);
         if fps == 0 || fps > MAX_FPS || start > end || end > MAX_FRAMES || frame > MAX_FRAMES {
             return None;
         }
-        let doc = Anim { fps, frame, start, end, looped, onion: Onion { count, opacity, tint } };
+        let first = Onion::default();
+        let doc = Anim { fps, frame, start, end, looped, onion: Onion { count, opacity, tint: [before, after, first.tint[2]], ..first }, more: Extras::default() };
         let mut refs = Vec::new();
         for _ in 0..n()? {
-            let (layer, onion, keys) = (n()? as usize, n()? != 0, n()?);
-            if layer >= layers || keys == 0 || keys > MAX_FRAMES + 1 {
+            let (layer, onion, keys) = (take_u32(b)? as usize, take_u32(b)? != 0, take_u32(b)?);
+            if layer >= layers {
                 return None;
             }
-            let keys: Vec<(u32, u32)> = (0..keys).map(|_| Some((n()?, n()?))).collect::<Option<_>>()?;
-            if keys.last()?.0 > MAX_FRAMES || keys.windows(2).any(|k| k[0].0 >= k[1].0) {
-                return None;
-            }
-            refs.push((layer, onion, keys));
+            refs.push((layer, onion, read_keys(b, keys)?));
         }
-        let cels: Vec<Arc<Cel>> = (0..n()?).map(|_| Cel::read(b, w, h).map(Arc::new)).collect::<Option<_>>()?;
-        let empty = Arc::new(Cel::empty());
-        let track = |(layer, onion, keys): (usize, bool, Vec<(u32, u32)>)| {
-            let live = keys.iter().position(|k| k.1 == IN_LAYER)?;
-            let cel = |c: u32| if c == IN_LAYER { Some(empty.clone()) } else { cels.get(c as usize).cloned() };
-            let keys = keys.into_iter().map(|(at, c)| Some((at, cel(c)?))).collect::<Option<_>>()?;
-            Some(TrackData { layer, keys, live, onion })
+        let cels = read_cels(b, depth, w, h)?;
+        let track = |(layer, onion, refs)| {
+            let (keys, live) = keys_of(refs, &cels)?;
+            Some(TrackData { layer, keys, live, onion, mask: None, motion: None })
         };
-        Some(Self { doc, tracks: refs.into_iter().map(track).collect::<Option<_>>()? })
+        Some(Self { doc, tracks: refs.into_iter().map(track).collect::<Option<_>>()?, depth })
+    }
+}
+
+impl Key {
+    /// Whether someone wrote something about this drawing.
+    fn told(&self) -> bool {
+        self.name.is_some() || self.mark != 0 || self.lit
+    }
+}
+
+/// Frame and drawing of every key. Drawings used by several keys are stored once.
+fn write_keys<'a>(out: &mut Vec<u8>, keys: &'a [Key], live: usize, cels: &mut Vec<&'a Arc<Cel>>) {
+    for (k, key) in keys.iter().enumerate() {
+        let c = if k == live {
+            IN_LAYER
+        } else {
+            cels.iter().position(|x| Arc::ptr_eq(x, &key.cel)).unwrap_or_else(|| {
+                cels.push(&key.cel);
+                cels.len() - 1
+            }) as u32
+        };
+        out.extend_from_slice(&key.at.to_le_bytes());
+        out.extend_from_slice(&c.to_le_bytes());
+    }
+}
+
+fn read_keys(b: &mut &[u8], n: u32) -> Option<Vec<(u32, u32)>> {
+    if n == 0 || n > MAX_FRAMES + 1 {
+        return None;
+    }
+    let keys: Vec<(u32, u32)> = (0..n).map(|_| Some((take_u32(b)?, take_u32(b)?))).collect::<Option<_>>()?;
+    (keys.last()?.0 <= MAX_FRAMES && keys.windows(2).all(|k| k[0].0 < k[1].0)).then_some(keys)
+}
+
+fn write_cels(out: &mut Vec<u8>, cels: &[&Arc<Cel>]) {
+    out.extend_from_slice(&(cels.len() as u32).to_le_bytes());
+    cels.iter().for_each(|c| c.write(out));
+}
+
+fn read_cels(b: &mut &[u8], depth: Depth, w: u32, h: u32) -> Option<Vec<Arc<Cel>>> {
+    (0..take_u32(b)?).map(|_| Cel::read_in(depth, b, w, h).map(Arc::new)).collect()
+}
+
+/// The keys with their drawings, and which one is in the layer.
+fn keys_of(refs: Vec<(u32, u32)>, cels: &[Arc<Cel>]) -> Option<(Vec<Key>, usize)> {
+    let live = refs.iter().position(|k| k.1 == IN_LAYER)?;
+    let empty = Arc::new(Cel::empty());
+    let cel = |c: u32| if c == IN_LAYER { Some(empty.clone()) } else { cels.get(c as usize).cloned() };
+    Some((refs.into_iter().map(|(at, c)| Some(Key::new(at, cel(c)?))).collect::<Option<_>>()?, live))
+}
+
+type Note = (usize, u8, bool, Option<Arc<str>>);
+
+/// Names, colours and the light table, only of the keys that have any.
+fn write_notes(out: &mut Vec<u8>, keys: &[Key]) {
+    let n = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+    n(out, keys.iter().filter(|k| k.told()).count() as u32);
+    for (i, k) in keys.iter().enumerate().filter(|k| k.1.told()) {
+        let name = k.name.as_deref().unwrap_or("");
+        n(out, i as u32);
+        n(out, k.mark as u32 | (k.lit as u32) << 8);
+        n(out, name.len() as u32);
+        out.extend_from_slice(name.as_bytes());
+    }
+}
+
+fn read_notes(b: &mut &[u8], keys: usize) -> Option<Vec<Note>> {
+    let n = take_u32(b)? as usize;
+    if n > keys {
+        return None;
+    }
+    let one = |_| {
+        let (i, m, len) = (take_u32(b)? as usize, take_u32(b)?, take_u32(b)? as usize);
+        if i >= keys || len > MAX_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(take(b, len)?).ok()?;
+        Some((i, (m as u8).min(crate::frameops::MARKS as u8), m & 256 != 0, (!name.is_empty()).then(|| name.into())))
+    };
+    (0..n).map(one).collect()
+}
+
+fn note(keys: &mut [Key], notes: Vec<Note>) {
+    for (i, mark, lit, name) in notes {
+        if let Some(k) = keys.get_mut(i) {
+            (k.mark, k.lit, k.name) = (mark, lit, name);
+        }
     }
 }
 
@@ -715,21 +1060,27 @@ impl Canvas {
     /// The timeline for a file. The drawing being worked on is in the layer's own pixels.
     pub fn anim_data(&self) -> Option<AnimData> {
         let doc = self.anim.as_deref().filter(|_| self.animated())?.clone();
+        let live = |t: &Track| t.keys.iter().position(|k| k.id == t.live).unwrap_or(0);
         let track = |(layer, l): (usize, &Layer)| {
             let t = l.track.as_ref()?;
-            let live = t.keys.iter().position(|k| k.id == t.live).unwrap_or(0);
-            Some(TrackData { layer, keys: t.keys.iter().map(|k| (k.at, k.cel.clone())).collect(), live, onion: t.onion })
+            let mask = t.mask.as_ref().filter(|_| l.mask.is_some()).map(|m| (m.keys.clone(), live(m)));
+            Some(TrackData { layer, keys: t.keys.clone(), live: live(t), onion: t.onion, mask, motion: t.motion.as_deref().cloned() })
         };
-        Some(AnimData { doc, tracks: self.layers.iter().enumerate().filter_map(track).collect() })
+        Some(AnimData { doc, tracks: self.layers.iter().enumerate().filter_map(track).collect(), depth: self.depth })
     }
 
     /// Takes over a timeline read from a file, after the layers are in place.
     pub fn set_anim_data(&mut self, gpu: &Gpu, data: AnimData) {
         for t in data.tracks {
             let Some(l) = self.layers.get_mut(t.layer).filter(|l| l.pixels() && l.source.is_none()) else { continue };
-            let keys: Vec<Key> = t.keys.into_iter().map(|(at, c)| Key::new(at, c)).collect();
+            let mut keys = t.keys;
+            // A picture too deep for this graphics card opened in another depth.
+            if data.depth != self.depth {
+                keys.iter_mut().filter(|k| !k.cel.rect.is_empty()).for_each(|k| k.cel = Arc::new(k.cel.in_depth(self.depth)));
+            }
             let Some(live) = keys.get(t.live).map(|k| k.id) else { continue };
-            l.track = Some(Box::new(Track { onion: t.onion, ..Track::new(keys, live) }));
+            let mask = t.mask.filter(|_| l.mask.is_some()).and_then(|(keys, live)| keys.get(live).map(|k| k.id).map(|id| Box::new(Track::new(keys, id))));
+            l.track = Some(Box::new(Track { onion: t.onion, mask, motion: t.motion.map(Box::new), ..Track::new(keys, live) }));
         }
         if self.layers.iter().any(|l| l.track.is_some()) {
             let f = data.doc.frame;
@@ -755,17 +1106,50 @@ mod tests {
     #[test]
     fn files_keep_the_timeline() {
         let shared = Arc::new(Cel::pack(&[255; 4 * 4 * 3], 4, [2, 1]));
-        let track = TrackData { layer: 1, live: 1, onion: true, keys: vec![(0, shared.clone()), (2, Arc::new(Cel::empty())), (7, shared.clone())] };
-        let doc = Anim { fps: 24, frame: 3, start: 1, end: 9, looped: false, onion: Onion { count: [3, 0], opacity: 25, tint: [[1, 2, 3], [4, 5, 6]] } };
+        let keys = || vec![Key::new(0, shared.clone()), Key::new(2, Arc::new(Cel::empty())), Key::new(7, shared.clone())];
+        let plain = || TrackData { layer: 1, live: 1, onion: true, keys: keys(), mask: None, motion: None };
+        let onion = Onion { count: [3, 0], opacity: 25, tint: [[1, 2, 3], [4, 5, 6], Onion::default().tint[2]], ..Default::default() };
+        let doc = Anim { fps: 24, frame: 3, start: 1, end: 9, looped: false, onion, more: Extras::default() };
         let mut b = Vec::new();
-        AnimData { doc: doc.clone(), tracks: vec![track] }.write(&mut b);
+        let data = AnimData { doc: doc.clone(), tracks: vec![plain()], depth: Depth::U8 };
+        assert!(!data.has_more());
+        data.write(&mut b);
         let back = AnimData::read(&mut b.as_slice(), 10, 10, 2).unwrap();
         assert_eq!(back.doc, doc);
         let t = &back.tracks[0];
         assert_eq!((t.layer, t.live, t.onion), (1, 1, true));
-        assert_eq!(t.keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 2, 7]);
-        assert!(Arc::ptr_eq(&t.keys[0].1, &t.keys[2].1));
-        assert_eq!(t.keys[0].1.unpack_doc(10, 10), shared.unpack_doc(10, 10));
+        assert_eq!(t.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [0, 2, 7]);
+        assert!(Arc::ptr_eq(&t.keys[0].cel, &t.keys[2].cel));
+        assert_eq!(t.keys[0].cel.unpack_doc(10, 10), shared.unpack_doc(10, 10));
+        // Everything that came later sits in a block of its own.
+        let mut full = plain();
+        full.keys[2].name = Some("Sprung \u{e4}".into());
+        full.keys[0].mark = 3;
+        full.keys[1].lit = true;
+        let masks = vec![Key::new(0, Arc::new(Cel::pack_mask(&[9; 100], 10))), Key::new(4, Arc::new(Cel::empty()))];
+        full.mask = Some((masks, 1));
+        full.motion = Some(Motion::new(3, [5.0, 5.0]));
+        let mut doc = doc;
+        doc.onion.light = 70;
+        doc.more = Extras { camera: Some(Motion::new(1, [2.0, 2.0])), sound: Some(Sound::new("a.wav".into())) };
+        let data = AnimData { doc: doc.clone(), tracks: vec![full], depth: Depth::U8 };
+        assert!(data.has_more());
+        let (mut first, mut more) = (Vec::new(), Vec::new());
+        data.write(&mut first);
+        data.write_more(&mut more);
+        let mut got = AnimData::read(&mut first.as_slice(), 10, 10, 2).unwrap();
+        got.read_more(&mut more.as_slice(), 10, 10).unwrap();
+        assert_eq!((got.doc.onion, &got.doc.more.sound), (doc.onion, &doc.more.sound));
+        assert_eq!(got.doc.more.camera.map(|m| (m.keys[0].at, m.pivot)), Some((1, [2.0, 2.0])));
+        let t = &got.tracks[0];
+        assert_eq!(t.keys.iter().map(|k| (k.mark, k.lit, k.name.as_deref())).collect::<Vec<_>>(), [(3, false, None), (0, true, None), (0, false, Some("Sprung \u{e4}"))]);
+        let (m, live) = t.mask.as_ref().unwrap();
+        assert_eq!((m.len(), *live, m[0].cel.unpack_mask(10, 10)), (2, 1, vec![9; 100]));
+        assert_eq!(t.motion.as_ref().map(|m| m.keys[0].at), Some(3));
+        for cut in 0..more.len() {
+            let mut got = AnimData::read(&mut first.as_slice(), 10, 10, 2).unwrap();
+            assert!(got.read_more(&mut &more[..cut], 10, 10).is_none() && got.tracks[0].mask.is_none(), "cut at {cut}");
+        }
         // Damaged: a layer that is not there, a drawing outside the picture, a cut end.
         assert!(AnimData::read(&mut b.as_slice(), 10, 10, 1).is_none());
         assert!(AnimData::read(&mut b.as_slice(), 4, 10, 2).is_none());

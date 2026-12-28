@@ -66,6 +66,7 @@ pub fn commands() -> Vec<Cmd> {
     use crate::anim::Cmd as Frame;
     use crate::selcmd::Act as Sel;
     use crate::{canvas::XMode, xformui::Act as Xf};
+    use crate::frameops::Edit;
     use crate::timeline::Act as Do;
     use crate::pathui::Cmd as Shape;
     let t = |a| Act(A::Time(a));
@@ -82,6 +83,7 @@ pub fn commands() -> Vec<Cmd> {
         c("export_jpeg", "File", "Export JPEG", "Ctrl+Alt+Shift+S", "=", Act(A::ExportJpeg)),
         c("export_psd", "File", "Export Photoshop PSD", "", "=", Act(A::ExportPsd)),
         c("export_frames", "File", "Export animation", "", "", Act(A::ExportFrames)),
+        c("import_frames", "File", "Import animation", "", "", Act(A::ImportFrames)),
         c("lapse_record", "File", "Start or stop recording the time lapse", "", "", Act(A::LapseRecord)),
         c("lapse_export", "File", "Export time lapse", "", "", Act(A::LapseExport)),
         c("export_ora", "File", "Export OpenRaster ORA", "", "", Act(A::ExportOra)),
@@ -400,6 +402,26 @@ pub fn commands() -> Vec<Cmd> {
         c("anim_later", "Animation", "Move frame later", "Ctrl+Shift+Right", "=", t(Do::Cmd(Frame::Swap(true)))),
         c("anim_onion", "Animation", "Onion skin of the layer", "Shift+F9", "=", t(Do::Onion)),
         c("anim_layer", "Animation", "Animate the layer, or stop animating it", "", "=", t(Do::Cmd(Frame::Animate))),
+        c("anim_mask", "Animation", "Animate the mask, or stop animating it", "", "=", t(Do::Cmd(Frame::AnimateMask))),
+        c("anim_copy", "Animation", "Copy frames", "", "=", t(Do::Copy)),
+        c("anim_cut", "Animation", "Cut frames", "", "=", t(Do::Cut)),
+        c("anim_paste", "Animation", "Paste frames", "", "=", t(Do::Paste)),
+        c("anim_pick_row", "Animation", "Select all frames of the layer", "", "=", t(Do::PickAll(false))),
+        c("anim_pick_all", "Animation", "Select all frames", "", "=", t(Do::PickAll(true))),
+        c("anim_reverse", "Animation", "Reverse the selected frames", "", "=", t(Do::Edit(Edit::Reverse))),
+        c("anim_sel_delete", "Animation", "Delete the selected frames", "", "=", t(Do::Edit(Edit::Delete(false)))),
+        c("anim_sel_close", "Animation", "Delete the selected frames and close the gap", "", "=", t(Do::Edit(Edit::Delete(true)))),
+        c("anim_sel_left", "Animation", "Move the selected frames to the left", "", "=", t(Do::Edit(Edit::Move(-1)))),
+        c("anim_sel_right", "Animation", "Move the selected frames to the right", "", "=", t(Do::Edit(Edit::Move(1)))),
+        c("anim_sel_longer", "Animation", "Hold the selected frames longer", "", "=", t(Do::Edit(Edit::HoldBy(1)))),
+        c("anim_sel_shorter", "Animation", "Hold the selected frames shorter", "", "=", t(Do::Edit(Edit::HoldBy(-1)))),
+        c("anim_name", "Animation", "Name frames", "", "=", t(Do::Name)),
+        c("anim_lit", "Animation", "Light table for the selected frames", "", "=", t(Do::Edit(Edit::Lit))),
+        c("anim_keyframe", "Animation", "Keyframe for motion, or take it away", "", "=", t(Do::Keyframe)),
+        c("anim_motion", "Animation", "Show motion, or layers as they were painted", "", "=", t(Do::ShowMotion)),
+        c("anim_camera", "Animation", "Add or delete the camera", "", "=", t(Do::Camera)),
+        c("anim_sound", "Animation", "Sound file", "", "=", t(Do::Sound)),
+        c("anim_mute", "Animation", "Mute the sound", "", "=", t(Do::Mute)),
         c("help_keys", "Help", "Shortcuts and tablet setup", "F1", "=", Act(A::Shortcuts)),
         c("about", "Help", "About Fude", "", "=", Act(A::About)),
     ]

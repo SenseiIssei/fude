@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::anim::cel_tex;
 use crate::canvas::{Canvas, IRect};
+use crate::depth::Depth;
 use crate::gpu::{Gpu, Tex};
 use crate::pack::Cel;
 
@@ -24,13 +25,17 @@ pub struct Onion {
     pub count: [u32; 2],
     /// Of the nearest drawing, in percent; those further away get fainter.
     pub opacity: u32,
-    /// Colours for before and after.
-    pub tint: [[u8; 3]; 2],
+    /// Colours for before, after and the light table.
+    pub tint: [[u8; 3]; 3],
+    /// Opacity of the drawings on the light table in percent, 0 for none.
+    pub light: u32,
+    /// They keep their own colours.
+    pub plain: bool,
 }
 
 impl Default for Onion {
     fn default() -> Self {
-        Self { count: [2, 1], opacity: 40, tint: [[225, 60, 50], [40, 130, 230]] }
+        Self { count: [2, 1], opacity: 40, tint: [[225, 60, 50], [40, 130, 230], [60, 170, 80]], light: 40, plain: false }
     }
 }
 
@@ -45,10 +50,14 @@ impl Onion {
 struct Skin {
     layer: u64,
     cel: Arc<Cel>,
-    tint: [u8; 3],
+    /// None for its own colours.
+    tint: Option<[u8; 3]>,
     opacity: f32,
     tex: Tex,
 }
+
+/// A skin to be shown: layer, drawing, tint and opacity.
+type Want = (u64, Arc<Cel>, Option<[u8; 3]>, f32);
 
 #[derive(Default)]
 pub struct Skins {
@@ -92,7 +101,7 @@ impl Skins {
 
 impl Canvas {
     /// The drawings to show as skins: layer, drawing, tint and opacity, nearest first.
-    fn wanted_skins(&self) -> Vec<(u64, Arc<Cel>, [u8; 3], f32)> {
+    fn wanted_skins(&self) -> Vec<Want> {
         let mut out = Vec::new();
         let Some(a) = self.anim.as_deref().filter(|_| !self.skins.paused) else { return out };
         let o = a.onion;
@@ -111,8 +120,20 @@ impl Canvas {
                     let size = c.rect.w() as u64 * c.rect.h() as u64 * 4;
                     if d == 1 || size <= room {
                         room = room.saturating_sub(size);
-                        out.push((l.id, c.clone(), o.tint[side], o.fade(side, d)));
+                        out.push((l.id, c.clone(), Some(o.tint[side]), o.fade(side, d)));
                     }
+                }
+            }
+        }
+        // The light table: chosen drawings, wherever the playhead is.
+        for l in self.layers.iter().filter(|l| l.visible && o.light > 0) {
+            let Some(t) = &l.track else { continue };
+            let shown = t.keys[t.index_at(a.frame)].id;
+            for k in t.keys.iter().filter(|k| k.lit && k.id != shown && !k.cel.rect.is_empty()) {
+                let size = k.cel.rect.w() as u64 * k.cel.rect.h() as u64 * 4;
+                if size <= room {
+                    room -= size;
+                    out.push((l.id, k.cel.clone(), (!o.plain).then_some(o.tint[2]), o.light as f32 / 100.0));
                 }
             }
         }
@@ -125,7 +146,7 @@ impl Canvas {
             return;
         }
         let want = self.wanted_skins();
-        let same = |s: &Skin, w: &(u64, Arc<Cel>, [u8; 3], f32)| s.layer == w.0 && Arc::ptr_eq(&s.cel, &w.1) && s.tint == w.2 && s.opacity == w.3;
+        let same = |s: &Skin, w: &Want| s.layer == w.0 && Arc::ptr_eq(&s.cel, &w.1) && s.tint == w.2 && s.opacity == w.3;
         if want.len() == self.skins.list.len() && self.skins.list.iter().zip(&want).all(|(s, w)| same(s, w)) {
             return;
         }
@@ -136,7 +157,15 @@ impl Canvas {
             dirty.push(cel.rect);
             let tex = match old.iter().position(|s| Arc::ptr_eq(&s.cel, &cel) && s.tint == color) {
                 Some(k) => old.swap_remove(k).tex,
-                None => cel_tex(gpu, &cel, &mut buf, |px| tint(px, color)),
+                None => {
+                    // 8 bit are plenty for a guide.
+                    let flat = (cel.depth != Depth::U8).then(|| cel.in_depth(Depth::U8));
+                    cel_tex(gpu, flat.as_ref().unwrap_or(&cel), &mut buf, |px| {
+                        if let Some(c) = color {
+                            tint(px, c);
+                        }
+                    })
+                }
             };
             self.skins.list.push(Skin { layer, cel, tint: color, opacity, tex });
         }

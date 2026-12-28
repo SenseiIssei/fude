@@ -370,14 +370,35 @@ impl App {
             &format!("Image, Bit depth: 8 to 16 to 32 bit, a stroke, three undos and redos, and back to 8 bit ({up} {float} {undone} {redone} {down})"),
         );
 
-        // Animation stays at 8 bit, both ways round.
-        menu(self, Depth::U16);
-        let no = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_err() && !self.canvas.animated();
+        // Drawings of an animation change along, all of them.
+        let paint = |app: &mut App, c: [f32; 3]| app.fill_rect([10.0, 10.0], [40.0, 40.0], c);
+        self.new_document(64, 64, None);
+        self.test_frame();
         menu(self, Depth::U8);
-        let yes = self.canvas.anim_cmd(&self.gpu, crate::anim::Cmd::Animate).is_ok() && self.canvas.animated();
-        menu(self, Depth::U16);
-        let kept = self.canvas.depth == Depth::U8 && self.status_text().contains("Animation");
-        check(r, no && yes && kept, &format!("animated layers stay at 8 bit, with a word why ({})", self.status_text()));
+        self.cmd(crate::anim::Cmd::Animate);
+        paint(self, [0.5, 0.25, 0.75]);
+        self.cmd(crate::anim::Cmd::New);
+        paint(self, [0.2, 0.4, 0.6]);
+        let eight = self.frames_seen();
+        let kinds = |app: &App| app.canvas.layers.iter().filter_map(|l| l.track.as_ref()).flat_map(|t| t.keys.iter()).filter(|k| !k.cel.rect.is_empty()).map(|k| k.cel.depth).collect::<Vec<_>>();
+        let mut bad = Vec::new();
+        let mut look = |app: &mut App, d: Depth, way: &str| {
+            // Going over the frames packs the one that was on screen, too.
+            let seen = app.frames_seen();
+            let off = seen.iter().zip(&eight).map(|(a, b)| super::styles::biggest_diff(a, b)).max().unwrap_or(255);
+            if app.canvas.depth != d || kinds(app) != [d; 2] || seen.len() != eight.len() || off > 1 {
+                bad.push(format!("{way} {d:?}: {:?}, drawings {:?}, off by {off}", app.canvas.depth, kinds(app)));
+            }
+        };
+        for d in [Depth::U16, Depth::F32, Depth::U8] {
+            menu(self, d);
+            look(self, d, "to");
+        }
+        for d in [Depth::F32, Depth::U16, Depth::U8] {
+            self.act(Action::Undo);
+            look(self, d, "back to");
+        }
+        check(r, bad.is_empty(), &format!("the drawings of an animation change their depth with the document ({bad:?})"));
 
         // The dialog. Files of 8 bit documents stay readable for older versions.
         self.new_document_in(64, 64, None, Depth::U8);

@@ -38,14 +38,16 @@ impl App {
             Dialog::Proof(p) => keep = self.proof_dialog(ctx, p),
             Dialog::Press(p) => keep = self.press_dialog(ctx, p),
             Dialog::NewDoc { w, h, bg, depth, prof } => keep = self.new_doc_dialog(ctx, w, h, bg, depth, prof),
-            Dialog::ExportFrames { kind, pct, secs } => match modal(ctx, "exportframes", if secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, kind, pct, secs)) {
+            Dialog::ExportFrames(c) => match modal(ctx, "exportframes", if c.secs.is_some() { "Export time lapse" } else { "Export animation" }, 340.0, |ui| self.export_body(ui, c)) {
                 Some(true) => {
-                    self.export_frames(*kind, *pct, *secs);
+                    self.export_frames((**c).clone());
                     keep = !self.exporting();
                 }
                 Some(false) => keep = false,
                 None => {}
             },
+            Dialog::ImportFrames => keep = modal(ctx, "importframes", "Import animation", 300.0, |ui| self.import_body(ui)),
+            Dialog::FrameName { name } => keep = self.frame_name_dialog(ctx, name),
             Dialog::SaveWorkspace { name } => keep = self.save_workspace_dialog(ctx, name),
             Dialog::Levels { v, hist } => keep = self.levels_dialog(ctx, v, hist, &mut preview),
             Dialog::Tint(a) => keep = self.tint_dialog(ctx, a, &mut preview),
@@ -328,6 +330,24 @@ impl App {
     }
 
     /// Name for the current dock layout.
+    fn frame_name_dialog(&mut self, ctx: &egui::Context, name: &mut String) -> bool {
+        let many = self.timeline.picks.len() > 1;
+        let b = modal(ctx, "framename", if many { "Name frames" } else { "Name frame" }, 300.0, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(6.0, 4.0)));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !r.has_focus() && !enter {
+                r.request_focus();
+            }
+            theme::hint(ui, if many { "Each one gets a number behind the name. Empty takes the names away." } else { "Empty takes the name away." });
+            let b = theme::footer(ui, "Name", Some("Cancel"), &[]);
+            if enter { Btn::Primary } else { b }
+        });
+        if b == Btn::Primary {
+            self.canvas.anim_name(&self.gpu, name, &self.timeline.picks);
+        }
+        !matches!(b, Btn::Primary | Btn::Cancel)
+    }
+
     fn save_workspace_dialog(&mut self, ctx: &egui::Context, name: &mut String) -> bool {
         let mut keep = true;
         let saved = crate::ui::Dock::saved_names(&self.settings);

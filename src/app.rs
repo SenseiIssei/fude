@@ -252,6 +252,7 @@ pub struct App {
     needs_fit: bool,
     pub timeline: crate::timeline::Timeline,
     pub(crate) frame_export: Option<crate::frames::Export>,
+    pub(crate) anim_import: Option<crate::animin::Import>,
 }
 
 impl App {
@@ -484,6 +485,7 @@ impl App {
             needs_fit: true,
             timeline: crate::timeline::Timeline::new(settings.usize("timeline", 0) == 1),
             frame_export: None,
+            anim_import: None,
             settings,
             gpu,
         }

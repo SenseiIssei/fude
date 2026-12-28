@@ -651,11 +651,9 @@ impl App {
         let ok = moved == [was[0] + 20.0, was[1] + 5.0] && turned == [200.0 - moved[0], 140.0 - moved[1]] && at(self) == was;
         check(r, ok, &format!("seams: assistants follow the picture and undo ({was:?}, {moved:?}, {turned:?})"));
 
-        // Merging never drops the other frames of a layer without a word. Only 8 bit
-        // documents have frames.
+        // Merging never drops the other frames of a layer without a word.
         let mut bad = Vec::new();
-        let merges = if self.canvas.depth == crate::depth::Depth::U8 { 3 } else { 0 };
-        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown].into_iter().take(merges) {
+        for a in [Action::MergeVisible, Action::FlattenImage, Action::MergeDown] {
             self.page(160, 120);
             self.seam_layer("animated", dir);
             self.act(Action::GroupLayer);
@@ -1228,7 +1226,7 @@ impl App {
                 bad.push(format!("{round} time: {d} ({})", self.status));
             }
         }
-        check(r, bad.is_empty() && self.canvas.animated() == (self.canvas.depth == crate::depth::Depth::U8), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
+        check(r, bad.is_empty() && self.canvas.animated(), &format!("seams: a file with {kinds} layers of every kind, styles, masks, groups, frames, guides, profile and recording opens as it was, twice ({bad:?})"));
 
         // What belongs to one document does not show up in the next.
         self.canvas.aids.guides = vec![(true, 20.0)];
@@ -1266,9 +1264,11 @@ impl App {
         let ok = left.iter().all(|l| l.1 == 0) && left[3].0 <= left[1].0 + 64 && self.files.is_none();
         check(r, ok, &format!("seams: closing a document gives its memory back ({} KB open; after closing KB on the card, things kept, MB private: {left:?})", full >> 10));
 
-        // Deleted animated layers count towards the history limit with their drawings.
+        // Deleted animated layers count towards the history limit with their drawings. The
+        // newest step always stays, so the limit has room for one in every depth.
         self.page(400, 300);
-        self.canvas.undo_budget = 4 << 20;
+        let limit = (self.canvas.depth.bits() as u64 / 8) << 22;
+        self.canvas.undo_budget = limit;
         let mut most = 0;
         for k in 0..12u32 {
             self.act(Action::NewLayer);
@@ -1295,7 +1295,7 @@ impl App {
                 .sum();
             most = most.max(held);
         }
-        check(r, most <= 5 << 20, &format!("seams: deleted animated layers stay within the history limit of 4 MB ({} KB)", most >> 10));
+        check(r, most > 0 && most <= limit, &format!("seams: deleted animated layers stay within the history limit of {} MB ({} KB)", limit >> 20, most >> 10));
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
     }
 }

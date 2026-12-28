@@ -28,10 +28,17 @@ impl Canvas {
         self.undo.push(HistoryEntry { label, ops, frame, stroke });
         self.modified = true;
         self.revision += 1;
-        let mut total: u64 = self.undo.iter().flat_map(|e| e.ops.iter()).map(|o| o.bytes()).sum();
-        while self.undo.len() > 1 && (total > self.undo_budget || self.undo.len() > UNDO_STEPS) {
-            let e = self.undo.remove(0);
-            total -= e.ops.iter().map(|o| o.bytes()).sum::<u64>();
+        let bytes = |e: &HistoryEntry| e.ops.iter().map(|o| o.bytes()).sum::<u64>();
+        // Counted again after dropping steps: what they shared with the rest now counts there.
+        loop {
+            let mut total: u64 = self.undo.iter().map(bytes).sum();
+            let full = self.undo.len();
+            while self.undo.len() > 1 && (total > self.undo_budget || self.undo.len() > UNDO_STEPS) {
+                total = total.saturating_sub(bytes(&self.undo.remove(0)));
+            }
+            if self.undo.len() == full {
+                break;
+            }
         }
     }
 

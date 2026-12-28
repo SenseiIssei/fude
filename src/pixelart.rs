@@ -9,8 +9,8 @@ use crate::canvas::Sampling;
 use crate::gpu::StampInstance;
 
 /// `StampInstance::hardness` of a dab made of whole pixels: a disc or a square.
-pub const DISC: f32 = 2.0;
-pub const SQUARE: f32 = 3.0;
+pub const DISC: f32 = 4.0;
+pub const SQUARE: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Dot {

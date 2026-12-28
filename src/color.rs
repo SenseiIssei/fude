@@ -65,12 +65,12 @@ impl Canvas {
         let t = Transform::new(&icc::or_srgb(&self.profile), &icc::or_srgb(&p), intent, bpc)?;
         let mut ops = Vec::new();
         // The drawings of an animation that are not shown right now.
-        let w = self.w;
+        let (w, depth) = (self.w, self.depth);
         let frames = if t.is_identity() {
             None
         } else {
             self.anim_map(gpu, None, w, &mut |_, mut px| {
-                t.premul8(&mut px);
+                t.premul(depth, &mut px);
                 px
             })
         };

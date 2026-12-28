@@ -71,6 +71,7 @@ impl App {
         if !self.home {
             self.symmetry_guides(&painter, &to);
             self.content_fill_guides(&painter, &to);
+            self.camera_guide(&painter, &to);
         }
         let z = self.view.zoom / ppp;
 

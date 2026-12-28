@@ -67,7 +67,7 @@ pub struct Canvas {
     /// Helper textures of filter layers (fxlayer.rs), let go when nothing happens.
     pub(crate) fx_tmp: std::cell::RefCell<Option<crate::fxlayer::LayerTmp>>,
     /// The layer whose preview or adjustment is taken away for a look.
-    before: Option<u64>,
+    pub(crate) before: Option<u64>,
     pub lut: Option<Tex>,
     pub(crate) mask: Tex,
     pub sel: Option<Selection>,
@@ -121,6 +121,8 @@ pub struct Canvas {
     /// Kept states of the layer list (canvas/comps.rs).
     pub comps: Vec<comps::Comp>,
     pub skins: crate::onion::Skins,
+    /// Layers moved by keyframes, as the frame shown has them (posed.rs).
+    pub posed: crate::posed::PosedSet,
     /// The time lapse being recorded (lapse.rs).
     pub lapse: Option<Box<crate::lapse::Rec>>,
 }
@@ -196,6 +198,7 @@ impl Canvas {
             steps_total: 0,
             anim: None,
             skins: Default::default(),
+            posed: Default::default(),
             lapse: None,
         };
         match background {
