@@ -231,7 +231,7 @@ impl crate::app::App {
         use crate::app::Tool as T;
         let ok = match tool {
             T::Brush => !self.brush.smudge,
-            T::Eraser | T::RectSel | T::EllipseSel | T::Lasso | T::PolyLasso | T::Wand | T::Picker | T::Hand | T::Zoom | T::Rotate => true,
+            T::Eraser | T::RectSel | T::EllipseSel | T::Lasso | T::PolyLasso | T::MagLasso | T::Wand | T::SelBrush | T::Picker | T::Hand | T::Zoom | T::Rotate => true,
             _ => false,
         };
         if !ok {

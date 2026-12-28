@@ -322,6 +322,7 @@ mod imp {
         static RECTS: RefCell<Vec<(HANDLE, RECT, RECT)>> = const { RefCell::new(Vec::new()) };
         static HIST: RefCell<Vec<POINTER_PEN_INFO>> = RefCell::new(Vec::with_capacity(64));
         static SEEN: Cell<bool> = const { Cell::new(false) };
+        static NEAR: Cell<Option<Instant>> = const { Cell::new(None) };
         static ROT180: Cell<bool> = const { Cell::new(false) };
         static HWND_: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
         static WANT_TAB: Cell<bool> = const { Cell::new(true) };
@@ -400,6 +401,7 @@ mod imp {
 
     /// Feeds a synthetic event through the same queue (self test).
     pub fn inject(e: PenEvent) {
+        NEAR.set(Some(Instant::now()));
         QUEUE.with(|q| q.borrow_mut().push(e));
     }
 
@@ -458,6 +460,11 @@ mod imp {
 
     pub fn seen() -> bool {
         SEEN.with(|c| c.get())
+    }
+
+    /// The pen touches or hovers, or did a moment ago (a hand comes down with it).
+    pub fn near() -> bool {
+        NEAR.get().is_some_and(|t| t.elapsed() < Duration::from_millis(500))
     }
 
     fn wake() {
@@ -818,6 +825,9 @@ mod imp {
         let mut pushed = false;
         loop {
             let n = unsafe { (t.api.packets_get)(t.ctx, buf.len() as i32, buf.as_mut_ptr().cast()) }.max(0) as usize;
+            if n > 0 {
+                NEAR.set(Some(Instant::now()));
+            }
             let base = buf.as_ptr().cast::<u8>();
             for i in 0..n.min(buf.len()) {
                 // Packets sit `stride` bytes apart. The read stays inside `buf` because the
@@ -969,6 +979,7 @@ mod imp {
                     return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 }
                 SEEN.with(|c| c.set(true));
+                NEAR.set(Some(Instant::now()));
                 load_step(crate::penload::Ev::PenSeen);
                 let mut info: POINTER_PEN_INFO = unsafe { std::mem::zeroed() };
                 if unsafe { GetPointerPenInfo(pid, &mut info) } == 0 {
@@ -1085,6 +1096,9 @@ mod imp {
     }
     pub fn set_rotate180(_on: bool) {}
     pub fn inject(_e: PenEvent) {}
+    pub fn near() -> bool {
+        false
+    }
     pub fn set_wintab(_on: bool) -> bool {
         false
     }
@@ -1102,7 +1116,7 @@ mod imp {
     }
 }
 
-pub use imp::{drain, inject, install, seen, set_rotate180};
+pub use imp::{drain, inject, install, near, seen, set_rotate180};
 // For the app's settings; Wintab is on by default until the app calls these.
 #[allow(unused_imports)]
 pub use imp::{ink_has_pen, set_wintab, wintab_in_process, wintab_info, wintab_waiting};

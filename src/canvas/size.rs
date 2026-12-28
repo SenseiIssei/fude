@@ -6,7 +6,7 @@ use crate::gpu::{self, Gpu, Tex};
 use super::{Canvas, IRect, Op};
 
 /// A copy of `src` for a document of another size: moved by `offset`, or scaled without one.
-fn resized(gpu: &mut Gpu, src: &Tex, w: u32, h: u32, offset: Option<[i32; 2]>) -> Tex {
+fn resized(gpu: &mut Gpu, src: &Tex, w: u32, h: u32, offset: Option<[i32; 2]>, way: super::Sampling) -> Tex {
     let (ow, oh) = (src.w, src.h);
     let depth = Depth::of(src.format);
     let tex = Tex::layer(&gpu.device, "layer", w, h, depth);
@@ -21,12 +21,13 @@ fn resized(gpu: &mut Gpu, src: &Tex, w: u32, h: u32, offset: Option<[i32; 2]>) -
             }
         }
         None => {
-            let u = gpu::XformUniform::affine(
+            let mut u = gpu::XformUniform::affine(
                 [ow as f32 / w as f32, 0.0, 0.0, oh as f32 / h as f32],
                 [w as f32 * 0.5, h as f32 * 0.5],
                 [ow as f32, oh as f32],
                 false,
             );
+            (u.way, u.open) = (way as u32, (depth == Depth::F32) as u32);
             let off = gpu.arena.push(&u);
             let view = &src.view;
             let bind = gpu.pair_bind::<gpu::XformUniform>(view, view);
@@ -73,6 +74,7 @@ impl Canvas {
         self.fx_tmp.take();
         self.before = None;
         self.lut = None;
+        self.film = None;
         self.xform = None;
         self.xform_due = false;
         self.grad = None;
@@ -91,10 +93,11 @@ impl Canvas {
             return;
         }
         let (ow, oh) = (self.w, self.h);
+        let way = self.sampling;
         let frames = self.anim_map(gpu, None, w, &mut |gpu, px| {
             let src = Tex::layer(&gpu.device, "layer", ow, oh, Depth::U8);
             gpu.write_rgba(&src.texture, 0, 0, ow, oh, &px, 4);
-            let tex = resized(gpu, &src, w, h, offset);
+            let tex = resized(gpu, &src, w, h, offset, way);
             gpu.read_rgba(&tex.texture, 0, 0, w, h)
         });
         let mut old = Vec::with_capacity(self.layers.len());
@@ -102,16 +105,14 @@ impl Canvas {
             if !self.layers[i].pixels() {
                 continue;
             }
-            let tex = resized(gpu, &self.layers[i].tex, w, h, offset);
+            let tex = resized(gpu, &self.layers[i].tex, w, h, offset, way);
             let l = &mut self.layers[i];
             old.push((l.id, std::mem::replace(&mut l.tex, tex)));
             l.rev += 1;
         }
         // Masks: one byte per pixel, resized on the CPU.
-        let mut old_masks = Vec::new();
-        for i in 0..self.layers.len() {
-            let Some(src) = self.read_mask(gpu, i) else { continue };
-            let px = match offset {
+        let fit = |src: &[u8]| -> Vec<u8> {
+            match offset {
                 Some([dx, dy]) => {
                     let mut out = vec![0u8; (w * h) as usize];
                     for y in 0..h as i32 {
@@ -128,8 +129,18 @@ impl Canvas {
                     }
                     out
                 }
-                None => crate::raster::resample_gray(&src, ow, oh, w, h),
-            };
+                None if way == super::Sampling::Nearest => {
+                    let at = |k: usize, n: u32, o: u32| ((k as f32 + 0.5) * o as f32 / n as f32) as usize;
+                    (0..w as usize * h as usize).map(|k| src[at(k / w as usize, h, oh) * ow as usize + at(k % w as usize, w, ow)]).collect()
+                }
+                None => crate::raster::resample_gray(src, ow, oh, w, h),
+            }
+        };
+        let saved = self.map_saved(fit);
+        let mut old_masks = Vec::new();
+        for i in 0..self.layers.len() {
+            let Some(src) = self.read_mask(gpu, i) else { continue };
+            let px = fit(&src);
             let tex = Tex::mask(&gpu.device, "layer mask", w, h);
             gpu.write_rgba(&tex.texture, 0, 0, w, h, &px, 1);
             let l = &mut self.layers[i];
@@ -141,6 +152,7 @@ impl Canvas {
         let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, w, h);
         ops.push(Op::Resize { w: ow, h: oh, texs: old, masks: old_masks });
+        ops.extend(saved);
         ops.extend(frames);
         if offset.is_none() {
             let k = ((w as f32 * h as f32) / (ow as f32 * oh as f32)).sqrt();
@@ -206,8 +218,7 @@ impl Canvas {
         }
         drop(out);
         let mut old_masks = Vec::new();
-        for i in 0..self.layers.len() {
-            let Some(src) = self.read_mask(gpu, i) else { continue };
+        let turned = |src: &[u8]| {
             let mut m = vec![0u8; nw * nh];
             for y in 0..oh {
                 for x in 0..ow {
@@ -221,6 +232,12 @@ impl Canvas {
                     m[ny * nw + nx] = src[y * ow + x];
                 }
             }
+            m
+        };
+        let saved = self.map_saved(turned);
+        for i in 0..self.layers.len() {
+            let Some(src) = self.read_mask(gpu, i) else { continue };
+            let m = turned(&src);
             let tex = Tex::mask(&gpu.device, "layer mask", nw as u32, nh as u32);
             gpu.write_rgba(&tex.texture, 0, 0, nw as u32, nh as u32, &m, 1);
             let l = &mut self.layers[i];
@@ -231,6 +248,7 @@ impl Canvas {
         let mut ops: Vec<Op> = self.sel_op(None).into_iter().collect();
         self.set_size(gpu, nw as u32, nh as u32);
         ops.push(Op::Resize { w: ow as u32, h: oh as u32, texs: old, masks: old_masks });
+        ops.extend(saved);
         ops.extend(frames);
         ops.extend(self.turn_fills(gpu, how, ow as f32, oh as f32));
         let (fw, fh) = (ow as f32, oh as f32);

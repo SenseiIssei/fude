@@ -265,7 +265,7 @@ fn one_file<'a>(b: &mut R<'a>) -> Option<Option<(u64, String, &'a [u8])>> {
     f.u32()?;
     let n = f.u8()? as usize;
     let id = number(&String::from_utf8_lossy(f.take(n)?));
-    let name = f.string()?;
+    let name = f.text()?;
     f.take(8)?;
     let n = usize::try_from(f.u32()? as u64 * (1 << 32) + f.u32()? as u64).ok()?;
     if f.u8()? != 0 {

@@ -186,8 +186,24 @@ impl App {
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
             self.item(ui, "Define pattern", "", Action::DefinePattern);
+            self.item(ui, "Gradients...", "", Action::EditGradient);
+            ui.menu_button("Palette", |ui| {
+                self.item(ui, "Import...", "", Action::ImportPalette);
+                self.item(ui, "Export...", "", Action::ExportPalette);
+                self.item(ui, "Save recent colours", "", Action::SavePalette);
+                self.item(ui, "From this picture", "", Action::PaletteFromPicture);
+            });
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
+            ui.menu_button("Transform", |ui| {
+                use crate::{canvas::XMode, xformui::Act};
+                self.item(ui, "Again", "Ctrl+Shift+T", Action::Xf(Act::Again));
+                self.item(ui, "Again on a copy", "Ctrl+Alt+Shift+T", Action::Xf(Act::AgainCopy));
+                ui.separator();
+                for (m, name) in [(XMode::Perspective, "Perspective"), (XMode::Warp, "Warp"), (XMode::Mesh, "Mesh"), (XMode::Cage, "Cage"), (XMode::Puppet, "Puppet")] {
+                    self.item(ui, name, "", Action::Xf(Act::Begin(m)));
+                }
+            });
             ui.separator();
             self.item(ui, "Assign colour profile...", "", Action::Color(crate::color::Cmd::Assign));
             self.item(ui, "Convert to colour profile...", "", Action::Color(crate::color::Cmd::Convert));
@@ -196,7 +212,9 @@ impl App {
         let r = ui.menu_button("Image", |ui| tall_menu(ui, |ui| {
             self.item(ui, "Image size...", "Ctrl+Alt+I", Action::ImageSizeDialog);
             self.item(ui, "Canvas size...", "Ctrl+Alt+C", Action::CanvasSizeDialog);
+            self.item(ui, "Content-aware scale...", "", Action::SeamScale);
             self.item(ui, "Crop to selection", "", Action::CropToSelection);
+            self.item(ui, "Crop to content", "", Action::CropToContent);
             ui.menu_button("Rotate image", |ui| {
                 self.item(ui, "90° clockwise", "", Action::Reorient(1));
                 self.item(ui, "90° counter-clockwise", "", Action::Reorient(3));
@@ -312,6 +330,7 @@ impl App {
             self.item(ui, "Grow...", "", Action::SelModifyDialog(0));
             self.item(ui, "Shrink...", "", Action::SelModifyDialog(1));
             self.item(ui, "Feather...", "", Action::SelModifyDialog(2));
+            self.select_menu(ui);
         }));
         self.menu_key(ui, "Select", &r.response);
         let r = ui.menu_button("View", |ui| tall_menu(ui, |ui| {
@@ -327,6 +346,8 @@ impl App {
             let split = if self.split.is_some() { format!("{TICK}Second view") } else { "    Second view".to_string() };
             self.item(ui, &split, "", Action::SplitView);
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            self.item(ui, &tick(self.pixel.grid, "Pixel grid"), "", Action::PixelGrid);
+            self.item(ui, &tick(self.pixel.on, "Pixel art mode"), "", Action::PixelMode);
             self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.menu_button("Symmetry", |ui| {
                 ui.checkbox(&mut self.sym_x, "Left / right");

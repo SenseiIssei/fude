@@ -171,7 +171,7 @@ impl App {
         // Evening sky: pink at the horizon, fading out upwards.
         self.demo_layer("Sky");
         self.set_color(PINK);
-        self.grad_radial = false;
+        self.grad.shape = 0;
         self.grad_clear = true;
         self.grad_opacity = 0.9;
         self.tool = Tool::Gradient;

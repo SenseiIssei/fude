@@ -127,7 +127,7 @@ pub struct LayerPipes {
     pub filter: wgpu::RenderPipeline,
     pub xform: wgpu::RenderPipeline,
     pub smudge: wgpu::RenderPipeline,
-    pub gradient: wgpu::RenderPipeline,
+
 }
 
 /// What their shaders read.
@@ -147,9 +147,9 @@ impl LayerPipes {
         Self {
             comp: layer_pipeline(device, "composite", comp, &[Some(&l.comp_u), Some(&l.comp_t)], depth, true),
             filter: make("filter", concat!(include_str!("shaders/filter.wgsl"), no_rich!()), &l.filter, true),
-            xform: make("transform", include_str!("shaders/xform.wgsl"), &l.pair, false),
+            xform: make("transform", concat!(include_str!("shaders/xform.wgsl"), include_str!("shaders/sample.wgsl")), &l.pair, false),
             smudge: make("smudge", include_str!("shaders/smudge.wgsl"), &l.pair, false),
-            gradient: make("gradient", include_str!("shaders/gradient.wgsl"), &l.pair, true),
+
         }
     }
 }
@@ -431,6 +431,10 @@ pub struct XformUniform {
     pub mode: u32,
     /// Where the box starts in the source texture.
     pub shift: [i32; 2],
+    /// How to read between pixels (`Sampling`), and whether colours may pass white.
+    pub way: u32,
+    pub open: u32,
+    pub pad: [u32; 2],
     /// Inverse homography rows (document point to the unit square).
     pub hinv: [[f32; 4]; 3],
     /// Warp control points, two per entry, row by row.
@@ -440,7 +444,7 @@ pub struct XformUniform {
 impl XformUniform {
     /// Scale and rotate only (image size, free transform).
     pub fn affine(inv: [f32; 4], center: [f32; 2], size: [f32; 2], has_base: bool) -> Self {
-        Self { inv, center, size, has_base: has_base as u32, mode: 0, shift: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
+        Self { inv, center, size, has_base: has_base as u32, mode: 0, shift: [0; 2], way: 0, open: 0, pad: [0; 2], hinv: [[0.0; 4]; 3], mesh: [[0.0; 4]; 8] }
     }
 }
 
@@ -463,18 +467,6 @@ pub struct SmudgeUniform {
     pub pad: [i32; 2],
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct GradientUniform {
-    pub a: [f32; 2],
-    pub b: [f32; 2],
-    pub c0: [f32; 4],
-    pub c1: [f32; 4],
-    pub radial: u32,
-    pub flags: u32,
-    pub opacity: f32,
-    pub pad: u32,
-}
 
 const NVIDIA: u32 = 0x10de;
 
@@ -497,7 +489,7 @@ fn has_nvidia() -> bool {
 
 /// More than 8 bit a channel, where the card can. Asking costs nothing by itself.
 fn deep_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE;
+    let deep = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::FLOAT32_BLENDABLE;
     deep & adapter.features()
 }
 
@@ -521,7 +513,7 @@ fn good_vulkan(surface: &wgpu::Surface, adapter: &wgpu::Adapter) -> bool {
 }
 
 impl Gpu {
-    /// Bind group for the transform, smudge and gradient passes (uniform from the arena).
+    /// Bind group for the transform and smudge passes (uniform from the arena).
     pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pair"),
@@ -860,7 +852,7 @@ impl Gpu {
     /// The transform for layer masks.
     pub fn xform_mask(&self) -> &wgpu::RenderPipeline {
         self.xform_r8.get_or_init(|| {
-            let source = wgpu::ShaderSource::Wgsl(include_str!("shaders/xform.wgsl").into());
+            let source = wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/xform.wgsl"), include_str!("shaders/sample.wgsl")).into());
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("transform mask"), source });
             pipeline_with(&self.device, "transform mask", &module, &[Some(&self.layouts.pair)], SEL_FORMAT, None, "fs_main", &[])
         })

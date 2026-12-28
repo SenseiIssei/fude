@@ -28,7 +28,13 @@ pub enum Tool {
     Lasso,
     /// Click corners; double click, Enter or the first corner closes it.
     PolyLasso,
+    /// The outline runs along the edges in the picture (maglasso.rs).
+    MagLasso,
     Wand,
+    /// Paints a selection that spreads to the nearest edge (selbrush.rs).
+    SelBrush,
+    /// The box to crop to (crop.rs).
+    Crop,
     Hand,
     Zoom,
     Rotate,
@@ -43,7 +49,7 @@ pub enum Tool {
     Panel,
 }
 
-pub const TOOLS: [(Tool, &str, &str); 21] = [
+pub const TOOLS: [(Tool, &str, &str); 24] = [
     (Tool::Brush, "Brush", "B"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Clone, "Clone stamp", "S  (Alt+click sets the source)"),
@@ -60,7 +66,10 @@ pub const TOOLS: [(Tool, &str, &str); 21] = [
     (Tool::EllipseSel, "Ellipse select", "Shift+M"),
     (Tool::Lasso, "Lasso", "L  (Alt while drawing: straight lines)"),
     (Tool::PolyLasso, "Polygon lasso", "L twice  (click corners, double click or Enter closes)"),
+    (Tool::MagLasso, "Magnetic lasso", "L three times  (click or draw along an edge, Enter closes, Backspace takes back)"),
     (Tool::Wand, "Magic wand", "W  (select by colour)"),
+    (Tool::SelBrush, "Selection brush", "W twice  (paint over a thing, Alt takes away)"),
+    (Tool::Crop, "Crop", "C  (drag the box, Enter crops, Esc puts it back)"),
     (Tool::Text, "Text", "T  (click to write, drag for a frame, Esc ends)"),
     (Tool::Panel, "Comic panels", "(drag a frame, drag a line across panels to cut them)"),
     (Tool::Hand, "Hand", "H  (or hold Space)"),
@@ -96,16 +105,23 @@ pub(crate) enum Drag {
     None,
     Stroke { erase: bool },
     Pan { start: [f32; 2], pan0: [f32; 2] },
-    /// Ctrl+Alt + drag: brush size, measured from where the drag started.
-    Size { x0: f32, size0: f32, at: [f32; 2] },
+    /// Ctrl+Alt + drag: brush size, measured from where the drag started. Alt + right
+    /// button: up and down changes the hardness too, which was `hard0`.
+    Size { size0: f32, hard0: Option<f32>, at: [f32; 2] },
     Rotate { angle0: f32, rot0: f32, center: [f32; 2], anchor: [f32; 2] },
     Zoom { start: [f32; 2], zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
     Pick,
     Move { start: [f32; 2], id: u64 },
     /// Free transform handle drag; the box as it was when the drag began.
-    Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32, pts0: [[f32; 2]; 16] },
+    Xform { grab: Grab, start: [f32; 2], center0: [f32; 2], sx0: f32, sy0: f32, rot0: f32, pts0: Vec<[f32; 2]> },
     Shape { a: [f32; 2], b: [f32; 2], ellipse: bool, mode: SelMode },
     Lasso { pts: Vec<[f32; 2]>, mode: SelMode },
+    /// The selection itself on its way to another place.
+    MoveSel(crate::selcmd::Moved),
+    /// The magnetic lasso with the pen down; the outline is in `App::mag`.
+    Mag,
+    SelBrush(Box<crate::selbrush::Paint>),
+    Crop(Box<crate::crop::Pull>),
     /// Lasso fill: the outline being drawn.
     LassoFill { pts: Vec<[f32; 2]> },
     Gradient { a: [f32; 2] },
@@ -145,6 +161,8 @@ pub enum Grab {
     Edge(usize),
     /// A perspective corner or warp point.
     Point(usize),
+    /// The reference point.
+    Pivot,
 }
 
 impl Grab {
@@ -197,6 +215,7 @@ pub enum Dialog {
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
+    Gradient(Box<crate::gradlib::Edit>),
     Press(Box<crate::color::PressDialog>),
     Filter { kind: FilterKind, v: [f32; crate::fx::VALUES] },
     /// Mixing the last step with what was there before.
@@ -205,6 +224,10 @@ pub enum Dialog {
     ImageSize { w: u32, h: u32, keep: bool },
     SelModify { kind: u8, r: f32 },
     ColourRange(Box<crate::colour_range::State>),
+    /// The saved selections.
+    Saved(Box<crate::channels::State>),
+    Refine(Box<crate::refine::State>),
+    Seam(Box<crate::seam::State>),
     ContentFill(Box<crate::content_fill::State>),
     /// `anchor` 0..9, row major: where the old picture sits in the new canvas.
     CanvasSize { w: u32, h: u32, anchor: usize },
@@ -334,12 +357,16 @@ pub enum Action {
     ResizeImage { w: u32, h: u32 },
     ResizeCanvas { w: u32, h: u32, dx: i32, dy: i32 },
     CropToSelection,
+    CropToContent,
+    SeamScale,
     /// Opens the grow (0), shrink (1) or feather (2) dialog.
     SelModifyDialog(u8),
+    Sel(crate::selcmd::Act),
     ColourRange,
     ContentFill,
     ModifySel { r: f32, soft: bool },
     Transform,
+    Xf(crate::xformui::Act),
     TransformApply,
     TransformCancel,
     ClearLayer,
@@ -405,6 +432,12 @@ pub enum Action {
     DefineTexture,
     SavePalette,
     ImportPalette,
+    ExportPalette,
+    PaletteFromPicture,
+    PixelMode,
+    PixelGrid,
+    EditGradient,
+    ImportGradients,
     /// Reads a Photoshop .abr file into new brush presets.
     ImportBrushes,
     /// Search box over every command (Ctrl+Shift+P).

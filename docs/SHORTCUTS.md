@@ -20,8 +20,8 @@ common command:
   is on F11. Krita's M for mirroring is the rectangle select in Photoshop.
 - Rotate view is Alt+Left / Alt+Right in the Photoshop set, because Ctrl+[ and Ctrl+] move
   layers in Photoshop. The Krita set rotates with 4 and 6, and Ctrl+[ / Ctrl+], as Krita does.
-- The polygon lasso has no key of its own: L while the lasso is active switches between
-  freehand and polygon, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
+- The polygon and magnetic lasso have no keys of their own: L while the lasso is active goes
+  through freehand, polygon and magnetic, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
   lasso fill in fude). Alt while drawing with the freehand lasso gives straight lines, as in
   Photoshop.
 - The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view).
@@ -42,6 +42,11 @@ common command:
 | Ctrl+Alt + drag | Brush size |
 | Shift + click | Straight line from the last stroke |
 | Right click | Pop-up palette |
+| Alt+right drag | Brush size to the sides, hardness up and down |
+| Hold a stroke still at its end | Straightens it into a line, arc, ellipse or rectangle |
+| One finger | Move the view |
+| Two fingers | Move, zoom and turn the view; a tap undoes |
+| Tap with three fingers | Redo |
 | Ctrl + click on a layer | Select its pixels |
 | Enter / Esc | Apply / cancel |
 | Alt, F10 | Menu bar; Alt+letter opens a menu |
@@ -93,6 +98,13 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Paste | Ctrl+V | Ctrl+V | Ctrl+V | Ctrl+V |
 | Free transform | Ctrl+T | Ctrl+T | Ctrl+T | Ctrl+T |
 | Clear | Delete, Backspace | Delete | Delete, Backspace | Delete |
+| Transform again | Ctrl+Shift+T | - | Ctrl+Shift+T | Ctrl+Shift+T |
+| Transform again on a copy | Ctrl+Alt+Shift+T | - | Ctrl+Alt+Shift+T | Ctrl+Alt+Shift+T |
+| Perspective transform | - | - | - | - |
+| Warp transform | - | - | - | - |
+| Mesh transform | - | - | - | - |
+| Cage transform | - | - | - | - |
+| Puppet transform | - | - | - | - |
 | Fill with foreground colour | Alt+Delete, Alt+Backspace | Shift+Backspace | Alt+Delete, Alt+Backspace | Shift+Backspace |
 | Content-aware fill | Shift+F5 | - | Shift+F5 | Shift+F5 |
 | Fill with background colour | Ctrl+Delete, Ctrl+Backspace | Backspace | Ctrl+Delete, Ctrl+Backspace | Backspace |
@@ -254,6 +266,8 @@ The blend mode of the active layer.
 | Image size | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I |
 | Canvas size | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C |
 | Crop to selection | - | - | - | - |
+| Crop to content | - | - | - | - |
+| Content-aware scale | Ctrl+Alt+Shift+C | - | Ctrl+Alt+Shift+C | Ctrl+Alt+Shift+C |
 | Rotate image 90° clockwise | - | - | - | - |
 | Rotate image 90° counter-clockwise | - | - | - | - |
 | Rotate image 180° | - | - | - | - |
@@ -335,6 +349,14 @@ The blend mode of the active layer.
 | Grow selection | - | - | - | - |
 | Shrink selection | - | - | - | - |
 | Feather selection | Shift+F6 | Shift+F6 | Shift+F6 | Shift+F6 |
+| Smooth selection | - | - | - | - |
+| Selection border | - | - | - | - |
+| Refine edge | Ctrl+Alt+R | - | Ctrl+Alt+R | Ctrl+Alt+R |
+| Grow selection by colour | - | - | - | - |
+| Similar colours | - | - | - | - |
+| Transform selection | - | - | - | - |
+| Selection from layer mask | Ctrl+click on the mask | - | - | - |
+| Saved selections | - | - | - | - |
 
 ### View
 
@@ -362,6 +384,7 @@ The blend mode of the active layer.
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |
 | Second view | - | - | - | - |
+| Pixel grid | - | - | - | - |
 | Reference image | - | - | - | - |
 | Perspective guide off | - | - | - | - |
 | Perspective guide, one point | - | - | - | - |
@@ -398,6 +421,9 @@ The blend mode of the active layer.
 | Ellipse select | M, Shift+M cycles | J | Shift+M | J |
 | Lasso | L | - | L | L |
 | Polygon lasso | L, Shift+L cycles | - | - (L twice) | - (L twice) |
+| Crop | C | - | C | C |
+| Magnetic lasso | L | - | - (L three times) | - (L three times) |
+| Selection brush | W | - | - (W twice) | - |
 | Lasso fill | - | - | Shift+L | Shift+L |
 | Magic wand | W | - | W | - |
 | Line and shapes | U | - | U | U |
@@ -415,6 +441,10 @@ The blend mode of the active layer.
 | Black and white | D | D | D | D |
 | Save palette | - | - | - | - |
 | Import palette | - | - | - | - |
+| Export palette | - | - | - | - |
+| Palette from this picture | - | - | - | - |
+| Edit gradients | - | - | - | - |
+| Import gradients | - | - | - | - |
 
 ### Brush
 
@@ -423,6 +453,7 @@ The blend mode of the active layer.
 | Define brush tip from selection | - | - | - | - |
 | Define paper texture from selection | - | - | - | - |
 | Radial symmetry | - | - | - | - |
+| Pixel art mode | - | - | - | - |
 | Move the symmetry centre | - | - | - | - |
 | Brush smaller | [ | [ | [ | [ |
 | Brush bigger | ] | ] | ] | ] |

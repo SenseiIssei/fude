@@ -98,6 +98,15 @@ Animation:
 - [x] Export as GIF, animated PNG and PNG sequence
 - [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 
+## Next: selection, transform and colour in depth
+
+- [x] Saved selections, transform selection, refine edge, magnetic lasso, selection brush
+- [x] Cage, mesh and puppet warp, content-aware scale, choice of interpolation
+- [x] Crop tool with straightening and perspective, crop to content
+- [x] Colour sliders in five models, harmonies, gamut masks, shades, mixing pad
+- [x] Gradients with any number of colours, more shapes, `.grd` and `.ggr`; `.aco` and `.ase` palettes
+- [x] Quick shapes, touch gestures, pixel art mode
+
 ## Later
 
 - [ ] Fixes from tablet and graphics card reports

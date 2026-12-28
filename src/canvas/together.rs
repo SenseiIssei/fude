@@ -203,6 +203,9 @@ impl Canvas {
         for p in &x.parts {
             let Some(l) = self.index_of(p.id).map(|i| &self.layers[i]) else { continue };
             let mut u = x.uniform();
+            if l.source.is_none() {
+                (u.way, u.open) = (self.sampling as u32, (self.depth == Depth::F32) as u32);
+            }
             // The layer's own texture starts somewhere else than the box.
             let at = |o: [i32; 2]| [x.rect.x0 - o[0], x.rect.y0 - o[1]];
             let (src, base) = match (&p.lifted, p.mask) {

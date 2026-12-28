@@ -1,4 +1,4 @@
-//! The colour panel: wheel, sliders and palettes.
+//! The colour panel: wheel, current colour and palettes.
 
 use egui::{Color32, CornerRadius, pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 
@@ -7,12 +7,6 @@ use crate::theme::{th, Tip};
 use super::c32;
 
 /// HSV wheel: hue ring around a saturation / value square.
-fn color_wheel(ui: &mut Ui, hsv: &mut [f32; 3], size: f32, zone: &mut u8) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let id = ui.scope_id().with("wheel");
-    color_wheel_in(ui, rect, id, hsv, zone)
-}
-
 pub(super) fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f32; 3], zone: &mut u8) -> bool {
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     let size = rect.width();
@@ -113,7 +107,7 @@ pub(super) fn color_wheel_in(ui: &mut Ui, rect: Rect, id: egui::Id, hsv: &mut [f
 }
 
 /// A labelled colour rail:`value` is 0..1, shown as 0..`scale`; `col(t)` paints the rail.
-fn gradient_slider(ui: &mut Ui, label: &str, value: &mut f32, scale: f32, col: impl Fn(f32) -> [f32; 3]) -> bool {
+pub(super) fn gradient_slider(ui: &mut Ui, label: &str, value: &mut f32, scale: f32, col: impl Fn(f32) -> [f32; 3]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_sized(vec2(12.0, 18.0), egui::Label::new(egui::RichText::new(label).color(th().text_dim).size(11.5)));
@@ -160,20 +154,45 @@ fn gradient_slider(ui: &mut Ui, label: &str, value: &mut f32, scale: f32, col: i
 
 impl App {
     pub(super) fn color_panel(&mut self, ui: &mut Ui) {
-        if self.ui.color_mode == 0 {
-            let size = ui.available_width().min(212.0);
-            ui.vertical_centered(|ui| {
-                if color_wheel(ui, &mut self.hsv, size, &mut self.ui.wheel_zone) {
-                    self.color = hsv_to_rgb(self.hsv[0], self.hsv[1], self.hsv[2]);
-                }
-            });
-        } else {
-            self.color_sliders(ui);
+        match self.ui.color_mode {
+            0 => {
+                let size = ui.available_width().min(212.0);
+                ui.vertical_centered(|ui| {
+                    if self.colour.disc {
+                        self.colour_disc(ui, size);
+                        return;
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                    let id = ui.scope_id().with("wheel");
+                    if color_wheel_in(ui, rect, id, &mut self.hsv, &mut self.ui.wheel_zone) {
+                        self.color = hsv_to_rgb(self.hsv[0], self.hsv[1], self.hsv[2]);
+                    }
+                    // Where the colours of the harmony lie on the ring.
+                    let ring = (size * 0.5 - 2.0) * 0.91;
+                    for h in crate::colours::harmony(self.colour.harmony, self.hsv) {
+                        let q = crate::colours::on_disc(h[0], 1.0);
+                        let c = c32(hsv_to_rgb(h[0], h[1], h[2]));
+                        ui.painter().circle(rect.center() + vec2(q[0], q[1]) * ring, 4.5, c, Stroke::new(1.5, Color32::WHITE));
+                    }
+                });
+                self.wheel_extras(ui);
+            }
+            1 => self.color_sliders(ui),
+            2 => self.shades(ui),
+            _ => self.mixer_pane(ui),
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::hover());
             ui.painter().rect_filled(r, CornerRadius::same(5), c32(self.color));
+            // Next to it what was painted with last; a click goes back to it.
+            if let Some(last) = self.recent.first().copied().filter(|l| (0..3).any(|k| (l[k] - self.color[k]).abs() > 0.002)) {
+                let half = Rect::from_min_max(pos2(r.center().x, r.min.y), r.max);
+                ui.painter().rect_filled(half, CornerRadius { nw: 0, sw: 0, ne: 5, se: 5 }, c32(last));
+                if ui.interact(half, ui.scope_id().with("last colour"), Sense::click()).tip("The colour painted with last").clicked() {
+                    self.set_color(last);
+                }
+            }
             ui.painter().rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, Color32::from_white_alpha(30)), StrokeKind::Inside);
             let rgb = [(self.color[0] * 255.0).round() as u8, (self.color[1] * 255.0).round() as u8, (self.color[2] * 255.0).round() as u8];
             if rgb != self.ui.hex_for {
@@ -228,9 +247,20 @@ impl App {
                     }
                 }
             }
-            if ui.small_button("Import").tip("Load a .gpl palette (GIMP, Krita, Inkscape)").clicked() {
-                self.actions.push(Action::ImportPalette);
-            }
+            ui.menu_button("...", |ui| {
+                for (n, tip, a) in [
+                    ("Import...", "A .gpl, .aco or .ase palette, or the colours of a picture", Action::ImportPalette),
+                    ("Export...", "The palette shown as .gpl, .aco or .ase", Action::ExportPalette),
+                    ("From this picture", "Typical colours of the picture, or of the selection", Action::PaletteFromPicture),
+                ] {
+                    if ui.button(n).tip(tip).clicked() {
+                        self.actions.push(a);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .tip("Import, export and palettes from pictures");
         });
         if let Some(i) = self.palette_sel {
             if let Some(p) = self.palettes.get_mut(i) {
@@ -250,7 +280,7 @@ impl App {
         let avail = ui.available_width();
         let cols = ((avail + gap) / (20.0 + gap)).floor().max(1.0) as usize;
         let cell = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
-        let shown = colors.len().min(cols * if self.palette_sel.is_some() { 6 } else { 2 });
+        let shown = colors.len().min(cols * if self.palette_sel.is_some() { 60 } else { 3 });
         let rows = shown.div_ceil(cols);
         let (area, _) = ui.allocate_exact_size(vec2(avail, (rows as f32 * (cell.min(22.0) + gap) - gap).max(0.0)), Sense::hover());
         let h = cell.min(22.0);
@@ -283,30 +313,6 @@ Right click removes it" } else { "" };
         if save && self.persist {
             crate::app::save_palettes(&self.palettes);
             self.save_settings();
-        }
-    }
-
-    /// HSV and RGB sliders, each rail showing the colours it leads to.
-    fn color_sliders(&mut self, ui: &mut Ui) {
-        let [h, s, v] = self.hsv;
-        let mut hsv = self.hsv;
-        let mut changed = false;
-        changed |= gradient_slider(ui, "H", &mut hsv[0], 360.0, |t| hsv_to_rgb(t, 1.0, 1.0));
-        changed |= gradient_slider(ui, "S", &mut hsv[1], 100.0, |t| hsv_to_rgb(h, t, v.max(0.15)));
-        changed |= gradient_slider(ui, "V", &mut hsv[2], 100.0, |t| hsv_to_rgb(h, s, t));
-        if changed {
-            self.hsv = hsv;
-            self.color = hsv_to_rgb(hsv[0], hsv[1], hsv[2]);
-        }
-        ui.add_space(4.0);
-        let mut rgb = self.color;
-        let c = self.color;
-        let mut rgb_changed = false;
-        rgb_changed |= gradient_slider(ui, "R", &mut rgb[0], 255.0, |t| [t, c[1], c[2]]);
-        rgb_changed |= gradient_slider(ui, "G", &mut rgb[1], 255.0, |t| [c[0], t, c[2]]);
-        rgb_changed |= gradient_slider(ui, "B", &mut rgb[2], 255.0, |t| [c[0], c[1], t]);
-        if rgb_changed {
-            self.set_color(rgb);
         }
     }
 }

@@ -137,6 +137,9 @@ impl Canvas {
 
     pub(super) fn draw_transform(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder) {
         self.xform_due = false;
+        if self.xform.as_ref().is_some_and(|x| x.bend.is_some()) {
+            return self.draw_bend(gpu, enc);
+        }
         if let Some(x) = self.xform.take_if(|x| x.several()) {
             self.draw_parts(gpu, enc, &x);
             self.xform = Some(x);
@@ -145,6 +148,10 @@ impl Canvas {
         let (Some(x), Some(scratch)) = (&self.xform, &self.scratch) else { return };
         let mut u = x.uniform();
         u.has_base = x.base.is_some() as u32;
+        // Files and shapes are drawn again from what they are made of, always the same way.
+        if !x.sourced {
+            (u.way, u.open) = (self.sampling as u32, (self.depth == crate::depth::Depth::F32) as u32);
+        }
         let off = gpu.arena.push(&u);
         let base = x.base.as_ref().map(|b| &b.view).unwrap_or(&x.src.view);
         let bind = gpu.pair_bind::<gpu::XformUniform>(&x.src.view, base);
@@ -161,9 +168,18 @@ impl Canvas {
             self.draw_transform(gpu, &mut enc);
             gpu.submit(enc);
         }
-        let Some(x) = self.xform.take() else { return };
+        let Some(mut x) = self.xform.take() else { return };
         self.preview = None;
         self.full_dirty = true;
+        if let Some(b) = &mut x.bend {
+            b.solve();
+        }
+        if !x.identity() {
+            self.last_xform = Some(super::Last::of(&x));
+        }
+        if x.layer == super::SEL_XFORM {
+            return self.apply_sel_transform(gpu, x);
+        }
         if x.several() {
             return self.apply_parts(gpu, x);
         }
@@ -199,9 +215,16 @@ impl Canvas {
             return op;
         };
         let (w, h) = (self.w, self.h);
+        let (rw, rh) = (x.rect.w() as i32, x.rect.h() as i32);
+        if let Some(b) = &x.bend {
+            let mask = b.mask(m, rw, rh, w, h);
+            let outlines = raster::mask_outline(&mask, w, h).unwrap_or_default();
+            let op = self.sel_op(Some(&mask));
+            self.set_selection(gpu, mask, outlines);
+            return op;
+        }
         let mut mask = vec![0u8; (w * h) as usize];
         let hinv = x.hinv();
-        let (rw, rh) = (x.rect.w() as i32, x.rect.h() as i32);
         let b = x.bounds().intersect(&self.full());
         for y in b.y0..b.y1 {
             for xx in b.x0..b.x1 {

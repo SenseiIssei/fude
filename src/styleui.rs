@@ -54,13 +54,14 @@ struct Offer<'a> {
     fg: [f32; 3],
     bg: [f32; 3],
     defined: Option<&'a std::sync::Arc<[u8]>>,
+    own: &'a [crate::gradlib::Named],
 }
 
 /// A gradient or pattern of an effect. Returns true when a picture should be picked.
 fn paint_settings(ui: &mut Ui, p: &mut Paint, o: &Offer) -> bool {
     ui.checkbox(&mut p.align, "Align with layer").tip("Placed by what is on the layer instead of the whole picture");
     match &mut p.fill {
-        Fill::Gradient(g) => crate::fillui::gradient_body(ui, g, o.fg, o.bg),
+        Fill::Gradient(g) => crate::fillui::gradient_body(ui, g, o.fg, o.bg, o.own),
         Fill::Pattern(t) => return crate::fillui::pattern_body(ui, t, o.defined),
         Fill::Color(_) => {}
     }
@@ -320,7 +321,10 @@ impl App {
     pub(crate) fn style_dialog(&mut self, ctx: &egui::Context, set: &mut Style, sel: &mut usize) -> bool {
         let before = set.clone();
         let defined = self.pattern.clone();
-        let offer = Offer { fg: self.color, bg: self.bg, defined: defined.as_ref() };
+        if set.items().any(|i| matches!(i.paint.map(|p| &p.fill), Some(Fill::Gradient(_)))) {
+            self.gradients();
+        }
+        let offer = Offer { fg: self.color, bg: self.bg, defined: defined.as_ref(), own: self.gradlib.as_deref().unwrap_or_default() };
         let lib = &mut self.style_lib;
         let (closed, b) = tool_dialog(ctx, "layerstyle", "Layer style", 520.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| style_body(ui, set, sel, lib, &offer));
         let b = b.unwrap_or(Asked { btn: Btn::None, pick: false, said: None });

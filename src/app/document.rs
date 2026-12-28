@@ -22,7 +22,9 @@ impl App {
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
-        let was = std::mem::replace(&mut self.canvas, c);
+        self.crop = None;
+        let mut was = std::mem::replace(&mut self.canvas, c);
+        (self.canvas.sampling, self.canvas.last_xform) = (was.sampling, was.last_xform.take());
         self.canvas.undo_budget = self.undo_mb as u64 * 1024 * 1024;
         self.hist.counts = None;
         // A clone source belongs to the picture it was set on.
@@ -223,6 +225,7 @@ impl App {
         if let Some(l) = doc.extra.lapse {
             c.set_lapse_data(l);
         }
+        c.saved = doc.extra.saved;
         (c, less)
     }
 
@@ -423,7 +426,7 @@ impl App {
     pub fn collect_doc(&mut self) -> io::DocData {
         let layers = (0..self.canvas.layers.len()).map(|i| self.layer_data(i)).collect();
         self.canvas.lapse_flush(&self.gpu, true);
-        let extra = io::Extra { anim: self.canvas.anim_data(), comps: self.canvas.comp_data(), lapse: self.canvas.lapse_data(), ..Default::default() };
+        let extra = io::Extra { anim: self.canvas.anim_data(), comps: self.canvas.comp_data(), lapse: self.canvas.lapse_data(), saved: self.canvas.saved.clone(), ..Default::default() };
         io::DocData { w: self.canvas.w, h: self.canvas.h, active: self.canvas.active, depth: self.canvas.depth, layers, profile: self.canvas.profile.clone(), note: None, extra }
     }
 
@@ -574,11 +577,12 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
+        let [size, eraser] = self.pixel_sizes();
         let s = &mut self.settings;
         s.set("brush", self.brush_idx);
         s.set("eraser", self.eraser_idx);
-        s.set("brush_size", self.brush.size);
-        s.set("eraser_size", self.eraser.size);
+        s.set("brush_size", size);
+        s.set("eraser_size", eraser);
         s.set_floats("color", &self.color);
         s.set_floats("curve", &[self.curve.p1[0], self.curve.p1[1], self.curve.p2[0], self.curve.p2[1]]);
         s.set(
@@ -596,6 +600,11 @@ impl App {
         s.set("recent_files", files.join("|"));
         let flat: Vec<f32> = self.recent.iter().flatten().copied().collect();
         s.set_floats("recent", &flat);
+        self.colour.store(s);
+        s.set("pixel_grid", (self.pixel.grid && !self.pixel.on) as u8);
+        s.set("pixel_square", self.pixel.square as u8);
+        s.set("quick_shape", self.quick_on as u8);
+        s.set("touch", self.touch_on as u8);
         s.set("grid_size", self.grid_size);
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);

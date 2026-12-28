@@ -58,6 +58,8 @@ impl App {
         let ppp = self.ppp();
         let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
         self.hover = hover.map(|p| [p.x * ppp, p.y * ppp]);
+        self.sel_tools_follow();
+        self.crop_follow();
         let painter = ui.painter_at(rect);
 
         // Symmetry guides
@@ -92,6 +94,10 @@ impl App {
                     y += step;
                 }
             }
+        }
+
+        if !self.home {
+            self.pixel_grid(&painter, &to, painter.clip_rect());
         }
 
         // Guides
@@ -155,14 +161,17 @@ impl App {
             let (a, b) = (to(g.a), to(g.b));
             painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(120)));
             painter.line_segment([a, b], Stroke::new(1.2, Color32::WHITE));
-            for (p, c) in [(a, g.c0), (b, g.c1)] {
+            let ends = [g.stops.first(), g.stops.last()].map(|s| s.map_or([0.0; 4], |s| s.1));
+            for (p, c) in [(a, ends[0]), (b, ends[1])] {
                 painter.circle_filled(p, 5.0, Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8));
                 painter.circle_stroke(p, 5.0, Stroke::new(1.5, Color32::WHITE));
             }
-            if g.radial {
+            if g.shape == 1 {
                 painter.circle_stroke(a, a.distance(b), Stroke::new(1.0, Color32::from_white_alpha(140)));
             }
         }
+
+        self.crop_overlay(&painter, &to);
 
         // Free transform box with its handles
         let mut grab = None;
@@ -171,7 +180,9 @@ impl App {
             let light = Stroke::new(1.0, Color32::WHITE);
             let pts: Vec<Pos2> = x.points().iter().map(|q| to(*q)).collect();
             let mut lines: Vec<Vec<Pos2>> = Vec::new();
-            if pts.len() == 4 {
+            if x.bend.is_some() {
+                App::bend_overlay(x, &painter, &to);
+            } else if pts.len() == 4 {
                 lines.push(vec![pts[0], pts[1], pts[2], pts[3], pts[0]]);
             } else {
                 for j in 0..4 {
@@ -183,7 +194,7 @@ impl App {
                 painter.add(Shape::line(l.clone(), dark));
                 painter.add(Shape::line(l, light));
             }
-            for p in &pts {
+            for p in pts.iter().filter(|_| x.bend.is_none()) {
                 painter.circle_filled(*p, 5.0, Color32::WHITE);
                 painter.circle_stroke(*p, 5.0, Stroke::new(1.0, Color32::from_black_alpha(160)));
             }
@@ -211,8 +222,17 @@ impl App {
                 painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Outside);
             }
             let m = to(x.center);
-            painter.circle_stroke(m, 4.0, dark);
-            painter.circle_stroke(m, 4.0, light);
+            if self.xform_opts.point || x.pivot != [0.0; 2] {
+                let c = to(x.pivot_now());
+                for s in [dark, light] {
+                    painter.circle_stroke(c, 5.0, s);
+                    painter.line_segment([c - vec2(9.0, 0.0), c + vec2(9.0, 0.0)], s);
+                    painter.line_segment([c - vec2(0.0, 9.0), c + vec2(0.0, 9.0)], s);
+                }
+            } else {
+                painter.circle_stroke(m, 4.0, dark);
+                painter.circle_stroke(m, 4.0, light);
+            }
             if let Some(hv) = hover {
                 let g = self.xform_drag_grab().unwrap_or_else(|| self.xform_hit([hv.x * ppp, hv.y * ppp]));
                 // Resize cursors follow the handle's direction on screen, whatever the rotation.
@@ -221,6 +241,7 @@ impl App {
                 let a = (hp.y - m.y).atan2(hp.x - m.x).to_degrees().rem_euclid(180.0);
                 grab = Some(match g {
                     crate::app::Grab::Move => CursorIcon::Move,
+                    crate::app::Grab::Pivot => CursorIcon::Crosshair,
                     crate::app::Grab::Rotate => CursorIcon::Alias,
                     _ if !(22.5..157.5).contains(&a) => CursorIcon::ResizeHorizontal,
                     _ if a < 67.5 => CursorIcon::ResizeNwSe,
@@ -254,12 +275,38 @@ impl App {
 
         // Brush outline
         let over_canvas = hover.is_some() || self.stroking() || self.sizing();
-        let liquify = self.liquify.as_ref().map(|l| l.size);
+        let liquify = self.liquify.as_ref().map(|l| l.size).or(self.sel_pen_size());
         if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px().or(self.hover) {
                 let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
+                let at = c;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
-                if r > 3.0 {
+                if self.sizing() {
+                    // How far the brush is solid and where it fades.
+                    let hard = self.current_brush().hardness.clamp(0.0, 0.98);
+                    let film = Color32::from_rgba_unmultiplied(220, 40, 40, 120);
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(c, film);
+                    let n = 64u32;
+                    for i in 0..=n {
+                        let v = egui::Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU);
+                        mesh.colored_vertex(c + v * r * hard, film);
+                        mesh.colored_vertex(c + v * r, Color32::TRANSPARENT);
+                        if i > 0 {
+                            let k = i * 2 + 1;
+                            mesh.add_triangle(0, k - 2, k);
+                            mesh.add_triangle(k - 2, k - 1, k);
+                            mesh.add_triangle(k - 1, k, k + 1);
+                        }
+                    }
+                    painter.add(mesh);
+                }
+                let cell = self.pixel_cursor(self.view.screen_to_doc(at, doc)).filter(|_| liquify.is_none() && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.view.zoom >= 2.0);
+                if let Some([a, b]) = cell {
+                    let pts: Vec<Pos2> = [a, [b[0], a[1]], b, [a[0], b[1]]].iter().map(|q| to(*q)).collect();
+                    painter.add(Shape::closed_line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(110))));
+                    painter.add(Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
+                } else if r > 3.0 {
                     painter.circle_stroke(c, r, Stroke::new(2.5, Color32::from_black_alpha(110)));
                     painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(220)));
                 }
@@ -268,7 +315,7 @@ impl App {
         if hover.is_some() {
             let icon = match self.tool {
                 _ if self.dragging_view() => CursorIcon::Grabbing,
-                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso
+                Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Picker | Tool::Move | Tool::RectSel | Tool::EllipseSel | Tool::Lasso | Tool::PolyLasso | Tool::MagLasso | Tool::Wand | Tool::SelBrush
                     if grab.is_some() =>
                 {
                     grab.unwrap_or_default()

@@ -11,6 +11,7 @@ mod blendkeys;
 mod clone;
 mod colour_range;
 mod content_fill;
+mod crop;
 mod onion;
 mod ora;
 mod pack;
@@ -30,9 +31,17 @@ mod fonts;
 mod app;
 mod brush;
 mod canvas;
+mod channels;
 mod cmyk;
+mod pixelart;
+mod quickshape;
+mod touch;
 mod color;
 mod comic;
+mod colour_files;
+mod colours;
+mod gradlib;
+mod mixer;
 mod depth;
 mod planes;
 mod display;
@@ -51,6 +60,7 @@ mod io;
 mod keys;
 mod lapse;
 mod liquify;
+mod maglasso;
 mod text;
 mod textpsd;
 mod textui;
@@ -76,7 +86,12 @@ mod pen;
 mod quickmask;
 mod rich;
 mod richui;
+mod seam;
+mod selbrush;
+mod selcmd;
+mod selfilm;
 mod selhist;
+mod selmath;
 mod source;
 mod splitview;
 mod assist;
@@ -87,6 +102,7 @@ mod seltools;
 mod raster;
 mod recolour;
 mod reference;
+mod refine;
 mod selftest;
 mod settings;
 mod stabilizer;
@@ -100,6 +116,7 @@ mod svg;
 mod ui;
 mod vector;
 mod vectorui;
+mod xformui;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -345,6 +362,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 if let Some(t) = app.play_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.quick_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.

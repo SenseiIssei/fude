@@ -198,7 +198,7 @@ impl App {
                 }
                 let x0 = rect.min.x + 34.0 + nest;
                 let mut arrow_resp = None;
-                let mut thumb_at = Rect::NOTHING;
+                let thumb_at;
                 let text_x = if group {
                     // Open/close arrow and a folder in place of the thumbnail.
                     let ar = Rect::from_center_size(pos2(x0 + 9.0, rect.center().y), vec2(18.0, 22.0));
@@ -215,6 +215,7 @@ impl App {
                         self.canvas.layers[i].open = !open;
                     }
                     arrow_resp = Some(r);
+                    thumb_at = Rect::from_center_size(pos2(x0 + 34.0, rect.center().y), vec2(24.0, 24.0));
                     theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::crisp_width(ui.ctx().pixels_per_point()), th().text_dim));
                     if self.canvas.layers[i].mask.is_some() {
                         let k = rect.height() - 8.0;
@@ -385,10 +386,12 @@ impl App {
             p.line_segment([mr.left_top(), mr.right_bottom()], Stroke::new(2.0, th().danger));
             p.line_segment([mr.right_top(), mr.left_bottom()], Stroke::new(2.0, th().danger));
         }
-        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on");
+        let r = ui.interact(mr, ui.scope_id().with(("mask", id)), Sense::click()).tip("Layer mask: click to paint on it, Shift+click switches it off and on, Ctrl+click selects it");
         if r.clicked() {
             self.canvas.pick_only(i);
-            if ui.input(|i| i.modifiers.shift) {
+            if ui.input(|i| i.modifiers.command) {
+                self.actions.push(Action::Sel(crate::selcmd::Act::FromMask));
+            } else if ui.input(|i| i.modifiers.shift) {
                 self.canvas.toggle_mask_on();
             } else {
                 self.actions.push(Action::EditMask(true));
@@ -397,13 +400,13 @@ impl App {
     }
 
     /// A click on row `i`: alone, with Ctrl one more or less, with Shift everything from the
-    /// last one clicked. Ctrl on the thumbnail loads the pixels as a selection instead.
+    /// last one clicked. Ctrl on the thumbnail or folder loads the pixels as a selection instead.
     fn click_layer(&mut self, ui: &Ui, i: usize, thumb: bool) {
         let m = ui.input(|inp| inp.modifiers);
         let id = self.canvas.layers[i].id;
-        if m.command && thumb && !self.canvas.layers[i].group {
+        if m.command && thumb {
             self.canvas.pick_only(i);
-            self.actions.push(Action::SelectLayerPixels);
+            self.actions.push(if self.canvas.layers[i].group { Action::Sel(crate::selcmd::Act::FromGroup) } else { Action::SelectLayerPixels });
         } else if m.command {
             self.canvas.pick_toggle(i);
         } else if m.shift {

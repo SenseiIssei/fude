@@ -241,7 +241,7 @@ impl App {
             self.pressure_line([200.0, 10.0], [210.0, 100.0], 0.5);
             snap(self, "eraser");
             self.tool = Tool::Gradient;
-            (self.grad_radial, self.grad_clear, self.grad_opacity) = (false, true, 0.6);
+            (self.grad.shape, self.grad_clear, self.grad_opacity) = (0, true, 0.6);
             self.pressure_line([40.0, 230.0], [40.0, 120.0], 1.0);
             snap(self, "gradient");
             for (tool, y) in [(Tool::Clone, 150.0), (Tool::Heal, 190.0)] {

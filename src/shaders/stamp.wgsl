@@ -63,16 +63,20 @@ fn vs_main(@builtin(vertex_index) vi: u32, s: Stamp) -> VOut {
     // One extra pixel around the tip so the anti aliased edge is never cut off.
     let half = vec2(r + 1.0, ry + 1.0);
     let local = c * half;
-    let ca = cos(s.angle);
-    let sa = sin(s.angle);
-    let p = s.pos + vec2(local.x * ca - local.y * sa, local.x * sa + local.y * ca);
+    // Dabs of whole pixels stay upright and on them, also when symmetry turned them.
+    let whole = s.hardness > 1.5;
+    let odd = fract(round(s.radius * 2.0) * 0.5);
+    let pos = select(s.pos, floor(s.pos - odd + 0.5) + odd, whole);
+    let ca = select(cos(s.angle), 1.0, whole);
+    let sa = select(sin(s.angle), 0.0, whole);
+    let p = pos + vec2(local.x * ca - local.y * sa, local.x * sa + local.y * ca);
     var o: VOut;
     o.clip = vec4(p.x / g.doc_size.x * 2.0 - 1.0, 1.0 - p.y / g.doc_size.y * 2.0, 0.0, 1.0);
     o.uv = local / vec2(r, ry);
     o.aa = 1.0 / ry;
     o.hardness = s.hardness;
     // Tips smaller than a pixel fade instead of flickering in and out.
-    o.flow = s.flow * clamp(s.radius * 1.4, 0.0, 1.0);
+    o.flow = s.flow * select(clamp(s.radius * 1.4, 0.0, 1.0), 1.0, s.hardness > 1.5);
     o.opacity = s.opacity;
     o.seed = s.seed;
     return o;
@@ -104,6 +108,11 @@ fn grain(p: vec2<f32>) -> f32 {
 
 // Tip coverage at this pixel times `k` (the flow, or the ceiling), cut by the texture.
 fn tip_cover(v: VOut, k: f32) -> f32 {
+    // Pixel art (pixelart.rs): a pixel is covered or it is not, by a disc or a square.
+    if (v.hardness > 1.5) {
+        let far = select(length(v.uv), max(abs(v.uv.x), abs(v.uv.y)), v.hardness > 2.5);
+        return select(0.0, k, far <= 1.0);
+    }
     let d = length(v.uv);
     let edge = min(v.hardness, 1.0 - v.aa);
     var a = 1.0 - smoothstep(edge, 1.0, d);

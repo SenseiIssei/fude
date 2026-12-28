@@ -6,6 +6,7 @@ use egui::{Align2, Color32, Context, TextureHandle, Ui};
 
 use crate::app::{App, Dialog};
 use crate::raster::{self, SelMode};
+use crate::selfilm::Look;
 use crate::theme::{self, Btn, Tip};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,13 +15,24 @@ pub enum What {
     Shadows,
     Midtones,
     Highlights,
+    Reds,
+    Yellows,
+    Greens,
+    Cyans,
+    Blues,
+    Magentas,
 }
 
 impl What {
-    pub const ALL: [What; 4] = [What::Sampled, What::Shadows, What::Midtones, What::Highlights];
+    pub const ALL: [What; 10] = [What::Sampled, What::Reds, What::Yellows, What::Greens, What::Cyans, What::Blues, What::Magentas, What::Shadows, What::Midtones, What::Highlights];
 
     pub fn name(self) -> &'static str {
-        ["Sampled colours", "Shadows", "Midtones", "Highlights"][self as usize]
+        ["Sampled colours", "Shadows", "Midtones", "Highlights", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas"][self as usize]
+    }
+
+    /// The hue in the middle of a colour family, in degrees.
+    fn hue(self) -> Option<f32> {
+        (self as usize).checked_sub(What::Reds as usize).map(|k| k as f32 * 60.0)
     }
 }
 
@@ -76,6 +88,18 @@ impl Range {
             What::Shadows => fade(y - self.shadows as f32),
             What::Midtones => fade((self.mid[0] as f32 - y).max(y - self.mid[1] as f32)),
             What::Highlights => fade(self.highlights as f32 - y),
+            family => {
+                // Half of the way to the next family belongs to it for sure; greys to none.
+                let (max, min) = (c[0].max(c[1]).max(c[2]) as f32, c[0].min(c[1]).min(c[2]) as f32);
+                let d = max - min;
+                let [r, g, b] = c.map(|v| v as f32);
+                let hue = if d == 0.0 { 0.0 } else if max == r { 60.0 * (g - b) / d } else if max == g { 60.0 * (b - r) / d + 120.0 } else { 60.0 * (r - g) / d + 240.0 };
+                let off = (hue - family.hue().unwrap_or(0.0)).rem_euclid(360.0);
+                let off = off.min(360.0 - off);
+                let edge = (self.soft as f32 * 0.6).clamp(1.0, 30.0);
+                let near = ((30.0 + edge * 0.5 - off) / edge).clamp(0.0, 1.0);
+                near * (d / max.max(1.0) * 4.0 - 0.2).clamp(0.0, 1.0) * (max / 24.0).min(1.0)
+            }
         };
         if self.invert { 1.0 - w } else { w }
     }
@@ -143,6 +167,10 @@ pub struct State {
     taken: (usize, usize, bool),
     /// Show the picture on black instead of the mask.
     matte: bool,
+    /// How the canvas shows it, the picture for that and what it was taken at.
+    pub look: Look,
+    full: (Vec<u8>, (usize, usize, bool)),
+    pub redraw: bool,
     tex: Option<TextureHandle>,
     /// The settings changed since the preview was drawn.
     dirty: bool,
@@ -158,7 +186,7 @@ impl App {
         let mut range = Range::default();
         range.add.push(self.color.map(|c| (c * 255.0).round() as u8));
         let mode = if self.canvas.sel.is_some() { SelMode::Intersect } else { SelMode::Replace };
-        let mut s = State { range, pick: Pick::New, mode, small: Vec::new(), size: [0, 0], taken: (0, 0, true), matte: false, tex: None, dirty: true };
+        let mut s = State { range, pick: Pick::New, mode, small: Vec::new(), size: [0, 0], taken: (0, 0, true), matte: false, look: Look::Off, full: Default::default(), redraw: false, tex: None, dirty: true };
         self.colour_range_look(&mut s);
         self.dialog = Dialog::ColourRange(Box::new(s));
     }
@@ -227,17 +255,51 @@ impl App {
         let has_sel = self.canvas.sel.is_some();
         let (closed, b) = crate::ui::tool_dialog(ctx, "colour-range", "Colour range", 300.0, Align2::LEFT_TOP, egui::vec2(56.0, 100.0), true, |ui| {
             settings(ui, s, &mut self.wand_merged, has_sel);
+            s.redraw |= s.dirty;
             preview(ui, s);
+            ui.label("On the canvas");
+            s.redraw |= App::film_buttons(ui, &mut s.look);
             theme::footer(ui, "Select", Some("Cancel"), &[])
         });
-        match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
+        self.colour_range_film(s);
+        let keep = match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
             Btn::Primary if s.range.ready() => {
                 let mode = if has_sel { s.mode } else { SelMode::Replace };
                 !self.colour_range_select(&s.range, mode)
             }
             Btn::Cancel => false,
             _ => true,
+        };
+        if !keep {
+            self.canvas.film_look(Look::Off);
         }
+        keep
+    }
+
+    /// Shows the range on the canvas. The picture is held in memory only while it does.
+    pub(crate) fn colour_range_film(&mut self, s: &mut State) {
+        if s.look == Look::Off {
+            s.full = Default::default();
+            self.canvas.film_look(Look::Off);
+            return;
+        }
+        if s.full.0.is_empty() || s.full.1 != s.taken {
+            s.full = (self.colour_range_source(), s.taken);
+        } else if !s.redraw {
+            return;
+        }
+        s.redraw = false;
+        // Rows on a few threads, so a slider stays smooth on big pictures.
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 6);
+        let part = (s.full.0.len() / 4).div_ceil(threads).max(1) * 4;
+        let r = &s.range;
+        let mask: Vec<u8> = std::thread::scope(|t| {
+            let jobs: Vec<_> = s.full.0.chunks(part).map(|p| t.spawn(|| r.mask(p))).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+        });
+        let mask = raster::combine(self.canvas.sel.as_ref().map(|s| s.mask.as_slice()), mask, if self.canvas.sel.is_some() { s.mode } else { SelMode::Replace });
+        self.canvas.film_show(&self.gpu, &mask, s.look);
+        self.window.request_redraw();
     }
 }
 
@@ -277,6 +339,7 @@ fn settings(ui: &mut Ui, s: &mut State, merged: &mut bool, has_sel: bool) {
             changed |= ui.add(egui::Slider::new(&mut r.mid[1], 0..=255).text("To")).changed();
         }
         What::Highlights => changed |= ui.add(egui::Slider::new(&mut r.highlights, 0..=255).text("From")).changed(),
+        _ => {}
     }
     if r.what != What::Sampled {
         changed |= ui.add(egui::Slider::new(&mut r.soft, 0..=100).text("Soft edge")).changed();
@@ -293,7 +356,7 @@ fn settings(ui: &mut Ui, s: &mut State, merged: &mut bool, has_sel: bool) {
                 (SelMode::Subtract, "Take away", "Take away from the selection there is"),
                 (SelMode::Replace, "New", "Drop the selection there is"),
             ] {
-                ui.selectable_value(&mut s.mode, m, name).tip(tip);
+                changed |= ui.selectable_value(&mut s.mode, m, name).tip(tip).changed();
             }
         });
     }
@@ -346,6 +409,21 @@ mod tests {
         assert_eq!((r.weight([200, 0, 0]), r.weight([201, 0, 0])), (1.0, 0.0));
         r.sample([1, 2, 3], Pick::New);
         assert_eq!((r.add.len(), r.remove.len()), (1, 0));
+    }
+
+    #[test]
+    fn colour_families_split_by_hue_and_leave_greys_out() {
+        let of = |what, c: [u8; 3]| Range { what, ..Default::default() }.weight(c);
+        let pure = [[230, 20, 20], [220, 220, 20], [20, 200, 30], [10, 200, 200], [20, 30, 220], [210, 20, 200]];
+        for (k, w) in [What::Reds, What::Yellows, What::Greens, What::Cyans, What::Blues, What::Magentas].into_iter().enumerate() {
+            for (n, c) in pure.iter().enumerate() {
+                assert_eq!(of(w, *c), if n == k { 1.0 } else { 0.0 }, "{w:?} {c:?}");
+            }
+            assert_eq!((of(w, [128; 3]), of(w, [0; 3])), (0.0, 0.0));
+        }
+        // Orange lies between red and yellow.
+        assert!((of(What::Reds, [240, 120, 0]) - 0.5).abs() < 0.1);
+        assert_eq!(What::ALL.map(|w| w.name())[1], "Reds");
     }
 
     #[test]

@@ -241,17 +241,6 @@ pub(crate) struct Smudge {
     pub(crate) tone: Option<crate::tone::ToneStroke>,
 }
 
-/// A gradient being dragged out on the active layer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gradient {
-    pub a: [f32; 2],
-    pub b: [f32; 2],
-    /// Straight colours at the start and end.
-    pub c0: [f32; 4],
-    pub c1: [f32; 4],
-    pub radial: bool,
-    pub opacity: f32,
-}
 
 /// What the locks of a layer keep from changing.
 pub mod lock {
@@ -339,6 +328,8 @@ pub enum Op {
     Anim(crate::anim::AnimState),
     /// The layer comps.
     Comps(Vec<super::comps::Comp>),
+    /// The selections kept under a name.
+    Saved(Vec<crate::channels::Saved>),
 }
 
 impl Op {
@@ -352,6 +343,7 @@ impl Op {
                 layer.tex.bytes() + mask.map_or(0, |m| m.bytes()) + fill.map_or(0, |f| f.bytes()) + track.map_or(0, |t| t.bytes())
             }
             Op::Anim(s) => s.bytes(),
+            Op::Saved(l) => 64 + l.iter().map(|s| s.bytes()).sum::<u64>(),
             Op::Resize { texs, masks, .. } => texs.iter().chain(masks.iter()).map(|(_, t)| t.bytes()).sum(),
             Op::Depth { texs, .. } => texs.iter().map(|(_, t, _)| t.bytes()).sum(),
             Op::Fill { fill, .. } => fill.bytes(),

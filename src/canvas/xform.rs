@@ -30,6 +30,10 @@ pub struct Xform {
     pub(super) sourced: bool,
     /// Several layers and masks at once: `layer` is 0 then and `src` empty (together.rs).
     pub(super) parts: Vec<Part>,
+    /// The reference point, from the middle of the floating pixels.
+    pub pivot: [f32; 2],
+    /// Mesh, cage and puppet (bend.rs).
+    pub bend: Option<Box<super::Bend>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,6 +41,10 @@ pub enum XMode {
     Free,
     Perspective,
     Warp,
+    /// These three end in a net of triangles (bend.rs).
+    Mesh,
+    Cage,
+    Puppet,
 }
 
 /// Homography from the unit square to a quad (TL, TR, BR, BL), row major 3 x 3.
@@ -110,6 +118,8 @@ impl Xform {
             sel_mask: None,
             sourced: true,
             parts: Vec::new(),
+            pivot: [0.0; 2],
+            bend: None,
         };
         if p.len() == 16 {
             x.mode = XMode::Warp;
@@ -136,7 +146,12 @@ impl Xform {
         let f = |v: i32| v as f32;
         let quad = [[f(rect.x0), f(rect.y0)], [f(rect.x1), f(rect.y0)], [f(rect.x1), f(rect.y1)], [f(rect.x0), f(rect.y1)]];
         let center = [(quad[0][0] + quad[2][0]) * 0.5, (quad[0][1] + quad[2][1]) * 0.5];
-        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask, sourced: false, parts: Vec::new() }
+        Xform { layer, src, base: None, rect, center, sx: 1.0, sy: 1.0, rot: 0.0, mode: XMode::Free, quad, mesh: [[0.0; 2]; 16], sel_mask, sourced: false, parts: Vec::new(), pivot: [0.0; 2], bend: None }
+    }
+
+    /// Whether the layer keeps what it is drawn from, so there are no pixels to bend.
+    pub fn is_sourced(&self) -> bool {
+        self.sourced
     }
 
     /// What the transform shader needs, without anything that stays behind.
@@ -167,6 +182,7 @@ impl Xform {
             XMode::Free => self.to_doc([l[0] - w * 0.5, l[1] - h * 0.5]),
             XMode::Perspective => apply3(&homography(self.quad), [l[0] / w, l[1] / h]),
             XMode::Warp => self.patch([l[0] / w, l[1] / h]).0,
+            _ => self.bend.as_ref().map_or(p, |b| b.forward(l, [w, h])),
         }
     }
 
@@ -192,6 +208,10 @@ impl Xform {
             XMode::Free => self.corners(),
             XMode::Perspective => self.quad,
             XMode::Warp => [self.mesh[0], self.mesh[3], self.mesh[15], self.mesh[12]],
+            _ => {
+                let [x0, y0, x1, y1] = [self.rect.x0, self.rect.y0, self.rect.x1, self.rect.y1].map(|v| v as f32);
+                [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|p| self.forward(p))
+            }
         }
     }
 
@@ -203,7 +223,6 @@ impl Xform {
         }
         let q = self.quad_now();
         match m {
-            XMode::Free => {}
             XMode::Perspective => self.quad = q,
             XMode::Warp => {
                 let hm = homography(q);
@@ -213,6 +232,8 @@ impl Xform {
                     }
                 }
             }
+            // The bending ones are set up in bend.rs.
+            _ => {}
         }
         self.mode = m;
     }
@@ -223,6 +244,7 @@ impl Xform {
             XMode::Free => &[],
             XMode::Perspective => &self.quad,
             XMode::Warp => &self.mesh,
+            _ => self.bend.as_ref().map_or(&[], |b| &b.pts),
         }
     }
 
@@ -231,6 +253,7 @@ impl Xform {
             XMode::Free => &mut [],
             XMode::Perspective => &mut self.quad,
             XMode::Warp => &mut self.mesh,
+            _ => self.bend.as_mut().map_or(&mut [], |b| &mut b.pts),
         }
     }
 
@@ -311,6 +334,9 @@ impl Xform {
 
     /// Everything the transformed pixels can cover (a bezier patch stays inside its points).
     pub(super) fn bounds(&self) -> IRect {
+        if let Some(b) = &self.bend {
+            return b.bounds();
+        }
         let mut r = IRect::EMPTY;
         let pts: Vec<[f32; 2]> = match self.mode {
             XMode::Free => self.corners().to_vec(),
@@ -324,6 +350,9 @@ impl Xform {
 
     pub fn identity(&self) -> bool {
         let c0 = [(self.rect.x0 + self.rect.x1) as f32 * 0.5, (self.rect.y0 + self.rect.y1) as f32 * 0.5];
+        if let Some(b) = &self.bend {
+            return !b.touched;
+        }
         self.mode == XMode::Free && self.sx == 1.0 && self.sy == 1.0 && self.rot == 0.0 && self.center == c0
     }
 }

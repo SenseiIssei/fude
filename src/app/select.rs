@@ -44,7 +44,7 @@ impl App {
         }
     }
 
-    pub(super) fn sel_mode_now(&self) -> SelMode {
+    pub(crate) fn sel_mode_now(&self) -> SelMode {
         if self.mods.shift_key() && self.mods.alt_key() {
             SelMode::Intersect
         } else if self.mods.shift_key() {
@@ -57,7 +57,8 @@ impl App {
     }
 
     pub(crate) fn apply_selection(&mut self, poly: Vec<[f32; 2]>, mode: SelMode) {
-        let new = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+        let mut new = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+        self.pixel_mask(&mut new);
         let base = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
         let mut outlines = if mode == SelMode::Replace {
             Vec::new()
@@ -121,7 +122,8 @@ impl App {
         if r.is_empty() {
             return;
         }
-        let mask = raster::polygon_mask(w, h, poly);
+        let mut mask = raster::polygon_mask(w, h, poly);
+        self.pixel_mask(&mut mask);
         let sel = self.canvas.sel.as_ref().map(|s| s.mask.as_slice());
         let (rw, rh) = (r.w() as usize, r.h() as usize);
         let mut cov = vec![0f32; rw * rh];

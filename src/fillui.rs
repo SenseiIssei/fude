@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
+use egui::{Align2, Rect, Ui, vec2};
 
-use crate::app::{Action, App, Dialog, GRADIENT_MAPS};
-use crate::fill::{Fill, Gradient, KINDS, MAX_STOPS, PATTERNS, Pattern, SHAPES, Tile};
+use crate::app::{Action, App, Dialog};
+use crate::fill::{Fill, Gradient, KINDS, PATTERNS, Pattern, SHAPES, Tile};
+use crate::gradlib::{Named, bar, pick_list, stops_editor};
 use crate::styleui::percent;
 use crate::theme::{self, Btn, Tip};
 use crate::ui::{c32, tool_dialog};
@@ -20,24 +21,6 @@ pub struct FillEdit {
     fresh: bool,
 }
 
-/// Draws a gradient from left to right.
-fn bar(p: &egui::Painter, r: Rect, g: &Gradient) {
-    let t = g.table();
-    let mut mesh = egui::Mesh::default();
-    for k in 0..=32u32 {
-        let i = (k * 255 / 32) as usize * 4;
-        let c = Color32::from_rgba_premultiplied(t[i], t[i + 1], t[i + 2], t[i + 3]);
-        let x = r.min.x + r.width() * k as f32 / 32.0;
-        mesh.colored_vertex(pos2(x, r.min.y), c);
-        mesh.colored_vertex(pos2(x, r.max.y), c);
-        if k > 0 {
-            let n = k * 2;
-            mesh.add_triangle(n - 2, n - 1, n);
-            mesh.add_triangle(n - 1, n, n + 1);
-        }
-    }
-    p.add(mesh);
-}
 
 /// The panel picture of a colour or gradient (a pattern's tile gets a real one).
 pub fn swatch(p: &egui::Painter, r: Rect, f: &Fill) -> bool {
@@ -67,20 +50,18 @@ fn scale(ui: &mut Ui, v: &mut f32) {
     ui.add(egui::Slider::new(v, 0.1..=10.0).logarithmic(true).text("Scale").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
 }
 
-pub(crate) fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
+pub(crate) fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3], own: &[Named]) {
     let solid = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("fill preset").width(180.0).selected_text("Presets").show_ui(ui, |ui| {
+            if ui.button("Foreground to background").clicked() {
+                g.stops = vec![(0.0, solid(fg, 1.0)), (1.0, solid(bg, 1.0))];
+            }
             if ui.button("Foreground to transparent").clicked() {
                 g.stops = vec![(0.0, solid(fg, 1.0)), (1.0, solid(fg, 0.0))];
             }
-            for (name, stops) in GRADIENT_MAPS {
-                if ui.button(name).clicked() {
-                    g.stops = match stops {
-                        [] => vec![(0.0, solid(fg, 1.0)), (1.0, solid(bg, 1.0))],
-                        s => s.iter().map(|(t, c)| (*t, solid(*c, 1.0))).collect(),
-                    };
-                }
+            if let Some((_, s)) = pick_list(ui, own) {
+                g.stops = s;
             }
         });
         egui::ComboBox::from_id_salt("fill shape").width(100.0).selected_text(SHAPES[g.shape as usize]).show_ui(ui, |ui| {
@@ -89,34 +70,8 @@ pub(crate) fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f3
             }
         });
     });
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
-    bar(ui.painter(), r, g);
-    let mut gone = None;
-    let n = g.stops.len();
-    egui::Grid::new("fill stops").num_columns(6).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
-        for (i, (t, c)) in g.stops.iter_mut().enumerate() {
-            color_button(ui, c, "Colour and opacity of this stop");
-            let mut pc = *t * 100.0;
-            if ui.add(egui::DragValue::new(&mut pc).range(0.0..=100.0).max_decimals(0).suffix("%")).tip("Position").changed() {
-                *t = pc / 100.0;
-            }
-            if ui.add_enabled(n > 2, egui::Button::new("Remove").small()).clicked() {
-                gone = Some(i);
-            }
-            if i % 2 == 1 {
-                ui.end_row();
-            }
-        }
-    });
-    if let Some(i) = gone {
-        g.stops.remove(i);
-    }
-    ui.horizontal(|ui| {
-        if ui.add_enabled(n < MAX_STOPS, egui::Button::new("Add stop")).clicked() {
-            g.add_stop();
-        }
-        ui.checkbox(&mut g.reverse, "Reverse");
-    });
+    stops_editor(ui, &mut g.stops);
+    ui.checkbox(&mut g.reverse, "Reverse");
     angle(ui, &mut g.angle);
     scale(ui, &mut g.scale);
     for (v, n) in g.offset.iter_mut().zip(["Horizontal", "Vertical"]) {
@@ -183,6 +138,10 @@ impl App {
         let (fg, bg) = (self.color, self.bg);
         let defined = self.pattern.clone();
         let mut pick = false;
+        if matches!(set, Fill::Gradient(_)) {
+            self.gradients();
+        }
+        let own = self.gradlib.as_deref().unwrap_or_default();
         let (closed, b) = tool_dialog(ctx, "filllayer", set.name(), 360.0, Align2::LEFT_TOP, vec2(56.0, 100.0), true, |ui| {
             ui.spacing_mut().slider_width = 170.0;
             match set {
@@ -198,7 +157,7 @@ impl App {
                         }
                     });
                 }
-                Fill::Gradient(g) => gradient_body(ui, g, fg, bg),
+                Fill::Gradient(g) => gradient_body(ui, g, fg, bg, own),
                 Fill::Pattern(p) => pick = pattern_body(ui, p, defined.as_ref()),
             }
             theme::footer(ui, "Apply", Some("Cancel"), &[])

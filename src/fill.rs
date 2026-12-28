@@ -18,7 +18,18 @@ pub const PAPERS: usize = 7;
 /// Side of a drawn tile in texels, and how many of them make one pixel at 100 %.
 const DRAWN: u32 = 128;
 const DRAWN_PX: f32 = 4.0;
-pub const MAX_STOPS: usize = 16;
+/// As many as the count in the file can say. Versions before 0.4 read the first 16.
+pub const MAX_STOPS: usize = 255;
+
+/// Position 0..1 and straight colour with opacity.
+pub type Stops = Vec<(f32, [f32; 4])>;
+
+/// Brings a gradient with too many stops (sorted) down to what fude keeps.
+pub fn thin(s: &mut Stops) {
+    if s.len() > MAX_STOPS {
+        *s = (0..MAX_STOPS).map(|i| i as f32 / (MAX_STOPS - 1) as f32).map(|t| (t, sample(s, t))).collect();
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
@@ -115,10 +126,15 @@ fn tone(lines: bool, d: f32, u: f32, v: f32) -> bool {
 }
 
 impl Gradient {
-    fn sorted(&self) -> Vec<(f32, [f32; 4])> {
+    pub fn sorted(&self) -> Stops {
         let mut s = self.stops.clone();
         s.sort_by(|a, b| a.0.total_cmp(&b.0));
         s
+    }
+
+    /// The colour at `t`, before turning it round.
+    pub fn at(&self, t: f32) -> [f32; 4] {
+        sample(&self.sorted(), t)
     }
 
     /// 256 premultiplied colours along the gradient.
@@ -661,6 +677,17 @@ mod tests {
             let (lo, hi) = px.chunks_exact(4).fold((255, 0), |(l, h), p| (p[3].min(l), p[3].max(h)));
             assert!(hi > 200 && hi - lo > 100, "{} {lo} {hi}", PATTERNS[k as usize]);
         }
+    }
+
+    #[test]
+    fn many_stops_are_kept_and_far_too_many_thinned() {
+        let Fill::Gradient(mut g) = Fill::new(1, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) else { return };
+        g.stops = (0..200).map(|i| (i as f32 / 199.0, [i as f32 / 199.0, 0.5, (i % 2) as f32, 1.0])).collect();
+        let f = Fill::Gradient(g.clone());
+        assert_eq!(Fill::decode(&f.encode()), Some(f));
+        g.stops = (0..5000).map(|i| (i as f32 / 4999.0, [i as f32 / 4999.0, 0.0, 0.0, 1.0])).collect();
+        thin(&mut g.stops);
+        assert!(g.stops.len() == MAX_STOPS && g.stops[0].0 == 0.0 && g.stops[MAX_STOPS - 1].0 == 1.0 && g.stops.iter().all(|s| (s.0 - s.1[0]).abs() < 1e-3));
     }
 
     #[test]

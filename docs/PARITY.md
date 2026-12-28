@@ -38,6 +38,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
 | Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, strokes of every brush, smudge, clone and heal wrap over the edges | Done |
+| Pixel art: hard pixels, one pixel lines, pixel grid | yes (pencil, pixel grid) | yes (pixel brushes, pixel grid) | yes, one switch for all of it | Done |
 | Line and shape tools | yes | yes | line, rectangle, ellipse, polygon and star, outline or filled, with rounded corners | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
 | Ellipse, curve and ruler assistants | no | yes | ruler, parallel lines, ellipse, concentric ellipses, curve; saved, undoable, snapping can be turned off | Done |
@@ -58,7 +59,12 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Magic wand | yes | yes | yes, tolerance, connected, all layers | Done |
 | Grow, shrink, feather, invert | yes | yes | yes | Done |
 | Quick mask (paint the selection) | yes | yes (global selection mask) | yes, Q: brush and eraser paint the selection as a red film | Done |
-| Colour range selection | yes | yes (select from colour range) | yes: sampled colours (add, remove), tolerance, shadows, midtones, highlights, invert, within or with the selection there is, preview in the window. No single hues, skin tones or preview on the canvas | Done |
+| Colour range selection | yes | yes (select from colour range) | yes: sampled colours (add, remove), tolerance, shadows, midtones, highlights, single hues, invert, within or with the selection there is, preview in the window and on the canvas. No skin tones | Done |
+| Save selections, channels | yes (alpha channels) | yes (selection masks) | yes: named, loaded in four ways, in `.fude` and as alpha channels in PSD | Done |
+| Transform the selection, smooth, border, similar, grow by colour | yes | yes (no similar) | yes | Done |
+| Refine edge for hair and fur | yes (Select and Mask, partly AI) | no | yes, classic: from the colours on both sides, with a brush, clean colours on a layer of its own | Done |
+| Magnetic lasso | yes | yes | yes, width and contrast can be set | Done |
+| Quick selection brush | yes | no | yes, "Selection brush", grows by colour and stops at edges | Done |
 | Content aware fill, patch | yes (AI assisted) | no (smart patch as an extra tool) | yes, classic patch matching without AI: from around the selection or from a dragged place, matched to the edge, from all layers if wanted, in the background with cancel. No brush version and no turned or scaled pieces | Done |
 
 ## Layers
@@ -102,8 +108,12 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
-| Free transform, perspective, warp | yes | yes | yes | Done |
+| Free transform, perspective, warp | yes | yes | yes, with number fields, reference point and "Transform again" | Done |
+| Cage, mesh and puppet warp | mesh, puppet | cage, mesh | all three; the mesh has an adjustable grid, the puppet has pins (as rigid as possible) | Done |
+| Content-aware scale | yes | no | yes (seam carving), whole picture or one layer, a saved selection protects | Done |
+| Interpolation when transforming | yes | yes (more filters) | nearest neighbour, bilinear, bicubic, Lanczos | Done |
 | Image size, canvas size, crop, rotate, flip | yes | yes | yes | Done |
+| Crop tool: ratio, straighten, perspective, guides, trim | yes | partly (no straightening or perspective) | yes | Done |
 | Levels, curves, hue / saturation, brightness / contrast | yes | yes | yes | Done |
 | Blur, motion blur, sharpen, unsharp mask, noise, pixelate | yes | yes | yes | Done |
 | Spin, zoom, lens and surface blur, high pass, median, dust and scratches, reduce noise | yes | partly | yes, in bands, so large radii on big pictures do not stall the driver | Done |
@@ -113,7 +123,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Auto tone, contrast and colour, shadows / highlights | yes | partly | yes | Done |
 | Last filter again, fade, before and after | yes | partly | yes | Done |
 | Gradient map | yes | yes | yes, 6 presets | Done |
-| Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
+| Gradient tool | yes | yes | yes: linear, radial, angle, reflected and diamond, repeated, up to 255 colours with an editor and a collection; imports `.grd` (version 5) and `.ggr`. Midpoints between colours are not kept | Done |
 | Text | yes | yes | text layers written on the canvas: installed fonts with search and preview, look per letter, frames, justified, vertical, on a path, outline, input method, to shapes. Photoshop text opens as text (not bent text and text on a path); PSD files get the pixels. Not yet: OpenType features by hand, hyphenation, furigana, coloured emoji | Done |
 | Comic panels, balloons, lines, screentone | no | comic manager, no panels | panels as groups that mask their layers, cut with a line and gutter or as a grid; balloons that grow with the text; focus and speed lines; screentone with density | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every picture format (a GIF becomes sRGB), assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
@@ -150,7 +160,10 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Custom shortcuts | yes | yes | yes, every command can be bound and is in the command palette, see [SHORTCUTS.md](SHORTCUTS.md) | Done |
 | Shortcut profile like Photoshop | native | yes (profile) | yes, the default set | Done |
 | Shortcut profile like Krita | yes (profile) | native | yes, switch under Preferences, Shortcuts | Done |
-| Palettes (.gpl import) | yes (swatches) | yes | yes | Done |
+| Palettes | yes (swatches, .aco, .ase) | yes (.gpl, .aco, .ase and more) | `.gpl`, `.aco` and `.ase` in and out, from a picture or what is selected | Done |
+| Colour models in the sliders | yes | yes | HSV, HSL, OKLCH, RGB, CMYK (plain conversion, no profile) | Done |
+| Harmonies, gamut mask, shades | harmonies (Color Themes) | gamut mask, shade selector | all three | Done |
+| Mixing pad | no | yes (digital colour mixer, scratchpad) | yes, with the real brushes | Done |
 | Plugins / scripting | yes | yes (Python) | no | P3 |
 | Linux and macOS | macOS | yes | Windows only | P2 |
 
@@ -163,6 +176,9 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Left handed mode without the driver | no | no | yes | Done |
 | Pen button actions | driver | yes | pan, eyedropper, eraser, rotate or pop-up palette | Done |
 | Eraser end of the pen | yes | yes | yes | Done |
+| Touch gestures with palm rejection | yes | yes | one, two and three fingers; tested without a touch screen so far | Done |
+| Hold a stroke to straighten it | no | no (yes in Procreate and Clip Studio) | line, arc, ellipse, circle, rectangle, square | Done |
+| Size and hardness with Alt and the right button | yes | size only (Shift+drag) | yes, with preview | Done |
 
 ## Deliberately not in fude
 

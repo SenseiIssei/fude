@@ -25,8 +25,12 @@ impl App {
             Dialog::Liquify => keep = self.liquify_dialog(ctx),
             Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
             Dialog::Fill(set) => keep = self.fill_dialog(ctx, set),
+            Dialog::Gradient(e) => keep = self.gradient_window(ctx, e),
             Dialog::ImageSize { w, h, keep: ratio } => keep = self.image_size_dialog(ctx, w, h, ratio),
             Dialog::ColourRange(s) => keep = self.colour_range_window(ctx, s),
+            Dialog::Saved(s) => keep = self.saved_window(ctx, s),
+            Dialog::Refine(s) => keep = self.refine_window(ctx, s),
+            Dialog::Seam(s) => keep = self.seam_window(ctx, s),
             Dialog::ContentFill(s) => keep = self.content_fill_window(ctx, s),
             Dialog::SelModify { kind, r } => keep = self.sel_modify_dialog(ctx, kind, r),
             Dialog::CanvasSize { w, h, anchor } => keep = self.canvas_size_dialog(ctx, w, h, anchor),
@@ -154,6 +158,12 @@ impl App {
                 ui.end_row();
             });
             ui.checkbox(ratio, "Keep proportions");
+            ui.horizontal(|ui| {
+                ui.label("Resample");
+                if crate::xformui::sampling_box(ui, "imagesize-sampling", &mut self.canvas.sampling) {
+                    self.settings.set("xform_sampling", self.canvas.sampling as u32);
+                }
+            });
             theme::footer(ui, "Resize", Some("Cancel"), &[])
         });
         match b {
@@ -173,6 +183,8 @@ impl App {
         let (title, what) = match kind {
             0 => ("Grow selection", "Grow by"),
             1 => ("Shrink selection", "Shrink by"),
+            &mut crate::selcmd::SMOOTH => ("Smooth selection", "Rounding"),
+            &mut crate::selcmd::BORDER => ("Selection border", "Width"),
             _ => ("Feather selection", "Soft edge"),
         };
         let b = modal(ctx, "selmodify", title, 300.0, |ui| {
@@ -185,7 +197,7 @@ impl App {
         match b {
             Btn::Primary => {
                 let r = if *kind == 1 { -*r } else { *r };
-                self.actions.push(Action::ModifySel { r, soft: *kind == 2 });
+                self.actions.push(App::sel_modify_act(*kind, r).unwrap_or(Action::ModifySel { r, soft: *kind == 2 }));
                 keep = false;
             }
             Btn::Cancel => keep = false,

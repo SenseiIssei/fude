@@ -73,6 +73,8 @@ pub struct Extra {
     pub objects: Vec<std::sync::Arc<crate::object::Contents>>,
     /// "COMP"
     pub comps: Vec<crate::canvas::comps::Comp>,
+    /// "CHAN"
+    pub saved: Vec<crate::channels::Saved>,
 }
 
 impl Extra {
@@ -85,6 +87,9 @@ impl Extra {
         }
         if !self.comps.is_empty() {
             block(out, b"COMP", |out| crate::canvas::comps::write(&self.comps, out));
+        }
+        if !self.saved.is_empty() {
+            block(out, b"CHAN", |out| crate::channels::write(&self.saved, out));
         }
     }
 
@@ -113,6 +118,11 @@ impl Extra {
                 match data.and_then(crate::object::read) {
                     Some(v) => e.objects = v,
                     None => note = Some("an object in it is damaged, its layers stay as pixels"),
+                }
+            } else if tag == b"CHAN" {
+                match data.and_then(|mut d| crate::channels::read(&mut d, w, h)) {
+                    Some(s) => e.saved = s,
+                    None => note = Some("its saved selections are damaged and were left out"),
                 }
             }
             if data.is_none() {
@@ -757,7 +767,9 @@ fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Res
     out.extend_from_slice(b"8BPS");
     be16(&mut out, 1);
     out.extend_from_slice(&[0; 6]);
-    be16(&mut out, 4);
+    // Saved selections follow the flattened picture and its transparency.
+    let saved = &doc.extra.saved;
+    be16(&mut out, 4 + saved.len() as u16);
     be32(&mut out, h);
     be32(&mut out, w);
     be16(&mut out, d.bits() as u16);
@@ -770,7 +782,8 @@ fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Res
         Rec::Pixels(l) | Rec::Group(l) => Some(*l),
         Rec::End => None,
     }));
-    be32(&mut out, (12 + n + n % 2 + links.as_ref().map_or(0, |l| 12 + l.len())) as u32);
+    let names = if saved.is_empty() { Vec::new() } else { crate::channels::psd_names(saved) };
+    be32(&mut out, (12 + n + n % 2 + links.as_ref().map_or(0, |l| 12 + l.len()) + names.len()) as u32);
     out.extend_from_slice(b"8BIM");
     be16(&mut out, PSD_ICC);
     be16(&mut out, 0);
@@ -784,9 +797,12 @@ fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Res
         be32(&mut out, l.len() as u32);
         out.extend_from_slice(&l);
     }
+    out.extend_from_slice(&names);
 
     let mut info = Vec::new();
-    be16(&mut info, recs.len() as u16);
+    // A negative count says that the fourth channel is the picture's transparency and not
+    // a saved selection.
+    be16(&mut info, if saved.is_empty() { recs.len() as i16 } else { -(recs.len() as i16) } as u16);
     let mut pixel_blobs = blobs.iter();
     for rec in &recs {
         let (l, section) = match rec {
@@ -905,6 +921,12 @@ fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Res
             rle_rows(&merged, w as usize, ch, &mut row, &mut mcounts, &mut mdata);
         }
         merged = Vec::new();
+        for s in saved {
+            // Compression, the row lengths, the rows.
+            let c = mask_channel(&s.mask((w * h) as usize), w as usize);
+            mcounts.extend_from_slice(&c[2..2 + h as usize * 2]);
+            mdata.extend_from_slice(&c[2 + h as usize * 2..]);
+        }
     }
 
     to(&|mut f| {
@@ -924,7 +946,8 @@ fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Res
         if deep {
             f.write_all(&patt)?;
             f.write_all(&[0, 0])?;
-            return crate::planes::write_raw(&mut f, d, &merged, w as usize);
+            crate::planes::write_raw(&mut f, d, &merged, w as usize)?;
+            return saved.iter().try_for_each(|s| crate::planes::write_raw_mask(&mut f, d, &s.mask((w * h) as usize), w as usize));
         }
         f.write_all(&[0; 4])?; // global layer mask
         f.write_all(&patt)?;
@@ -1634,6 +1657,9 @@ fn parse_psd_as(b: &[u8], flat: bool) -> Result<(DocData, Notes), String> {
         layers.push(read_psd_merged(&b[r.p..], nch, colours, ink.as_ref(), merged_alpha, bpc, w, h)?);
     }
     let active = layers.iter().rposition(|l| !l.group).unwrap_or(0);
+    let mut extra = Extra::default();
+    let names = crate::channels::psd_read_names(|id| psd_resource(res, id));
+    extra.saved = read_psd_saved(&b[r.p..], nch, colours, &names, merged_alpha, bpc, w, h).unwrap_or_default();
     for l in &mut layers {
         color.apply(depth_of(bpc), &mut l.rgba);
     }
@@ -1644,7 +1670,44 @@ fn parse_psd_as(b: &[u8], flat: bool) -> Result<(DocData, Notes), String> {
         }
         color.profile = p;
     }
-    Ok((DocData { w: w as u32, h: h as u32, active, depth: depth_of(bpc), layers, profile: color.profile, note: color.note, extra: Default::default() }, notes))
+    Ok((DocData { w: w as u32, h: h as u32, active, depth: depth_of(bpc), layers, profile: color.profile, note: color.note, extra }, notes))
+}
+
+/// The alpha channels behind the flattened picture that have a name: selections kept with
+/// the file. A damaged or unusual one is left out, the picture opens all the same.
+#[allow(clippy::too_many_arguments)]
+fn read_psd_saved(data: &[u8], nch: usize, colours: usize, names: &[String], alpha: bool, bpc: usize, w: usize, h: usize) -> Result<Vec<crate::channels::Saved>, String> {
+    // The transparency has a name of its own in newer files only.
+    let own = names.first().is_some_and(|n| n == "Transparency") && alpha;
+    let names = &names[own as usize..];
+    let first = colours + alpha as usize;
+    let count = nch.saturating_sub(first).min(names.len()).min(crate::channels::MAX);
+    let mut out = Vec::new();
+    if count == 0 {
+        return Ok(out);
+    }
+    let mut r = Rd::new(data);
+    let comp = r.u16()?;
+    if comp > 1 {
+        return Ok(out);
+    }
+    let pl = Place { left: 0, top: 0, lw: w, lh: h, bpc, w, h, step: 1 };
+    let counts = if comp == 1 { r.take(nch * h * 2)? } else { &[][..] };
+    let mut scratch = Vec::new();
+    for ch in 0..first + count {
+        let (c, body) = if comp == 1 {
+            let c = &counts[ch * h * 2..(ch + 1) * h * 2];
+            (c, r.take(c.chunks_exact(2).map(|s| u16::from_be_bytes([s[0], s[1]]) as usize).sum())?)
+        } else {
+            (&[][..], r.take(w * h * bpc)?)
+        };
+        if ch >= first {
+            let mut m = vec![0u8; w * h];
+            decode_plane(comp, c, body, &pl, &mut m, &[0], &mut scratch)?;
+            out.push(crate::channels::Saved::new(&names[ch - first], &m));
+        }
+    }
+    Ok(out)
 }
 
 /// The flat picture files fude opens, besides its own and the layered ones.

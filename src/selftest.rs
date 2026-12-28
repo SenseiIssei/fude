@@ -10,6 +10,7 @@ use crate::app::{Action, App, Pointer, Src, Tool};
 use crate::gpu::Tex;
 
 mod anim;
+mod area;
 #[cfg(feature = "demo")]
 mod demo;
 mod brushes;
@@ -20,6 +21,7 @@ mod files;
 mod fills;
 mod filters;
 mod fx;
+mod hands;
 mod lapse;
 mod lapsefuzz;
 mod layers;
@@ -318,6 +320,9 @@ impl App {
             self.text_layers(dir, &mut r, &mut check);
             self.path_tools(dir, &mut r, &mut check);
             self.comic_tools(dir, &mut r, &mut check);
+        }
+        if part(14) {
+            self.area_tools(dir, &mut r, &mut check);
         }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
@@ -672,7 +677,7 @@ impl App {
         self.test_frame();
         self.set_color([0.0, 0.0, 0.0]);
         self.bg = [1.0, 1.0, 1.0];
-        self.grad_radial = false;
+        self.grad.shape = 0;
         self.grad_clear = false;
         self.grad_opacity = 1.0;
         self.tool = Tool::Gradient;
@@ -689,7 +694,7 @@ impl App {
         check(&mut r, shown[0].abs_diff(128) < 12, &format!("the gradient shows while dragging (px {:?})", shown));
         check(&mut r, g0[0] < 4 && g1[0] > 251 && gm[0].abs_diff(128) < 6 && gm[3] == 255, &format!("linear gradient black to white (ends {} / {}, middle {})", g0[0], g1[0], gm[0]));
         check(&mut r, self.canvas.undo.last().map(|e| e.label) == Some("Gradient") && self.canvas.preview.is_none(), "gradient is one history step");
-        self.grad_radial = true;
+        self.grad.shape = 1;
         self.grad_clear = true;
         self.pointer_down(self.pen([1200.0, 750.0], 1.0));
         self.pointer_move(self.pen([1500.0, 750.0], 1.0));
@@ -701,7 +706,7 @@ impl App {
         self.actions.push(Action::Undo);
         self.actions.push(Action::Undo);
         self.test_frame();
-        self.grad_radial = false;
+        self.grad.shape = 0;
         self.grad_clear = false;
         self.tool = Tool::Brush;
 
@@ -1949,7 +1954,9 @@ impl App {
         self.run_command(crate::keys::Target::Tool(Tool::Lasso));
         let cycled = self.tool == Tool::PolyLasso;
         self.run_command(crate::keys::Target::Tool(Tool::Lasso));
-        check(r, cycled && self.tool == Tool::Lasso, "the lasso key again switches between freehand and polygon");
+        let cycled = cycled && self.tool == Tool::MagLasso;
+        self.run_command(crate::keys::Target::Tool(Tool::Lasso));
+        check(r, cycled && self.tool == Tool::Lasso, "the lasso key again goes through freehand, polygon and magnetic");
 
         // ---- Quick mask: paint the selection as a red film.
         self.actions.push(Action::Deselect);

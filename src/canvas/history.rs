@@ -90,6 +90,7 @@ impl Canvas {
             }
             Op::Comps(l) => Some(self.swap_comps(l)),
             Op::Anim(s) => Some(Op::Anim(self.anim_swap(gpu, s))),
+            Op::Saved(l) => Some(Op::Saved(std::mem::replace(&mut self.saved, l))),
             Op::Adjust { id, adj } => {
                 let i = self.index_of(id)?;
                 let old = self.layers[i].adjust.replace(adj)?;

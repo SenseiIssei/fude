@@ -130,6 +130,12 @@ impl App {
             ui.label("Perspective");
             ui.checkbox(&mut self.persp_snap, "Strokes follow the perspective lines");
             ui.end_row();
+            ui.label("Quick shapes");
+            save |= ui.checkbox(&mut self.quick_on, "Holding a stroke still at its end straightens it").tip("Into a line, arc, ellipse or rectangle that follows the pen until it lifts").changed();
+            ui.end_row();
+            ui.label("Touch");
+            save |= ui.checkbox(&mut self.touch_on, "Fingers move, zoom and turn the view").tip("A tap with two fingers undoes, with three it redoes. Fingers do nothing while the pen is near").changed();
+            ui.end_row();
         });
         theme::hint(ui, "Drag from a ruler onto the canvas to make a guide, drag it back to remove it.");
         save

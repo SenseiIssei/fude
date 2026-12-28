@@ -375,7 +375,7 @@ pub fn mask_outline(mask: &[u8], w: u32, h: u32) -> Option<Vec<Vec<[f32; 2]>>> {
 
 /// Squared Euclidean distance (in pixels) from every pixel to the nearest pixel where
 /// `seed` is true, by Felzenszwalb and Huttenlocher's separable transform.
-fn distance2(seed: impl Fn(usize) -> bool, w: usize, h: usize) -> Vec<f32> {
+pub fn distance2(seed: impl Fn(usize) -> bool, w: usize, h: usize) -> Vec<f32> {
     const INF: f32 = 1e20;
     let mut d: Vec<f32> = (0..w * h).map(|i| if seed(i) { 0.0 } else { INF }).collect();
     let n = w.max(h);

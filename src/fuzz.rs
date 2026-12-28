@@ -273,7 +273,8 @@ fn doc() -> DocData {
     // Two events of the time lapse: a kind, the length, the content.
     let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
     let lapse = crate::lapse::Saved { blocks: vec![events[..].into()], on: true, nums: (1..=layers.len() as u32).collect(), layers: 20 };
-    DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse), ..Default::default() } }
+    let saved = vec![crate::channels::Saved::new("Hair", &pixels(9)[..(W * H) as usize]), crate::channels::Saved::new("Sky", &[255; (W * H) as usize])];
+    DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse), saved, ..Default::default() } }
 }
 
 /// The same with more bits, which leaves the animation out.

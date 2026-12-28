@@ -153,29 +153,6 @@ impl Canvas {
         self.full_dirty = true;
     }
 
-    pub(super) fn draw_gradient(&mut self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder) {
-        self.grad_due = false;
-        let (Some(g), Some(scratch), Some(id)) = (self.grad, &self.scratch, self.preview) else { return };
-        let Some(layer) = self.layers.iter().find(|l| l.id == id) else { return };
-        let pm = |c: [f32; 4]| [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
-        let u = gpu::GradientUniform {
-            a: g.a,
-            b: g.b,
-            c0: pm(g.c0),
-            c1: pm(g.c1),
-            radial: g.radial as u32,
-            flags: (self.sel.is_some() as u32) | ((layer.lock_alpha as u32) << 1),
-            opacity: g.opacity,
-            pad: 0,
-        };
-        let off = gpu.arena.push(&u);
-        let sel = self.sel.as_ref().map(|s| &s.tex.view).unwrap_or(&gpu.white.view);
-        let bind = gpu.pair_bind::<gpu::GradientUniform>(&layer.tex.view, sel);
-        let mut pass = gpu::load_pass(enc, &scratch.view, "gradient");
-        pass.set_pipeline(&gpu.pipes(self.depth).gradient);
-        pass.set_bind_group(0, &bind, &[off]);
-        pass.draw(0..3, 0..1);
-    }
 
     pub fn apply_gradient(&mut self, gpu: &mut Gpu) {
         if self.grad_due {

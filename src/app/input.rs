@@ -96,6 +96,14 @@ impl App {
                 return;
             }
         }
+        // In the refine window the pen marks hair.
+        if matches!(self.dialog, Dialog::Refine(_)) {
+            if matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+                self.drag_src = Some(p.src);
+                self.refine_pen(Some(self.view.screen_to_doc(p.pos, self.doc_size())), true);
+            }
+            return;
+        }
         // The fill window moves the place to copy from.
         if matches!(self.dialog, Dialog::ContentFill(_)) {
             let plain = matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space;
@@ -133,6 +141,14 @@ impl App {
             return;
         }
         let ppp = self.ppp();
+        // Alt + right button: size to the sides, hardness up and down.
+        if p.src == Src::Mouse(MouseButton::Right) && self.mods.alt_key() && self.canvas.xform.is_none() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) {
+            let b = self.current_brush();
+            self.drag = Drag::Size { size0: b.size, hard0: Some(b.hardness), at: p.pos };
+            self.drag_src = Some(p.src);
+            self.window.request_redraw();
+            return;
+        }
         let wants_palette = p.src == Src::Mouse(MouseButton::Right) || (p.barrel && self.barrel == BarrelAction::Palette);
         if wants_palette {
             self.palette = Some(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
@@ -157,7 +173,13 @@ impl App {
         if self.poly.is_some() && !matches!(tool, Tool::Lasso | Tool::PolyLasso) {
             self.poly = None;
         }
-        if left && (tool == Tool::PolyLasso || (tool == Tool::Lasso && self.poly.is_some())) {
+        // While something is transformed, every press works its box.
+        let free = left && self.canvas.xform.is_none();
+        if free && self.mag_press(tool, d) {
+            self.window.request_redraw();
+            return;
+        }
+        if free && (tool == Tool::PolyLasso || (tool == Tool::Lasso && self.poly.is_some())) {
             let mode = self.sel_mode_now();
             self.poly_click(d, mode);
             self.drag_src = None;
@@ -171,7 +193,7 @@ impl App {
         }
         let plain = !p.barrel && !self.space && !self.rkey && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
         if plain && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.mods.control_key() && self.mods.alt_key() {
-            self.drag = Drag::Size { x0: p.pos[0], size0: self.current_brush().size, at: p.pos };
+            self.drag = Drag::Size { size0: self.current_brush().size, hard0: None, at: p.pos };
             self.window.request_redraw();
             return;
         }
@@ -214,13 +236,14 @@ impl App {
         // Snap the starting point of selections and shapes.
         let d = if matches!(tool, Tool::RectSel | Tool::EllipseSel | Tool::Shape | Tool::Path | Tool::Gradient) { self.snap_point(d) } else { d };
         // While transforming, every editing tool works the box; view tools stay view tools.
-        if let Some(x) = &self.canvas.xform {
-            if !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
-                let grab = self.xform_hit(p.pos);
-                let mut pts0 = [[0.0; 2]; 16];
-                for (k, q) in x.points().iter().enumerate() {
-                    pts0[k] = *q;
-                }
+        if self.canvas.xform.is_some() && !matches!(tool, Tool::Hand | Tool::Zoom | Tool::Rotate) {
+            let grab = self.xform_hit(p.pos);
+            let Some(grab) = self.bend_press(d, grab) else {
+                self.window.request_redraw();
+                return;
+            };
+            if let Some(x) = &self.canvas.xform {
+                let pts0 = x.points().to_vec();
                 self.drag = Drag::Xform { grab, start: d, center0: x.center, sx0: x.sx, sy0: x.sy, rot0: x.rot, pts0 };
                 self.window.request_redraw();
                 return;
@@ -311,6 +334,10 @@ impl App {
         if self.canvas.wrap && self.canvas.fold(d) != d && matches!(tool, Tool::LassoFill | Tool::Shape | Tool::Gradient) {
             self.say("In tile mode this tool works in the middle picture");
         }
+        if self.sel_move_press(tool, self.view.screen_to_doc(p.pos, doc)) {
+            self.window.request_redraw();
+            return;
+        }
         match tool {
             t @ (Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) => {
                 let erase = t == Tool::Eraser;
@@ -353,6 +380,7 @@ impl App {
                 let c = self.sym_c();
                 self.engine.mirror_x = self.sym_x.then_some(c[0]).filter(|_| !smudge);
                 self.engine.mirror_y = self.sym_y.then_some(c[1]).filter(|_| !smudge);
+                self.engine.pixel = self.pixel_line().filter(|_| !smudge && !tone);
                 self.canvas.radial = self.radial_now().filter(|_| !smudge);
                 let mut s = self.sample(&p);
                 if let Some(q) = self.assist_begin([s.x, s.y]).filter(|_| !smudge) {
@@ -377,6 +405,7 @@ impl App {
                 self.last_end = Some(s);
                 self.persp_dir = None;
                 self.persp_start = (self.canvas.aids.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
+                self.quick_begin(&p, s, erase);
                 self.drag = Drag::Stroke { erase };
             }
             // Went to their own tools above.
@@ -389,6 +418,10 @@ impl App {
                 self.drag_src = None;
                 self.magic_wand(d);
             }
+            Tool::SelBrush => self.sel_brush_press(d),
+            // Took its press above.
+            Tool::MagLasso => {}
+            Tool::Crop => self.crop_press(self.view.screen_to_doc(p.pos, doc)),
             Tool::Shape => {
                 if self.canvas.active_hidden() {
                     self.say("The active layer is hidden");
@@ -467,7 +500,7 @@ impl App {
             self.window.request_redraw();
             return;
         }
-        if self.content_fill_drag(self.view.screen_to_doc(p.pos, doc)) {
+        if self.content_fill_drag(self.view.screen_to_doc(p.pos, doc)) || self.refine_pen(Some(self.view.screen_to_doc(p.pos, doc)), false) {
             return;
         }
         // Snapped position for the drags that use it (selections, shapes, guides).
@@ -477,6 +510,10 @@ impl App {
             Drag::Stroke { erase } => {
                 let erase = *erase;
                 let mut s = self.sample(&p);
+                if self.quick_move(&p, s) {
+                    self.window.request_redraw();
+                    return;
+                }
                 if let Some(q) = self.assist_snap([s.x, s.y]) {
                     (s.x, s.y) = (q[0], q[1]);
                 }
@@ -507,13 +544,15 @@ impl App {
                 self.last_end = Some(s);
             }
             Drag::Xform { grab, start, center0, sx0, sy0, rot0, pts0 } => {
-                let (grab, start, center0, sx0, sy0, rot0, pts0) = (*grab, *start, *center0, *sx0, *sy0, *rot0, *pts0);
+                let (grab, start, center0, sx0, sy0, rot0, pts0) = (*grab, *start, *center0, *sx0, *sy0, *rot0, pts0.clone());
                 let d = self.view.screen_to_doc(p.pos, doc);
-                let shift = self.mods.shift_key();
+                let (shift, alt) = (self.mods.shift_key(), self.mods.alt_key());
                 if let Some(x) = self.canvas.xform.as_mut() {
                     let [w, h] = x.size();
                     let dv = [d[0] - start[0], d[1] - start[1]];
                     match grab {
+                        _ if x.bend.is_some() => App::bend_drag(x, grab, &pts0, d, dv),
+                        Grab::Pivot => x.set_pivot(d),
                         Grab::Move if x.mode != XMode::Free => {
                             for (k, q) in x.points_mut().iter_mut().enumerate() {
                                 *q = [pts0[k][0] + dv[0], pts0[k][1] + dv[1]];
@@ -526,14 +565,30 @@ impl App {
                         }
                         Grab::Move => x.center = [center0[0] + d[0] - start[0], center0[1] + d[1] - start[1]],
                         Grab::Rotate => {
-                            let a0 = (start[1] - center0[1]).atan2(start[0] - center0[0]);
-                            let a = (d[1] - center0[1]).atan2(d[0] - center0[0]);
+                            let c = x.pivot_now();
+                            let a0 = (start[1] - c[1]).atan2(start[0] - c[0]);
+                            let a = (d[1] - c[1]).atan2(d[0] - c[0]);
                             let mut r = rot0 + wrap_pi(a - a0);
                             if shift {
                                 let q = 15f32.to_radians();
                                 r = (r / q).round() * q;
                             }
-                            x.rot = wrap_pi(r);
+                            x.around_pivot(|x| x.rot = wrap_pi(r));
+                        }
+                        // Around the reference point: how far the handle is from it now.
+                        Grab::Corner(_) | Grab::Edge(_) if alt => {
+                            let [gx, gy] = grab.signs();
+                            let c = x.pivot_now();
+                            let turn = |v: [f32; 2]| [v[0] * rot0.cos() + v[1] * rot0.sin(), -v[0] * rot0.sin() + v[1] * rot0.cos()];
+                            let (from, to) = (turn([start[0] - c[0], start[1] - c[1]]), turn([d[0] - c[0], d[1] - c[1]]));
+                            let min = 1.0 / w.max(h);
+                            let ratio = |k: usize| if from[k].abs() < 1.0 { 1.0 } else { to[k] / from[k] };
+                            let mut k = [if gx != 0.0 { ratio(0) } else { 1.0 }, if gy != 0.0 { ratio(1) } else { 1.0 }];
+                            if matches!(grab, Grab::Corner(_)) && !shift {
+                                k = [(from[0] * to[0] + from[1] * to[1]) / (from[0] * from[0] + from[1] * from[1]).max(1e-6); 2];
+                            }
+                            let keep = |n: f32, old: f32| if n.abs() < min { min.copysign(old) } else { n };
+                            x.around_pivot(|x| (x.sx, x.sy) = (keep(sx0 * k[0], sx0), keep(sy0 * k[1], sy0)));
                         }
                         Grab::Corner(_) | Grab::Edge(_) => {
                             let [gx, gy] = grab.signs();
@@ -567,7 +622,7 @@ impl App {
                         }
                     }
                     let label = match grab {
-                        Grab::Move | Grab::Point(_) => None,
+                        Grab::Move | Grab::Point(_) | Grab::Pivot => None,
                         Grab::Rotate => Some(format!("{:.1}°", x.rot.to_degrees())),
                         _ => Some(format!("{:.0}% × {:.0}%", x.sx * 100.0, x.sy * 100.0)),
                     };
@@ -580,10 +635,18 @@ impl App {
             Drag::Pan { start, pan0 } => {
                 self.view.pan = [pan0[0] + p.pos[0] - start[0], pan0[1] + p.pos[1] - start[1]];
             }
-            Drag::Size { x0, size0, .. } => {
-                let s = (*size0 * ((p.pos[0] - *x0) * 0.006).exp()).clamp(1.0, 2000.0);
-                self.current_brush_mut().size = s;
-                self.show_osd(format!("Size {s:.0} px"));
+            Drag::Size { size0, hard0, at } => {
+                let s = (*size0 * ((p.pos[0] - at[0]) * 0.006).exp()).clamp(1.0, 2000.0);
+                let h = hard0.map(|h| (h + (p.pos[1] - at[1]) * 0.004).clamp(0.0, 1.0));
+                let b = self.current_brush_mut();
+                b.size = s;
+                if let Some(h) = h {
+                    b.hardness = h;
+                }
+                self.show_osd(match h {
+                    Some(h) => format!("Size {s:.0} px, hardness {:.0}%", h * 100.0),
+                    None => format!("Size {s:.0} px"),
+                });
             }
             Drag::Rotate { angle0, rot0, center, anchor } => {
                 let a = (p.pos[1] - center[1]).atan2(p.pos[0] - center[0]);
@@ -617,6 +680,20 @@ impl App {
                 let off = [(d[0] - start[0]).round() as i32, (d[1] - start[1]).round() as i32];
                 self.canvas.move_offset = Some((*id, off));
                 self.canvas.mark_all_dirty();
+            }
+            // The outline follows the pen once a frame.
+            Drag::Mag => {}
+            Drag::Crop(b) => {
+                let (b, d) = (b.clone(), self.view.screen_to_doc(p.pos, doc));
+                self.crop_drag(&b, d);
+            }
+            Drag::SelBrush(s) => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                s.to(d, &self.sel_opts);
+            }
+            Drag::MoveSel(m) => {
+                let d = self.view.screen_to_doc(p.pos, doc);
+                m.by = [(d[0] - m.from[0]).round() as i32, (d[1] - m.from[1]).round() as i32];
             }
             Drag::Shape { a, b, .. } => {
                 let mut d = snapped;
@@ -700,6 +777,10 @@ impl App {
         if self.content_fill_press(None) {
             return;
         }
+        if self.refine_pen(None, false) {
+            self.drag_src = None;
+            return;
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         self.drag_src = None;
         self.persp_start = None;
@@ -722,13 +803,16 @@ impl App {
                 }
             }
             Drag::Stroke { erase } => {
+                let shaped = self.quick_end();
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
-                self.engine.end(b, &mut self.stamps);
+                if !shaped {
+                    self.engine.end(b, &mut self.stamps);
+                }
                 let smudge = self.canvas.smudging();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.canvas.add_second(self.engine.second_dabs());
-                let label = if smudge { self.canvas.smudge_label() } else if erase { "Erase" } else { "Brush stroke" };
+                let label = if smudge { self.canvas.smudge_label() } else if shaped { "Quick shape" } else if erase { "Erase" } else { "Brush stroke" };
                 self.canvas.end_stroke(&mut self.gpu, label);
                 if !erase && !smudge {
                     self.remember_color();
@@ -744,7 +828,8 @@ impl App {
                 } else if self.shape_fill {
                     if !tiny && self.shape != ShapeKind::Line {
                         let poly = self.shape_path(a, b);
-                        let mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+                        let mut mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+                        self.pixel_mask(&mut mask);
                         let mut r = crate::canvas::IRect::EMPTY;
                         for q in &poly {
                             r.add_circle(q[0], q[1], 1.0);
@@ -793,6 +878,10 @@ impl App {
                 }
             }
             Drag::LassoFill { pts } => self.lasso_fill(&pts),
+            Drag::MoveSel(m) => self.sel_move_drop(m),
+            Drag::Crop(_) => self.crop_release(),
+            Drag::Mag => self.mag_release(self.view.screen_to_doc(p.pos, self.doc_size())),
+            Drag::SelBrush(s) => self.sel_brush_done(*s),
             Drag::Vector(d) => self.vec_release(*d),
             Drag::Text(d) => self.text_release(*d),
             Drag::Comic { a, b, what } => self.comic_release(a, b, what),
@@ -964,6 +1053,7 @@ impl App {
                     }
                 }
             },
+            WindowEvent::Touch(t) => self.on_touch(t.phase, t.id, [t.location.x as f32, t.location.y as f32]),
             WindowEvent::MouseWheel { delta, .. } => {
                 if !self.canvas_hit(self.mouse[0], self.mouse[1]) {
                     return;
