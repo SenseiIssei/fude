@@ -26,6 +26,8 @@ struct Dyn {
     bg: vec4<f32>,
     // Hue (fraction of the wheel), saturation, brightness, towards the background.
     jitter: vec4<f32>,
+    // Speckles; 1 when the dabs bring their colours along in the seed.
+    more: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> dy: Dyn;
 
@@ -53,13 +55,18 @@ struct VOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, s: Stamp) -> VOut {
+    return corner(vi, s);
+}
+
+fn corner(vi: u32, s: Stamp) -> VOut {
     var corners = array<vec2<f32>, 6>(
         vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
         vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0),
     );
     let c = corners[vi];
     let r = max(s.radius, 0.5);
-    let ry = max(r * s.roundness, 0.5);
+    // Below zero the tip is mirrored sideways.
+    let ry = max(r * abs(s.roundness), 0.5);
     // One extra pixel around the tip so the anti aliased edge is never cut off.
     let half = vec2(r + 1.0, ry + 1.0);
     let local = c * half;
@@ -68,7 +75,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, s: Stamp) -> VOut {
     let p = s.pos + vec2(local.x * ca - local.y * sa, local.x * sa + local.y * ca);
     var o: VOut;
     o.clip = vec4(p.x / g.doc_size.x * 2.0 - 1.0, 1.0 - p.y / g.doc_size.y * 2.0, 0.0, 1.0);
-    o.uv = local / vec2(r, ry);
+    o.uv = local / vec2(select(r, -r, s.roundness < 0.0), ry);
     o.aa = 1.0 / ry;
     o.hardness = s.hardness;
     // Tips smaller than a pixel fade instead of flickering in and out.
@@ -119,6 +126,12 @@ fn tip_cover(v: VOut, k: f32) -> f32 {
         let half_texel = 0.5 / 128.0;
         let tv = textureSampleLevel(tip_tex, samp, clamp(t, vec2(half_texel), vec2(1.0 - half_texel)), 0.0).r;
         a = select(0.0, tv, inside);
+        if (v.hardness > 1.5) {
+            // Hairs: the picture says how far down each one reaches, the hardness (from 2
+            // on) how low the brush is held.
+            let up = 3.1 - v.hardness;
+            a = smoothstep(up - 0.1, up + 0.1, a);
+        }
     }
     if (g.grain > 0.0) {
         var gv = 0.0;
@@ -231,4 +244,78 @@ fn fs_both(v: VOut) -> Three {
     let o = clamp(tip_cover(v, v.flow), 0.0, 1.0);
     let c = clamp(tip_cover(v, v.opacity), 0.0, 1.0);
     return Three(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c), vec4(dab_color(v.seed) * o, o));
+}
+
+// The same outputs for dabs with speckles or with colours of their own.
+
+struct VDyn {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) aa: f32,
+    @location(2) hardness: f32,
+    @location(3) flow: f32,
+    @location(4) opacity: f32,
+    @location(5) @interpolate(flat) seed: u32,
+};
+
+@vertex
+fn vs_dyn(@builtin(vertex_index) vi: u32, s: Stamp) -> VDyn {
+    let o = corner(vi, s);
+    return VDyn(o.clip, o.uv, o.aa, o.hardness, o.flow, o.opacity, bitcast<u32>(s.seed));
+}
+
+// White noise fixed to the picture's pixels.
+fn speck(p: vec2<f32>) -> f32 {
+    var h = u32(p.x) * 1597334677u ^ u32(p.y) * 3812015801u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+
+// `tip_cover` with speckles: where the dab is not solid, pixels take the paint or do not. The
+// texture may depend on the flow, so the share of pixels comes from what is left after both.
+fn dyn_cover(d: VDyn, k: f32) -> f32 {
+    let v = VOut(d.clip, d.uv, d.aa, d.hardness, d.flow, d.opacity, 0.0);
+    let a = clamp(tip_cover(v, k), 0.0, 1.0);
+    if (dy.more.x <= 0.0) {
+        return a;
+    }
+    let full = max(a, min(k, 1.0));
+    let s = select(0.0, full, speck(d.clip.xy) * full < a);
+    return clamp(mix(a, s, dy.more.x), 0.0, 1.0);
+}
+
+fn dyn_color(d: VDyn) -> vec3<f32> {
+    if (dy.more.y == 0.0) {
+        return dab_color(bitcast<f32>(d.seed));
+    }
+    // `pack_colour` backwards: ten bits for each channel.
+    let v = (d.seed & 0x7fffffu) | (((((d.seed >> 23u) & 0xffu) - 64u) & 0x3fu) << 23u) | ((d.seed >> 31u) << 29u);
+    return vec3<f32>(vec3(v, v >> 10u, v >> 20u) & vec3(1023u)) / 1023.0;
+}
+
+@fragment
+fn fs_dyn(d: VDyn) -> @location(0) vec4<f32> {
+    let o = dyn_cover(d, d.flow);
+    return vec4(o, 0.0, 0.0, o);
+}
+
+@fragment
+fn fs_dyn_ceil(d: VDyn) -> Two {
+    let o = dyn_cover(d, d.flow);
+    let c = dyn_cover(d, d.opacity);
+    return Two(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c));
+}
+
+@fragment
+fn fs_dyn_color(d: VDyn) -> TwoC {
+    let o = dyn_cover(d, d.flow);
+    return TwoC(vec4(o, 0.0, 0.0, o), vec4(dyn_color(d) * o, o));
+}
+
+@fragment
+fn fs_dyn_both(d: VDyn) -> Three {
+    let o = dyn_cover(d, d.flow);
+    let c = dyn_cover(d, d.opacity);
+    return Three(vec4(o, 0.0, 0.0, o), vec4(c, 0.0, 0.0, c), vec4(dyn_color(d) * o, o));
 }

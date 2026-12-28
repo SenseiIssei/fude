@@ -1,16 +1,18 @@
 //! The brush presets inside Photoshop's .abr files (version 6 and up): shape, dynamics,
 //! texture, dual brush and colour settings from the "desc" section, and the patterns the
 //! textures use from "patt". Presets are read one after the other, so only one is ever
-//! unpacked. What fude has no setting for (noise, wet edges, bristle tips, jitter driven
-//! by the pen wheel) is left out.
+//! unpacked. The pen's wheel counts as its turn, bristle tips become fude's own hair tip,
+//! and what fude has no setting for (erodible tips, brush pose, texture per dab) is left
+//! out.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::abr::{self, R};
 use crate::app::{App, Tool};
-use crate::brush::{AngleMode, Brush, TEX_IMAGE, TIP_IMAGE};
+use crate::brush::{AngleMode, Brush, TEX_IMAGE, TIP_HAIRS, TIP_IMAGE};
 use crate::dual::Dual;
+use crate::sensors::{Link, Param, Sensor};
 
 /// One preset, its pictures still named by their ids.
 pub struct Preset {
@@ -169,7 +171,8 @@ fn mode(v: Option<&[u8]>) -> u32 {
     }
 }
 
-/// What drives a dynamic (`bVTy`): 2 is the pen pressure, 3 the tilt, 5 and 6 the direction.
+/// What drives a dynamic (`bVTy`): 1 fades out over some steps, 2 is the pen pressure, 3 the
+/// tilt, 4 the wheel, 5 and 6 the direction, 7 and 8 how the pen is turned.
 fn control(v: Option<&Val>) -> i32 {
     v.and_then(|v| v.num("bVTy")).unwrap_or(0.0) as i32
 }
@@ -184,6 +187,24 @@ fn pressure(v: Option<&Val>, minimum: Option<f32>) -> f32 {
         return 0.0;
     }
     (1.0 - minimum.or_else(|| v.and_then(|v| v.pct("Mnm "))).unwrap_or(0.0)).clamp(0.0, 1.0)
+}
+
+/// The links for what the plain settings cannot do: every control but the pressure (`all`:
+/// that as well), and the jitter where `loose`.
+fn links(p: Param, v: Option<&Val>, minimum: Option<f32>, all: bool, loose: bool, out: &mut Vec<Link>) {
+    let down = 1.0 - minimum.or_else(|| v.and_then(|v| v.pct("Mnm "))).unwrap_or(0.0).clamp(0.0, 1.0);
+    let steps = v.and_then(|v| v.num("fStp")).unwrap_or(25.0).clamp(1.0, 9999.0);
+    out.extend(match control(v) {
+        1 => Some(Link::new(p, Sensor::Fade, down).falling().over(steps)),
+        2 if all => Some(Link::new(p, Sensor::Pressure, down)),
+        3 => Some(Link::new(p, Sensor::Tilt, down)),
+        4 | 7 | 8 => Some(Link::new(p, Sensor::Rotation, down)),
+        _ => None,
+    });
+    let j = jitter(v).min(1.0);
+    if loose && j > 0.0 {
+        out.push(Link::new(p, Sensor::RandomDab, j));
+    }
 }
 
 fn tip_id(shape: &Val) -> String {
@@ -220,6 +241,21 @@ fn preset(v: &Val, k: usize) -> Option<Preset> {
     let spacing = shape.pct("Spcn").filter(|s| *s > 0.0).unwrap_or(0.25);
     if !tip.is_empty() {
         b.tip = TIP_IMAGE;
+    } else if shape.num("Hrdn").is_none() {
+        // Neither a picture nor a round tip: one of the bristle tips.
+        (b.tip, b.angle_mode, b.dy.hair) = (TIP_HAIRS, AngleMode::Direction, [0.5, 0.35]);
+        b.dy.links.push(Link::new(Param::Hardness, Sensor::Pressure, 0.6));
+    }
+    let on = |v: &Val, k| v.flag(k) == Some(true);
+    b.dy.flip = [on(shape, "flipX"), on(shape, "flipY")];
+    if on(v, "Nose") {
+        b.dy.noise = 0.6;
+    }
+    if on(v, "Wtdg") {
+        b.dy.wet = 0.7;
+    }
+    if on(v, "Rpt ") {
+        b.dy.air = 30.0;
     }
 
     if let Some(on) = v.flag("useTipDynamics") {
@@ -228,7 +264,17 @@ fn preset(v: &Val, k: usize) -> Option<Preset> {
             let s = v.get("szVr");
             b.size_jitter = jitter(s).min(1.0);
             b.size_pressure = pressure(s, v.pct("minimumDiameter"));
+            links(Param::Size, s, v.pct("minimumDiameter"), false, false, &mut b.dy.links);
+            links(Param::Roundness, v.get("roundnessDynamics"), v.pct("minimumRoundness"), true, true, &mut b.dy.links);
+            for (k, p) in [("flipX", Param::FlipX), ("flipY", Param::FlipY)] {
+                if v.flag(k) == Some(true) {
+                    b.dy.links.push(Link::new(p, Sensor::RandomDab, 1.0));
+                }
+            }
             let a = v.get("angleDynamics");
+            if control(a) != 3 {
+                links(Param::Angle, a, Some(0.0), true, false, &mut b.dy.links);
+            }
             b.angle_jitter = jitter(a).min(1.0);
             b.angle_mode = match control(a) {
                 5 | 6 => AngleMode::Direction,
@@ -240,16 +286,26 @@ fn preset(v: &Val, k: usize) -> Option<Preset> {
     let scatter = v.flag("useScatter") == Some(true);
     if scatter {
         b.scatter = jitter(v.get("scatterDynamics"));
+        links(Param::Scatter, v.get("scatterDynamics"), None, true, false, &mut b.dy.links);
     }
     b.spacing = dab_spacing(spacing, scatter, v).clamp(0.01, 2.0);
     if let Some(on) = v.flag("usePaintDynamics") {
         b.flow_pressure = if on { pressure(v.get("prVr"), None) } else { 0.0 };
         b.opacity_pressure = if on { pressure(v.get("opVr"), None) } else { 0.0 };
+        if on {
+            links(Param::Flow, v.get("prVr"), None, false, true, &mut b.dy.links);
+            links(Param::Opacity, v.get("opVr"), None, false, true, &mut b.dy.links);
+        }
     }
     if v.flag("useColorDynamics") == Some(true) {
         let of = |k| v.pct(k).unwrap_or(0.0).clamp(0.0, 1.0);
         (b.hue_jitter, b.sat_jitter, b.val_jitter) = (of("H   "), of("Strt"), of("Brgh"));
         b.bg_jitter = jitter(v.get("clVr")).min(1.0);
+        // From the brush colour to the background colour: with the way, or at a light touch.
+        let c = v.get("clVr");
+        let from = b.dy.links.len();
+        links(Param::Mix, c, Some(0.0), true, false, &mut b.dy.links);
+        b.dy.links[from..].iter_mut().for_each(|l| l.curve = l.curve.flipped());
     }
 
     let mut pattern = None;
@@ -396,7 +452,7 @@ fn channel(r: &mut R, w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 /// How often the shorter side repeats in the square texture, and that square's side.
-fn square(w: u32, h: u32) -> (u32, u32, u32) {
+pub fn square(w: u32, h: u32) -> (u32, u32, u32) {
     let side = w.max(h);
     let times = |n: u32| ((side as f32 / n as f32).round() as u32).max(1);
     (side, times(w), times(h))
@@ -558,7 +614,7 @@ pub mod fixtures {
         obj(k, "brVr", &[long("bVTy", control), long("fStp", 25), unit("jitter", jitter), unit("Mnm ", min)])
     }
     fn shape(size: f64, spacing: f64, tip: Option<&str>) -> Vec<u8> {
-        let mut v = vec![unit("Dmtr", size), unit("Angl", 30.0), unit("Rndn", 50.0), unit("Spcn", spacing), flag("Intr", true)];
+        let mut v = vec![unit("Dmtr", size), unit("Angl", 30.0), unit("Rndn", 50.0), unit("Spcn", spacing), flag("Intr", true), flag("flipX", tip.is_some())];
         match tip {
             Some(id) => v.push(text("sampledData", &format!("${id}"))),
             None => v.push(unit("Hrdn", 40.0)),
@@ -623,6 +679,11 @@ pub mod fixtures {
                 vary("szVr", 2, 30.0, 0.0),
                 unit("minimumDiameter", 25.0),
                 vary("angleDynamics", 6, 10.0, 0.0),
+                vary("roundnessDynamics", 8, 40.0, 0.0),
+                unit("minimumRoundness", 20.0),
+                flag("flipX", false),
+                flag("flipY", true),
+                flag("Wtdg", true),
                 flag("useScatter", true),
                 long("Cnt ", 2),
                 vary("scatterDynamics", 0, 80.0, 0.0),
@@ -638,7 +699,7 @@ pub mod fixtures {
                 flag("useTexture", false),
                 flag("usePaintDynamics", false),
                 flag("useColorDynamics", true),
-                vary("clVr", 0, 35.0, 0.0),
+                vary("clVr", 1, 35.0, 0.0),
                 unit("H   ", 15.0),
                 unit("Strt", 20.0),
                 unit("Brgh", 25.0),
@@ -656,9 +717,11 @@ pub mod fixtures {
                 unit("textureScale", 300.0),
                 flag("InvT", true),
                 flag("usePaintDynamics", true),
-                vary("prVr", 0, 0.0, 0.0),
-                vary("opVr", 2, 0.0, 40.0),
+                vary("prVr", 1, 0.0, 10.0),
+                vary("opVr", 2, 30.0, 40.0),
                 flag("useColorDynamics", false),
+                flag("Nose", true),
+                flag("Rpt ", true),
             ]),
         ];
         let mut list = Vec::new();
@@ -706,11 +769,20 @@ mod tests {
         assert_eq!((p[0].tip.as_str(), p[0].dual_tip.as_str()), (fixtures::LEAF, fixtures::SPECK));
         let d = &b.dual;
         assert_eq!((d.on, d.mode, d.size, d.spacing, d.scatter), (true, 2, 0.5, 0.5, 1.5));
+        assert_eq!((b.dy.flip, b.dy.wet, b.dy.noise, b.dy.air), ([true, false], 0.7, 0.0, 0.0));
+        assert_eq!(b.dy.links, [
+            Link::new(Param::Roundness, Sensor::Rotation, 0.8),
+            Link::new(Param::Roundness, Sensor::RandomDab, 0.4),
+            Link::new(Param::FlipY, Sensor::RandomDab, 1.0),
+            Link::new(Param::Mix, Sensor::Fade, 1.0).over(25.0),
+        ]);
 
         let b = &p[1].brush;
         assert_eq!((b.name.as_str(), b.tip, b.hardness, b.size_pressure, b.dual.on), ("Weave round", 0, 0.4, 0.0, false));
         assert_eq!((b.grain, b.grain_mode, b.grain_invert), (0.8, 8, true));
         assert!((b.opacity_pressure - 0.6).abs() < 1e-6 && b.flow_pressure == 0.0);
+        assert_eq!((b.dy.flip, b.dy.wet, b.dy.noise, b.dy.air), ([false; 2], 0.0, 0.6, 30.0));
+        assert_eq!(b.dy.links, [Link::new(Param::Flow, Sensor::Fade, 0.9).falling().over(25.0), Link::new(Param::Opacity, Sensor::RandomDab, 0.3)]);
         assert_eq!(p[1].pattern, Some((fixtures::WEAVE.to_string(), 300.0)));
         let t = pattern(&f, fixtures::WEAVE).unwrap();
         assert_eq!((t.w, t.h, t.px), (32, 16, fixtures::stripes()));

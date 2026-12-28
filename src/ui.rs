@@ -29,6 +29,7 @@ use crate::app::App;
 use crate::theme::{self, th};
 
 use brush_panel::brush_dab;
+pub(crate) use brush_panel::smudge_preview;
 use color_panel::color_wheel_in;
 pub(crate) use links::*;
 pub use command_palette::*;

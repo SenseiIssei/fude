@@ -15,6 +15,7 @@ mod demo;
 mod brushes;
 mod color;
 mod depth;
+mod engine;
 mod files;
 mod fills;
 mod lapse;
@@ -42,7 +43,7 @@ fn set_frame_size(w: u32, h: u32) {
 
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
 // documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
-// shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together. The parts need nothing
+// shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together, 9 the brush engine. The parts need nothing
 // from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -302,6 +303,9 @@ impl App {
         if part(8) {
             self.seams(dir, &mut r, &mut check);
         }
+        if part(9) {
+            self.brush_engine(dir, &mut r, &mut check);
+        }
 
         let _ = writeln!(r, "\n{} checks failed", fails);
         let _ = std::fs::write(dir.join("report.txt"), &r);
@@ -424,7 +428,7 @@ impl App {
         let (fx, fy) = crate::pen::rotate180(10.0, 20.0, [0.0, 0.0, 2560.0, 1440.0]);
         check(&mut r, (fx, fy) == (2550.0, 1420.0), "rotate180 mirrors through the centre of the mapped area");
         self.set_lefty(true);
-        let ev = |phase, x: f32, y: f32| crate::pen::PenEvent { phase, x, y, pressure: 0.6, tilt: [0.0, 0.0], barrel: false, eraser: false };
+        let ev = |phase, x: f32, y: f32| crate::pen::PenEvent { phase, x, y, pressure: 0.6, tilt: [0.0, 0.0], twist: 0.0, barrel: false, eraser: false };
         use crate::pen::{inject, PenPhase};
         self.tool = Tool::Brush;
         let cr = self.canvas_rect.get();
@@ -494,7 +498,7 @@ impl App {
         self.test_frame();
         check(&mut r, self.palette.is_some(), "right click opens the pop-up palette");
         let _ = self.shot(&dir.join("palette.png"));
-        let n = self.brushes.len() as f32;
+        let n = crate::brushlib::ring(&self.brushes).len() as f32;
         let a = -std::f32::consts::FRAC_PI_2 + 3.0 / n * std::f32::consts::TAU;
         self.click(c + egui::vec2(a.cos(), a.sin()) * 124.0);
         check(&mut r, self.brush_idx == 3 && self.palette.is_none(), &format!("picking a brush on the ring selects it and closes the palette ({})", self.brush.name));

@@ -1,44 +1,26 @@
 //! The brush list, the brush settings and the pen settings.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
+use egui::{Color32, CornerRadius, Pos2, pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 
 use crate::app::{Action, App, BarrelAction, Tool};
 use crate::brush::{AngleMode, PressureCurve};
-use crate::theme::{self, th, Tip};
+use crate::theme::{th, Tip};
 use super::pct_slider;
 
-fn brush_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
-    if b.smudge {
-        // Two colour bars pulled into each other along a wave.
-        let n = 40;
-        for i in 0..n {
-            let t = i as f32 / (n - 1) as f32;
-            let x = r.min.x + t * r.width();
-            let pull = (t * 2.0 - 0.6).clamp(0.0, 1.0) * b.opacity;
-            let wave = (t * std::f32::consts::TAU).sin() * r.height() * 0.15 * pull;
-            let top = Color32::from_rgb(214, 120, 96).lerp_to_gamma(Color32::from_rgb(110, 150, 210), pull * 0.5);
-            let bot = Color32::from_rgb(110, 150, 210).lerp_to_gamma(Color32::from_rgb(214, 120, 96), pull * 0.5);
-            let mid = r.center().y + wave;
-            let wdt = r.width() / (n - 1) as f32 + 0.5;
-            p.rect_filled(Rect::from_min_max(pos2(x, r.min.y + 2.0), pos2(x + wdt, mid)), 0.0, top);
-            p.rect_filled(Rect::from_min_max(pos2(x, mid), pos2(x + wdt, r.max.y - 2.0)), 0.0, bot);
-        }
-        return;
-    }
-    let n = 48;
-    let max_r = (r.height() * 0.45).min(2.0 + b.size.sqrt() * 1.2);
-    let soft = 1.0 - b.hardness;
-    for i in 0..=n {
-        let t = i as f32 / n as f32;
-        let pr = (t * std::f32::consts::PI).sin();
+/// Smudge brushes have no paint to show: two colour bars pulled into each other along a wave.
+pub(crate) fn smudge_preview(p: &egui::Painter, r: Rect, b: &crate::brush::Brush) {
+    let n = 40;
+    for i in 0..n {
+        let t = i as f32 / (n - 1) as f32;
         let x = r.min.x + t * r.width();
-        let y = r.center().y + (t * std::f32::consts::TAU).sin() * r.height() * 0.22;
-        let rad = (max_r * (1.0 - b.size_pressure * (1.0 - pr)) * b.roundness.max(0.3)).max(0.6);
-        let op = b.opacity * (1.0 - b.opacity_pressure * (1.0 - pr));
-        let a = (op * (b.flow * (1.0 - b.flow_pressure * (1.0 - pr))).max(0.15) * (1.0 - soft * 0.5)).clamp(0.08, 1.0);
-        let ink = th().text;
-        let c = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (a * 200.0) as u8);
-        p.circle_filled(pos2(x, y), rad, c);
+        let pull = (t * 2.0 - 0.6).clamp(0.0, 1.0) * b.opacity;
+        let wave = (t * std::f32::consts::TAU).sin() * r.height() * 0.15 * pull;
+        let top = Color32::from_rgb(214, 120, 96).lerp_to_gamma(Color32::from_rgb(110, 150, 210), pull * 0.5);
+        let bot = Color32::from_rgb(110, 150, 210).lerp_to_gamma(Color32::from_rgb(214, 120, 96), pull * 0.5);
+        let mid = r.center().y + wave;
+        let wdt = r.width() / (n - 1) as f32 + 0.5;
+        p.rect_filled(Rect::from_min_max(pos2(x, r.min.y + 2.0), pos2(x + wdt, mid)), 0.0, top);
+        p.rect_filled(Rect::from_min_max(pos2(x, mid), pos2(x + wdt, r.max.y - 2.0)), 0.0, bot);
     }
 }
 
@@ -113,54 +95,7 @@ fn curve_editor(ui: &mut Ui, curve: &mut PressureCurve, live: Option<f32>) -> bo
 
 impl App {
     pub(super) fn brush_panel(&mut self, ui: &mut Ui) {
-        let eraser = self.tool == Tool::Eraser;
-        let list = if eraser { &self.erasers } else { &self.brushes };
-        let sel = if eraser { self.eraser_idx } else { self.brush_idx };
-        let w = (ui.available_width() - 6.0) / 2.0;
-        let mut chosen = None;
-        let n = list.len();
-        for row in 0..n.div_ceil(2) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for col in 0..2 {
-                    let i = row * 2 + col;
-                    if i >= n {
-                        break;
-                    }
-                    let b = &list[i];
-                    let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
-                    let t = th();
-                    let bg = if i == sel {
-                        t.select
-                    } else if resp.hovered() {
-                        t.hover
-                    } else {
-                        t.raised
-                    };
-                    let p = ui.painter();
-                    p.rect_filled(r, CornerRadius::same(theme::RADIUS), bg);
-                    if i == sel {
-                        p.rect_stroke(r, CornerRadius::same(theme::RADIUS), Stroke::new(1.0, t.accent), StrokeKind::Inside);
-                    }
-                    brush_preview(p, Rect::from_min_max(r.min + vec2(8.0, 5.0), pos2(r.max.x - 8.0, r.min.y + 26.0)), b);
-                    p.text(pos2(r.min.x + 8.0, r.max.y - 5.0), Align2::LEFT_BOTTOM, &b.name, FontId::proportional(11.0), th().text);
-                    if resp.clicked() {
-                        chosen = Some(i);
-                    }
-                }
-            });
-        }
-        if let Some(i) = chosen {
-            if eraser {
-                let size = self.eraser.size;
-                self.eraser_idx = i;
-                self.eraser = self.erasers[i].clone();
-                let _ = size;
-            } else {
-                self.brush_idx = i;
-                self.brush = self.brushes[i].clone();
-            }
-        }
+        self.brush_list(ui);
     }
 
     pub(super) fn brush_settings(&mut self, ui: &mut Ui) {
@@ -278,6 +213,7 @@ impl App {
             ui.end_row();
             crate::dual::dual_rows(ui, b);
         });
+        crate::sensorui::dynamics(ui, b);
         ui.horizontal(|ui| {
             if ui.button("Define tip").tip("The selected part of the picture becomes the tip (dark paints)").clicked() {
                 self.actions.push(Action::DefineTip);
@@ -286,66 +222,7 @@ impl App {
                 self.actions.push(Action::DefineTexture);
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Reset brush").tip("Back to the stored preset").clicked() {
-                if eraser {
-                    if let Some(b) = self.erasers.get(self.eraser_idx) {
-                        self.eraser = b.clone();
-                    }
-                } else if let Some(b) = self.brushes.get(self.brush_idx) {
-                    self.brush = b.clone();
-                }
-            }
-            if ui.button("Store as preset").tip("Replace the selected preset with these settings (kept after closing)").clicked() {
-                if eraser {
-                    self.erasers[self.eraser_idx] = self.eraser.clone();
-                } else {
-                    self.brushes[self.brush_idx] = self.brush.clone();
-                }
-                self.store_presets();
-            }
-            if ui.button("New preset").tip("Keep these settings as a new preset").clicked() {
-                if eraser {
-                    let mut b = self.eraser.clone();
-                    b.name = format!("{} copy", b.name);
-                    self.erasers.push(b.clone());
-                    self.eraser_idx = self.erasers.len() - 1;
-                    self.eraser = b;
-                } else {
-                    let mut b = self.brush.clone();
-                    b.name = format!("{} copy", b.name);
-                    self.brushes.push(b.clone());
-                    self.brush_idx = self.brushes.len() - 1;
-                    self.brush = b;
-                }
-                self.store_presets();
-            }
-            let many = if eraser { self.erasers.len() } else { self.brushes.len() } > 1;
-            if ui.add_enabled(many, egui::Button::new("Delete preset")).clicked() {
-                if eraser {
-                    self.erasers.remove(self.eraser_idx);
-                    self.eraser_idx = self.eraser_idx.min(self.erasers.len() - 1);
-                    self.eraser = self.erasers[self.eraser_idx].clone();
-                } else {
-                    self.brushes.remove(self.brush_idx);
-                    self.brush_idx = self.brush_idx.min(self.brushes.len() - 1);
-                    self.brush = self.brushes[self.brush_idx].clone();
-                }
-                self.store_presets();
-            }
-            if !eraser && ui.button("Import ABR...").tip("Add the picture brushes from a Photoshop .abr file as new presets").clicked() {
-                self.actions.push(Action::ImportBrushes);
-            }
-            if ui.button("Factory presets").tip("Bring back the built-in presets").clicked() {
-                self.brushes = crate::brush::presets();
-                self.erasers = crate::brush::eraser_presets();
-                self.brush_idx = 0;
-                self.eraser_idx = 0;
-                self.brush = self.brushes[0].clone();
-                self.eraser = self.erasers[0].clone();
-                self.store_presets();
-            }
-        });
+        self.preset_buttons(ui);
         let name = if eraser { &mut self.eraser.name } else { &mut self.brush.name };
         ui.horizontal(|ui| {
             ui.label("Name");

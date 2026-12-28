@@ -501,6 +501,24 @@ fn abr() {
 }
 
 #[test]
+fn krita_presets() {
+    use crate::kpp::{self, fixtures};
+    let files = vec![("packed".to_string(), fixtures::kpp(&fixtures::rich(), true)), ("plain".into(), fixtures::kpp(&fixtures::rich(), false))];
+    run("kpp", files, 1500, 2500, LIMIT, |b| {
+        if let Ok(p) = kpp::preset(b) {
+            let b = &p.brush;
+            assert!([b.size, b.hardness, b.spacing, b.roundness, b.angle, b.scatter, b.dual.size, b.dual.spacing, p.scale, p.pattern_scale].iter().all(|v| v.is_finite()));
+            assert!(b.size >= 1.0 && b.spacing > 0.0 && b.dy.links.len() <= crate::sensors::MAX_LINKS);
+            // A line that reads back, and a picture for the list.
+            assert!(crate::brush::Brush::from_line(&b.to_line()).is_some());
+        }
+        if let Some(g) = kpp::picture(b, true) {
+            assert_eq!(g.px.len(), g.w as usize * g.h as usize);
+        }
+    });
+}
+
+#[test]
 fn gpl() {
     let text = "GIMP Palette\nName: Test\nColumns: 4\n# c\n255 0 0 Red\n  0 128 255\tBlue\n300 -1 2 x\n".repeat(20);
     run("gpl", vec![("palette".into(), text.into_bytes())], 100, 1000, LIMIT, |b| {

@@ -3,7 +3,7 @@
 //! (128 x 128 for the tip, 256 x 256 for the paper), so they cost 80 KB of video memory
 //! in total whatever the brush.
 
-use crate::brush::{tips_dir, TEX_IMAGE, TIP_IMAGE};
+use crate::brush::{tips_dir, TEX_IMAGE, TIP_HAIRS, TIP_IMAGE};
 use crate::gpu::{PAPER_SIZE, TIP_SIZE};
 
 /// Small deterministic random numbers, the same pattern every time.
@@ -77,10 +77,47 @@ pub fn tip_pixels(kind: u32, file: &str) -> Option<Vec<u8>> {
                 dot(&mut buf, n, x, c, 7.0, 1.0);
             }
         }
+        TIP_HAIRS => return Some(hairs(file)),
         TIP_IMAGE => return load_gray(file, n, true),
         _ => return None,
     }
     Some(to_bytes(&buf))
+}
+
+/// Hairs seen from below: each a little dome as high as the hair is long, so the lower the
+/// brush is held the more of them touch and the wider each one gets. `spec` is what
+/// `Brush::tip_picture` made: how many there are and how thick, both 0..1.
+fn hairs(spec: &str) -> Vec<u8> {
+    let mut f = spec.split(' ').skip(1).map(|v| v.parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0));
+    let (many, thick) = match (f.next().unwrap_or(0.0), f.next().unwrap_or(0.0)) {
+        (0.0, 0.0) => (0.4, 0.4),
+        v => v,
+    };
+    let n = TIP_SIZE as i32;
+    let c = n as f32 * 0.5;
+    let mut buf = vec![0f32; (n * n) as usize];
+    let mut rng = Rng(0x2545_f491);
+    let count = (14.0 + many * many * 280.0) as usize;
+    let size = 1.6 + thick * 6.0;
+    for _ in 0..count {
+        let a = rng.next() * std::f32::consts::TAU;
+        let out = rng.next().sqrt();
+        let r = size * (0.6 + rng.next() * 0.8);
+        // The hairs in the middle are a bit longer.
+        let long = (0.35 + 0.65 * rng.next()) * (1.0 - 0.25 * out);
+        let (x, y) = (c + a.cos() * out * (c - r - 2.0), c + a.sin() * out * (c - r - 2.0));
+        for py in ((y - r).floor() as i32).max(0)..=((y + r).ceil() as i32).min(n - 1) {
+            for px in ((x - r).floor() as i32).max(0)..=((x + r).ceil() as i32).min(n - 1) {
+                let d = (px as f32 + 0.5 - x).hypot(py as f32 + 0.5 - y) / r;
+                let p = &mut buf[(py * n + px) as usize];
+                *p = p.max(long * (1.0 - d * d));
+            }
+        }
+    }
+    // The longest hair touches first, at the lightest touch.
+    let top = buf.iter().cloned().fold(1e-3, f32::max);
+    buf.iter_mut().for_each(|v| *v /= top);
+    to_bytes(&buf)
 }
 
 /// The paper texture for a brush, None for the built-in noise grain.
@@ -156,6 +193,23 @@ fn load_gray(file: &str, size: u32, keep_aspect: bool) -> Option<Vec<u8>> {
     }
     let img = image::open(tips_dir().join(file)).ok()?.to_luma8();
     Some(fit_gray(img.as_raw(), img.width(), img.height(), size, keep_aspect))
+}
+
+/// Checks a tip or texture from somebody else's file and keeps it under a new name.
+pub fn keep_picture(bytes: &[u8], k: usize) -> Result<String, String> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes));
+    r.set_format(image::ImageFormat::Png);
+    let mut limit = image::Limits::default();
+    (limit.max_image_width, limit.max_image_height) = (Some(4096), Some(4096));
+    limit.max_alloc = Some(64 << 20);
+    r.limits(limit);
+    let img = r.decode().map_err(|e| e.to_string())?.to_luma8();
+    let dir = tips_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let name = format!("set-{stamp}-{k}.png");
+    img.save(dir.join(&name)).map_err(|e| e.to_string())?;
+    Ok(name)
 }
 
 fn fit_gray(px: &[u8], w: u32, h: u32, size: u32, keep_aspect: bool) -> Vec<u8> {

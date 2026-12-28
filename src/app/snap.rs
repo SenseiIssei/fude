@@ -178,9 +178,10 @@ impl App {
         if self.shape != ShapeKind::Line {
             pts.push(pts[0]);
         }
-        let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] };
+        let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0], ..Default::default() };
         self.stamps.clear();
         self.engine.string = 0.0;
+        self.engine_setup(0);
         self.engine.begin(s(pts[0]), &brush, &mut self.stamps);
         for &q in &pts[1..] {
             self.engine.add(s(q), &brush, &mut self.stamps);

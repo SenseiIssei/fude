@@ -403,10 +403,12 @@ impl App {
                 p.circle_stroke(rect.center(), R - 4.0, Stroke::new(1.0, th().line));
                 p.circle_stroke(rect.center(), 101.0, Stroke::new(1.0, th().line));
                 // Brushes on the outer ring
-                let n = self.brushes.len().max(1);
+                let ring = crate::brushlib::ring(&self.brushes);
+                let n = ring.len().max(1);
                 let mut hovered_name = None;
-                for (i, b) in self.brushes.iter().enumerate() {
-                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
+                for (k, i) in ring.into_iter().enumerate() {
+                    let b = &self.brushes[i];
+                    let a = -std::f32::consts::FRAC_PI_2 + k as f32 / n as f32 * std::f32::consts::TAU;
                     let bc = rect.center() + vec2(a.cos(), a.sin()) * 124.0;
                     let br = Rect::from_center_size(bc, vec2(38.0, 38.0));
                     let resp = ui.interact(br, ui.scope_id().with(("pal-brush", i)), Sense::click());
@@ -461,8 +463,7 @@ impl App {
             });
         if let Some(i) = pick_brush {
             self.tool = Tool::Brush;
-            self.brush_idx = i;
-            self.brush = self.brushes[i].clone();
+            self.pick_brush(i);
             close = true;
         }
         if let Some(col) = pick_color {

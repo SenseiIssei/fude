@@ -41,6 +41,8 @@ const SMUDGE: u8 = 8;
 pub(crate) const SWAP: u8 = 9;
 const TONE: u8 = 10;
 const PROFILE: u8 = 11;
+/// What the next stroke has beyond its style: speckles, wet edges and their width.
+const MORE: u8 = 12;
 
 /// Bit in how a smudge copies: in tile mode.
 const TILED: u8 = 4;
@@ -98,6 +100,7 @@ struct Live {
     kind: u8,
     head: Vec<u8>,
     seeds: bool,
+    more: [f32; 3],
     dabs: Vec<StampInstance>,
     /// Of a dual brush's second tip.
     second: Vec<StampInstance>,
@@ -237,7 +240,7 @@ pub(crate) fn dabs(b: &mut &[u8], n: usize) -> Option<Vec<StampInstance>> {
 
 fn put_style(out: &mut Vec<u8>, s: &StrokeStyle) {
     put_f(out, &[s.color[0], s.color[1], s.color[2], s.opacity, s.grain, s.grain_scale]);
-    out.extend_from_slice(&[s.erase as u8, s.tip as u8, s.paper as u8, s.extra.ceiling as u8, s.extra.colors.is_some() as u8]);
+    out.extend_from_slice(&[s.erase as u8, s.tip as u8, s.paper as u8, s.extra.ceiling as u8, s.extra.colors.map_or(0, |c| 1 + c.tint as u8)]);
     out.extend_from_slice(&[s.grain_mode as u8, s.grain_invert as u8]);
     out.extend_from_slice(&s.dual.map_or([0; 3], |d| [1, d.mode as u8, d.tip as u8]));
     if let Some(c) = s.extra.colors {
@@ -247,12 +250,16 @@ fn put_style(out: &mut Vec<u8>, s: &StrokeStyle) {
     }
 }
 
+fn more(s: &StrokeStyle) -> [f32; 3] {
+    [s.extra.noise, s.extra.wet, s.extra.rim]
+}
+
 fn style(b: &mut &[u8]) -> Option<StrokeStyle> {
     let [r, g, bl, opacity, grain, grain_scale] = floats(b)?;
     let f = take(b, 10)?;
     let dual = (f[7] != 0).then(|| DualStyle { mode: f[8] as u32, tip: f[9] != 0 });
-    let colors = if f[4] != 0 { Some(DynColors { fg: floats(b)?, bg: floats(b)?, jitter: floats(b)? }) } else { None };
-    Some(StrokeStyle { color: [r, g, bl], opacity, grain, grain_scale, erase: f[0] != 0, tip: f[1] != 0, paper: f[2] != 0, grain_mode: f[5] as u32, grain_invert: f[6] != 0, dual, extra: Wants { ceiling: f[3] != 0, colors } })
+    let colors = if f[4] != 0 { Some(DynColors { fg: floats(b)?, bg: floats(b)?, jitter: floats(b)?, tint: f[4] == 2 }) } else { None };
+    Some(StrokeStyle { color: [r, g, bl], opacity, grain, grain_scale, erase: f[0] != 0, tip: f[1] != 0, paper: f[2] != 0, grain_mode: f[5] as u32, grain_invert: f[6] != 0, dual, extra: Wants { ceiling: f[3] != 0, colors, ..Default::default() } })
 }
 
 impl Tools {
@@ -569,7 +576,7 @@ impl Canvas {
                 STROKE
             }
         };
-        r.live = Some(Live { kind, head, seeds: st.style.extra.colors.is_some(), dabs: Vec::new(), second: Vec::new() });
+        r.live = Some(Live { kind, head, seeds: st.style.extra.colors.is_some(), more: more(&st.style), dabs: Vec::new(), second: Vec::new() });
     }
 
     /// The smudge that just began is a dodge, burn or sponge stroke.
@@ -578,6 +585,7 @@ impl Canvas {
             l.kind = TONE;
             // Behind the layer's number.
             l.head.truncate(4);
+            l.more = more(s);
             put_style(&mut l.head, s);
             l.head.extend_from_slice(&t.to_bytes());
             put_f(&mut l.head, &[t.exposure]);
@@ -614,6 +622,9 @@ impl Canvas {
         match r.live.take_if(|_| ending) {
             Some(l) => {
                 let n = NEXT_STROKE.fetch_add(1, Ordering::Relaxed);
+                if l.more != [0.0; 3] {
+                    r.event(MORE, |o| put_f(o, &l.more));
+                }
                 r.event(l.kind, |o| {
                     put(o, n);
                     put(o, l.dabs.len() as u32);
@@ -755,6 +766,8 @@ pub struct Replay {
     saved: Vec<(u32, Op)>,
     /// Whether the brush's tip and paper pictures are there.
     have: [bool; 3],
+    /// From MORE, for the next stroke.
+    more: [f32; 3],
     stroke: Option<Painting>,
     total: f32,
     done: f32,
@@ -778,7 +791,7 @@ impl Replay {
         swapped.sort_unstable();
         let swaps = swapped.chunk_by(|a, b| a == b).map(|c| (c[0], c.len() as u32)).collect();
         let total = events(&s.blocks).map(|(k, b)| weight(k, b)).sum();
-        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None, Depth::U8), swaps, saved: Vec::new(), have: [false; 3], stroke: None, total, done: 0.0, stop: usize::MAX }
+        Self { blocks: s.blocks, at: (0, 0), canvas: Canvas::new(gpu, 1, 1, None, Depth::U8), swaps, saved: Vec::new(), have: [false; 3], more: [0.0; 3], stroke: None, total, done: 0.0, stop: usize::MAX }
     }
 
     /// Paints up to `part` (0..1) of the recording. False when `until` came first; call
@@ -921,6 +934,7 @@ impl Replay {
                 }
             }
             BRUSH => self.have = tools(gpu, &Tools::read(b)?),
+            MORE => self.more = floats(b)?,
             PROFILE => {
                 c.profile = if b.is_empty() {
                     None
@@ -941,8 +955,10 @@ impl Replay {
                     s.stroke = Some(Painting { n, dabs, second, next: 0, weight, from: s.done });
                     Some(())
                 };
+                let [noise, wet, rim] = std::mem::take(&mut self.more);
                 let brush = |b: &mut &[u8], have: [bool; 3]| {
                     let mut s = style(b)?;
+                    (s.extra.noise, s.extra.wet, s.extra.rim) = (noise.clamp(0.0, 1.0), wet.clamp(0.0, 1.0), rim.clamp(0.0, 64.0));
                     s.tip &= have[0];
                     s.paper &= have[1];
                     if let Some(d) = &mut s.dual {
@@ -1119,7 +1135,7 @@ mod tests {
     #[test]
     fn styles_and_files_come_back() {
         let mut s = StrokeStyle::plain([0.1, 0.2, 0.3], 0.4, true);
-        s.extra.colors = Some(DynColors { fg: [0.5; 3], bg: [0.6; 3], jitter: [0.1, 0.2, 0.3, 0.4] });
+        s.extra.colors = Some(DynColors { fg: [0.5; 3], bg: [0.6; 3], jitter: [0.1, 0.2, 0.3, 0.4], tint: true });
         let mut b = Vec::new();
         put_style(&mut b, &s);
         let t = style(&mut b.as_slice()).unwrap();

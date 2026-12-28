@@ -26,7 +26,7 @@ impl App {
     }
 
     /// A fresh document with one transparent layer on white.
-    fn fresh(&mut self, w: u32, h: u32) {
+    pub(super) fn fresh(&mut self, w: u32, h: u32) {
         self.new_document(w, h, Some([1.0, 1.0, 1.0]));
         self.test_frame();
         self.actions.push(Action::NewLayer);
@@ -305,9 +305,11 @@ impl App {
         if let [leaf, weave, loose] = &new[..] {
             let picture = |k: u32, f: &str| crate::tips::tip_pixels(k, f).is_some_and(|t| t.iter().any(|v| *v > 200));
             let shapes = leaf.dual.on && picture(leaf.tip, &leaf.tip_file) && picture(leaf.dual.tip, &leaf.dual.tip_file) && picture(loose.tip, &loose.tip_file) && leaf.tip_file != leaf.dual.tip_file;
-            // 32 px wide at 300%: stripes of 12 px, dark ones let the paint through (inverted).
+            // 32 px wide at 300%: stripes of 12 px, dark ones let the paint through (inverted),
+            // also with the speckles of the preset. Its links would change the opacity by chance.
             self.fresh(300, 200);
-            self.brush = Brush { flow: 0.6, opacity_pressure: 0.0, size: 400.0, hardness: 1.0, roundness: 1.0, ..weave.clone() };
+            self.brush = Brush { flow: 0.6, opacity_pressure: 0.0, size: 400.0, hardness: 1.0, roundness: 1.0, dy: crate::sensors::Dynamics { links: Vec::new(), ..weave.dy.clone() }, ..weave.clone() };
+            ok &= self.brush.dy.noise > 0.0 && weave.dy.links.len() == 2;
             self.pointer_down(self.pen([150.0, 100.0], 1.0));
             self.pointer_up(self.pen([150.0, 100.0], 1.0));
             self.test_frame();

@@ -381,8 +381,18 @@ pub enum Action {
     DefineTexture,
     SavePalette,
     ImportPalette,
-    /// Reads a Photoshop .abr file into new brush presets.
+    /// Reads a file of brushes from fude, Photoshop or Krita into new presets.
     ImportBrushes,
+    /// Writes the presets the list shows to a file.
+    ExportBrushes,
+    /// The brush before this one.
+    LastBrush,
+    /// The brush in hand: back to its preset, into its preset, as a new preset.
+    DiscardBrush,
+    StoreBrush,
+    NewBrush,
+    /// Adds the built-in presets that are missing.
+    BuiltInBrushes,
     /// Search box over every command (Ctrl+Shift+P).
     CommandPalette,
     /// Light (true) or dark (false) interface.

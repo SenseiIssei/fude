@@ -144,7 +144,8 @@ impl App {
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
-            self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
+            self.item(ui, "Import brushes...", "", Action::ImportBrushes);
+            self.item(ui, "Export brushes...", "", Action::ExportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
                 for (a, entry, ..) in crate::app::EXPORTS {

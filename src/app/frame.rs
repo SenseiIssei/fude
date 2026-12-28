@@ -241,6 +241,7 @@ impl App {
             self.liquify_to(d);
             self.window.request_redraw();
         }
+        self.brush_rest();
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
             if self.display.prepare(&self.gpu, &self.window, &self.canvas.profile) {
