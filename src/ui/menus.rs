@@ -13,7 +13,7 @@ fn tall_menu<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Marks a menu label as ticked; `item` draws the check mark.
-const TICK: &str = "\u{1}";
+pub(super) const TICK: &str = "\u{1}";
 
 impl App {
     /// A tooltip with the command's current key, so it follows any change in the
@@ -144,6 +144,7 @@ impl App {
             ui.separator();
             self.item(ui, "Place image as layer...", "", Action::PlaceImage);
             self.item(ui, "Place image as file layer...", "", Action::PlaceFile);
+            self.item(ui, "Place as object...", "", Action::Object(crate::object::Cmd::Place));
             self.item(ui, "Import brushes (ABR)...", "", Action::ImportBrushes);
             ui.separator();
             ui.menu_button("Export", |ui| {
@@ -248,6 +249,7 @@ impl App {
             }
             self.fill_menu(ui);
             self.style_menu(ui);
+            self.arrange_menu(ui);
             self.item(ui, "Duplicate", "Ctrl+J", Action::DuplicateLayer);
             self.item(ui, "Delete", "", Action::DeleteLayer);
             let group = self.canvas.active_is_group();

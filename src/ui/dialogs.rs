@@ -85,6 +85,18 @@ impl App {
     }
 
     fn after_confirm(&mut self, after: After) {
+        if !self.outer.is_empty() {
+            // Only the object is closed so far; the picture around it may have changes too.
+            self.leave_object();
+            match after {
+                After::Close => {}
+                After::Quit => self.actions.push(Action::Quit),
+                After::New => self.actions.push(Action::New),
+                After::Open => self.actions.push(Action::Open),
+                After::OpenPath => self.actions.extend(self.pending_open.take().map(Action::OpenPath)),
+            }
+            return;
+        }
         match after {
             After::Quit => self.exit = true,
             After::Close => self.go_home(),
@@ -100,6 +112,9 @@ impl App {
 
     /// Saves on this thread (used before quitting or replacing the document).
     pub fn save_blocking(&mut self) -> bool {
+        if !self.outer.is_empty() {
+            return self.keep_object().map_err(|e| self.say(format!("Could not put the object back: {e}"))).is_ok();
+        }
         let path = match self.path.clone() {
             Some(p) => p,
             None => match rfd::FileDialog::new().add_filter("Fude", &["fude"]).set_file_name("Untitled.fude").save_file() {
@@ -357,7 +372,7 @@ impl App {
     /// Save, throw away or cancel before something replaces the document.
     fn confirm_dialog(&mut self, ctx: &egui::Context, after: After) -> bool {
         let mut keep = true;
-        let name = self.path.as_deref().map(crate::io::file_stem).unwrap_or_else(|| "Untitled".into());
+        let name = self.doc_name();
         let b = modal(ctx, "confirm", "Unsaved changes", 380.0, |ui| {
             ui.label(format!("Save the changes to \"{name}\"?"));
             theme::hint(ui, "Your changes will be lost if you do not save them.");

@@ -239,6 +239,12 @@ impl App {
             self.window.request_redraw();
             return;
         }
+        if let Some(why) = self.lock_refuses_tool(tool) {
+            self.say(why);
+            self.drag_src = None;
+            self.window.request_redraw();
+            return;
+        }
         if !self.canvas.qm_on && self.canvas.active_is_group() && !self.canvas.painting_mask() && matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone) {
             self.say(GROUP_NO_PIXELS);
             self.drag_src = None;
@@ -398,8 +404,15 @@ impl App {
                 self.drag = Drag::Pick;
             }
             Tool::Move => {
+                let pick = self.ui.layers.picks(self.mods.control_key());
+                if pick != 0 && !self.canvas.pick_at(&mut self.gpu, d[0].floor() as i32, d[1].floor() as i32, pick == 2) {
+                    self.say("No layer has paint there");
+                    self.drag_src = None;
+                    return;
+                }
                 if !self.canvas.moves() {
-                    self.say(self.no_pixels_msg());
+                    let locked = self.canvas.locked(self.canvas.active, crate::canvas::lock::POSITION);
+                    self.say(if locked { crate::canvas::LOCKED_PLACE } else { self.no_pixels_msg() });
                     self.drag_src = None;
                 } else if let Some(l) = self.canvas.active_layer() {
                     self.drag = Drag::Move { start: d, id: l.id };
@@ -1028,7 +1041,7 @@ impl App {
             }
             WindowEvent::DroppedFile(path) => {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                if matches!(ext.as_str(), "fude" | "psd" | "ora" | "kra") {
+                if matches!(ext.as_str(), "fude" | "psd" | "psb" | "ora" | "kra") {
                     self.actions.push(Action::OpenPath(path.clone()));
                 } else {
                     self.place_image(path.clone());

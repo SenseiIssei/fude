@@ -9,10 +9,11 @@ use crate::zip::{Node, ZipReader, ZipWriter, escape, parse_xml};
 use std::path::Path;
 
 /// Krita's composite op ids by fude blend index (`canvas::BLEND_NAMES`).
-const KRITA_OPS: [&str; 27] = [
+const KRITA_OPS: [&str; 31] = [
     "normal", "multiply", "screen", "overlay", "darken", "lighten", "dodge", "burn", "hard_light", "soft_light_svg",
     "diff", "exclusion", "add", "subtract", "hue", "saturation", "color", "luminize", "linear_burn", "linear light",
     "vivid_light", "pin_light", "hard_mix_photoshop", "divide", "darker color", "lighter color", "dissolve",
+    "grain_merge", "grain_extract", "easy dodge", "gamma_dark",
 ];
 
 /// OpenRaster's own names for the modes it has (the rest are written as krita:...).
@@ -666,7 +667,7 @@ mod tests {
 
     #[test]
     fn blend_names_round_trip() {
-        for m in 0..27 {
+        for m in 0..KRITA_OPS.len() as u32 {
             assert_eq!(ora_blend(&ora_op(m)), Some(m));
             assert_eq!(krita_blend(KRITA_OPS[m as usize]), Some(m));
         }

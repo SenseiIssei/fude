@@ -11,6 +11,7 @@ use crate::icc::{self, DocProfile, Embedded};
 use crate::ora::Notes;
 use crate::psd_adjust::Found;
 
+#[derive(Clone, Default)]
 pub struct LayerData {
     pub name: String,
     pub opacity: f32,
@@ -68,6 +69,10 @@ pub struct Extra {
     pub anim: Option<crate::anim::AnimData>,
     /// "LAPS"
     pub lapse: Option<crate::lapse::Saved>,
+    /// "OBJS": what the layers with an object show. Written from the layers themselves.
+    pub objects: Vec<std::sync::Arc<crate::object::Contents>>,
+    /// "COMP"
+    pub comps: Vec<crate::canvas::comps::Comp>,
 }
 
 impl Extra {
@@ -77,6 +82,9 @@ impl Extra {
         }
         if let Some(l) = &self.lapse {
             block(out, b"LAPS", |out| l.write(out));
+        }
+        if !self.comps.is_empty() {
+            block(out, b"COMP", |out| crate::canvas::comps::write(&self.comps, out));
         }
     }
 
@@ -95,6 +103,16 @@ impl Extra {
                 e.lapse = data.and_then(|mut d| crate::lapse::Saved::read(&mut d));
                 if e.lapse.is_none() {
                     note = Some("its time lapse is damaged and was left out");
+                }
+            } else if tag == b"COMP" {
+                match data.and_then(|d| crate::canvas::comps::read(d, layers)) {
+                    Some(v) => e.comps = v,
+                    None => note = Some("its layer comps are damaged and were left out"),
+                }
+            } else if tag == b"OBJS" {
+                match data.and_then(crate::object::read) {
+                    Some(v) => e.objects = v,
+                    None => note = Some("an object in it is damaged, its layers stay as pixels"),
                 }
             }
             if data.is_none() {
@@ -203,6 +221,11 @@ pub fn save_fude(path: &Path, doc: &DocData) -> Result<(), String> {
 /// `ext`: chunks after the layers (a 4 byte tag, a length and the bytes each). Older
 /// versions of fude stop reading before them.
 pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), String> {
+    write_atomic(path, &encode_fude(doc, ext)?)
+}
+
+/// The bytes of a .fude file.
+pub(crate) fn encode_fude(doc: &DocData, ext: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(1 << 20);
     out.extend_from_slice(MAGIC);
     let version = if doc.depth == Depth::U8 { 5 } else { VERSION };
@@ -217,7 +240,7 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
         out.extend_from_slice(&l.opacity.to_le_bytes());
-        out.extend_from_slice(&l.blend.to_le_bytes());
+        out.extend_from_slice(&crate::canvas::standin(l.blend, 1.0).0.to_le_bytes());
         out.push(l.visible as u8);
         out.push(l.lock_alpha as u8);
         out.push(l.clip as u8);
@@ -225,6 +248,10 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
         let mut extra = l.extra.encode();
+        if l.blend as usize >= PSD_KEYS.len() {
+            extra.extend_from_slice(crate::extras::BLEND);
+            extra.extend_from_slice(&[1, 0, 0, 0, l.blend as u8]);
+        }
         if l.group {
             // Its mask is a block of its own, which older versions skip.
             if let Some(m) = &l.mask {
@@ -281,7 +308,11 @@ pub fn save_fude_ext(path: &Path, doc: &DocData, ext: &[u8]) -> Result<(), Strin
         out.extend_from_slice(&p.bytes);
     }
     doc.extra.write(&mut out);
-    write_atomic(path, &out)
+    let objects = crate::object::all(&doc.layers);
+    if !objects.is_empty() {
+        block(&mut out, b"OBJS", |out| crate::object::write(&objects, out));
+    }
+    Ok(out)
 }
 
 fn rd_u32(c: &mut Cursor<&[u8]>) -> Result<u32, String> {
@@ -378,11 +409,13 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             }
         }
         let mut extra = crate::extras::Extras::default();
+        let mut mode = None;
         if version >= 5 {
             let len = rd_u32(&mut c)? as usize;
             let start = c.position() as usize;
             let end = start.checked_add(len).filter(|&e| e <= bytes.len()).ok_or("file is truncated")?;
             extra = crate::extras::Extras::decode(&bytes[start..end]);
+            mode = crate::extras::find(&bytes[start..end], crate::extras::BLEND).and_then(|d| Some(*d.first()? as u32));
             if let Some((on, png)) = crate::extras::find(&bytes[start..end], crate::extras::GROUP_MASK).filter(|_| group).and_then(|d| d.split_first()) {
                 mask_on = *on != 0;
                 mask = Some(guard::png(png, w, h)?.into_luma8().into_raw());
@@ -396,7 +429,7 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             adjust,
             name,
             opacity: guard::unit(opacity),
-            blend: blend.min(LAST_BLEND),
+            blend: mode.unwrap_or(blend).min(LAST_BLEND),
             visible: flags[0] != 0,
             lock_alpha: flags[1] != 0,
             clip: flags[2] != 0,
@@ -406,7 +439,10 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
             rgba,
         });
     }
-    let (extra, damaged) = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len());
+    let (mut extra, mut damaged) = Extra::read(bytes.get(c.position() as usize..).unwrap_or_default(), w, h, layers.len());
+    if !crate::object::settle(&mut layers, &std::mem::take(&mut extra.objects)) {
+        damaged = damaged.or(Some("an object in it is missing, its layer stays as pixels"));
+    }
     let mut color = Embedded::default();
     let mut at = c.position() as usize;
     while let Some(head) = bytes.get(at..at + 8) {
@@ -523,7 +559,7 @@ pub fn export_jpeg(path: &Path, rgba: Vec<u8>, w: u32, h: u32, profile: &DocProf
     write_atomic(path, &out)
 }
 
-/// Photoshop's blend mode keys, by fude's blend index (`BLEND_NAMES`).
+/// Photoshop's blend mode keys, by fude's blend index (`BLEND_NAMES`), without Krita's.
 const PSD_KEYS: [&[u8; 4]; 27] = [
     b"norm", b"mul ", b"scrn", b"over", b"dark", b"lite", b"div ", b"idiv", b"hLit", b"sLit", b"diff", b"smud",
     b"lddg", b"fsub", b"hue ", b"sat ", b"colr", b"lum ", b"lbrn", b"lLit", b"vLit", b"pLit", b"hMix", b"fdiv",
@@ -531,7 +567,23 @@ const PSD_KEYS: [&[u8; 4]; 27] = [
 ];
 /// Image resource with the ICC profile.
 pub(crate) const PSD_ICC: u16 = 1039;
-pub(crate) const LAST_BLEND: u32 = PSD_KEYS.len() as u32 - 1;
+pub(crate) const LAST_BLEND: u32 = crate::canvas::BLEND_NAMES.len() as u32 - 1;
+
+fn psd_key(l: Option<&LayerData>) -> &'static [u8; 4] {
+    PSD_KEYS[crate::canvas::standin(l.map_or(0, |l| l.blend), 1.0).0 as usize]
+}
+
+/// The blend modes of `doc` a Photoshop file gets another one for.
+pub fn psd_swaps(doc: &DocData) -> Option<String> {
+    let styled = |l: &LayerData| l.extra.style.as_ref().is_some_and(|s| s.shown().any(|i| i.fx.blend.max(i.bevel.map_or(0, |b| b.dark_blend)) as usize >= PSD_KEYS.len()));
+    let mut v: Vec<&str> = doc.layers.iter().filter(|l| l.blend as usize >= PSD_KEYS.len()).map(|l| crate::canvas::BLEND_NAMES[l.blend as usize]).collect();
+    if doc.layers.iter().any(styled) {
+        v.push("those of effects");
+    }
+    v.sort_unstable();
+    v.dedup();
+    (!v.is_empty()).then(|| format!("blend modes Photoshop does not have (the nearest is used): {}", v.join(", ")))
+}
 
 enum Rec<'a> {
     Pixels(&'a LayerData),
@@ -630,7 +682,20 @@ pub(crate) fn rle_rows(rgba: &[u8], w: usize, ch: usize, row: &mut Vec<u8>, coun
 /// prediction for more. A 32 bit file holds light, as Photoshop expects it. Only the packed
 /// channels are held in memory, the file is written through a buffer.
 /// `merged`: the flattened picture in the document's depth.
-pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(), String> {
+pub fn export_psd(path: &Path, doc: &DocData, merged: Vec<u8>) -> Result<(), String> {
+    make_psd(doc, merged, |write| write_atomic_with(path, |f| write(f)))
+}
+
+/// The same in memory, for a document inside another one.
+pub(crate) fn psd_bytes(doc: &DocData, merged: Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    make_psd(doc, merged, |write| write(&mut out).map_err(|e| e.to_string()))?;
+    Ok(out)
+}
+
+type WritePsd<'a> = &'a dyn Fn(&mut dyn Write) -> std::io::Result<()>;
+
+fn make_psd(doc: &DocData, mut merged: Vec<u8>, to: impl FnOnce(WritePsd) -> Result<(), String>) -> Result<(), String> {
     let (w, h) = (doc.w, doc.h);
     if w > 30000 || h > 30000 {
         return Err("PSD files can be at most 30000 x 30000 pixels".into());
@@ -691,16 +756,27 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     be16(&mut out, d.bits() as u16);
     be16(&mut out, 3);
     be32(&mut out, 0); // colour mode data
-    // Image resources: only the colour profile, with an empty name.
+    // Image resources: the colour profile and which layers are linked, with empty names.
     let icc = light.as_ref().map_or_else(|| icc::or_srgb(&doc.profile), |l| l.profile.clone());
     let n = icc.bytes.len();
-    be32(&mut out, (12 + n + n % 2) as u32);
+    let links = crate::extras::psd_links(recs.iter().map(|r| match r {
+        Rec::Pixels(l) | Rec::Group(l) => Some(*l),
+        Rec::End => None,
+    }));
+    be32(&mut out, (12 + n + n % 2 + links.as_ref().map_or(0, |l| 12 + l.len())) as u32);
     out.extend_from_slice(b"8BIM");
     be16(&mut out, PSD_ICC);
     be16(&mut out, 0);
     be32(&mut out, n as u32);
     out.extend_from_slice(&icc.bytes);
     out.resize(out.len() + n % 2, 0);
+    if let Some(l) = links {
+        out.extend_from_slice(b"8BIM");
+        be16(&mut out, crate::extras::PSD_LINKS);
+        be16(&mut out, 0);
+        be32(&mut out, l.len() as u32);
+        out.extend_from_slice(&l);
+    }
 
     let mut info = Vec::new();
     be16(&mut info, recs.len() as u16);
@@ -725,8 +801,8 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             be32(&mut info, len as u32);
         }
         info.extend_from_slice(b"8BIM");
-        info.extend_from_slice(PSD_KEYS[l.map(|l| l.blend).unwrap_or(0).min(LAST_BLEND) as usize]);
-        info.push(l.map(|l| (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255));
+        info.extend_from_slice(psd_key(l));
+        info.push(l.map(|l| (crate::canvas::standin(l.blend, l.opacity).1.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255));
         // 1 = clipped to the layer below, as Photoshop writes it. Krita (5.3) ignores this
         // byte on import, so there clipped layers show as normal layers.
         info.push(l.is_some_and(|l| l.clip && !l.group) as u8);
@@ -749,13 +825,13 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
             pascal.push(0);
         }
         // Section divider ("lsct"): 1 open group, 2 closed group, 3 end of a group.
-        let lsct: Vec<u8> = match section {
+        let mut lsct: Vec<u8> = match section {
             // Its layer style and fill go in the same place.
             None => l.map(|l| l.extra.psd_blocks(l.mask.is_some() && l.mask_on)).unwrap_or_default(),
             Some(kind) => {
                 let mut s = Vec::with_capacity(24);
                 s.extend_from_slice(b"8BIMlsct");
-                let key = PSD_KEYS[l.map(|l| l.blend).unwrap_or(0).min(LAST_BLEND) as usize];
+                let key = psd_key(l);
                 if kind == 3 {
                     be32(&mut s, 4);
                     be32(&mut s, kind);
@@ -769,6 +845,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
                 s
             }
         };
+        lsct.extend(l.map(|l| crate::extras::psd_tags(l)).unwrap_or_default());
         // The mask's place (the whole picture), white around it, and whether it is off.
         let mut mask = Vec::new();
         if let Some(l) = l.filter(|l| pixels.is_some() && l.mask.is_some()) {
@@ -797,16 +874,18 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
     let deep = d != Depth::U8;
     let pad = (info.len() + blob_len).next_multiple_of(if deep { 4 } else { 2 }) - info.len() - blob_len;
     let section = info.len() + blob_len + pad;
-    if section as u64 + 20 > u32::MAX as u64 {
+    // The pictures of the patterns in the layer styles, and the files of the objects.
+    let patt = [crate::patt::block(&doc.layers), crate::objectpsd::files(&doc.layers)].concat();
+    if section as u64 + patt.len() as u64 + 20 > u32::MAX as u64 {
         return Err("the picture is too big for a PSD file".into());
     }
     if deep {
         // The usual place stays empty, the layers are in a block behind it.
-        be32(&mut out, section as u32 + 20);
+        be32(&mut out, (section + patt.len()) as u32 + 20);
         out.extend_from_slice(&[0; 8]);
         out.extend_from_slice(if d == Depth::U16 { b"8BIMLr16" } else { b"8BIMLr32" });
     } else {
-        be32(&mut out, section as u32 + 8);
+        be32(&mut out, (section + patt.len()) as u32 + 8);
     }
     be32(&mut out, section as u32);
 
@@ -821,7 +900,7 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         merged = Vec::new();
     }
 
-    write_atomic_with(path, |f| {
+    to(&|mut f| {
         f.write_all(&out)?;
         f.write_all(&info)?;
         let mut pixel_blobs = blobs.iter();
@@ -836,10 +915,12 @@ pub fn export_psd(path: &Path, doc: &DocData, mut merged: Vec<u8>) -> Result<(),
         }
         f.write_all(&[0; 3][..pad])?;
         if deep {
+            f.write_all(&patt)?;
             f.write_all(&[0, 0])?;
-            return crate::planes::write_raw(f, d, &merged, w as usize);
+            return crate::planes::write_raw(&mut f, d, &merged, w as usize);
         }
         f.write_all(&[0; 4])?; // global layer mask
+        f.write_all(&patt)?;
         f.write_all(&[0, 1])?;
         f.write_all(&mcounts)?;
         f.write_all(&mdata)
@@ -1012,7 +1093,10 @@ fn parse_psd_record(r: &mut Rd, gray: bool) -> Result<PsdRecord, String> {
                     section_blend = Some([d[8], d[9], d[10], d[11]]);
                 }
             }
-            b"lspf" if d.len() >= 4 => lspf = Some(be32(d)),
+            b"lspf" if d.len() >= 4 => {
+                lspf = Some(be32(d));
+                extra.tags.lock = crate::extras::lock_from_psd(be32(d));
+            }
             _ => {
                 if let Some(a) = crate::psd_adjust::decode(&key, d, gray, adjust.as_ref()) {
                     adjust = Some(a);
@@ -1229,7 +1313,8 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
     if n > 4000 {
         return Err("PSD has too many layers".into());
     }
-    let recs = (0..n).map(|_| parse_psd_record(&mut r, colours != 3)).collect::<Result<Vec<_>, _>>()?;
+    let mut recs = (0..n).map(|_| parse_psd_record(&mut r, colours != 3)).collect::<Result<Vec<_>, _>>()?;
+    recs.iter_mut().enumerate().for_each(|(k, rc)| rc.extra.tags.link = k as u32 + 1);
     let pixel_layers = recs.iter().filter(|rc| !matches!(rc.section, 1..=3)).count();
     let d = depth_of(bpc);
     if pixel_layers as u64 * (w * h * d.bytes()) as u64 > 16 << 30 {
@@ -1305,11 +1390,14 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             }
             None => None,
         };
-        if adjust.is_none() {
+        // A fill layer is drawn from its settings, its pixels are not needed either.
+        let extra = rec.extra.settled();
+        let bare = adjust.is_some() || extra.fill.is_some();
+        if !bare {
             guard::room(w as u64 * h as u64 * d.bytes() as u64)?;
         }
-        let mut rgba = vec![0u8; if adjust.is_some() { 0 } else { w * h * d.bytes() }];
-        let mut has_alpha = adjust.is_some();
+        let mut rgba = vec![0u8; if bare { 0 } else { w * h * d.bytes() }];
+        let mut has_alpha = bare;
         let mut mask = None;
         let mut chans = rec.chans.iter().map(|&(id, len)| Ok((id, r.take(len)?))).collect::<Result<Vec<_>, String>>()?;
         // Ink fills all four bytes until it is RGB, so the transparency has to wait.
@@ -1325,7 +1413,7 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
                 continue;
             }
             let offs = channel_offsets(id, colours);
-            if offs.is_empty() || data.len() < 2 || adjust.is_some() {
+            if offs.is_empty() || data.len() < 2 || bare {
                 continue;
             }
             has_alpha |= id == -1;
@@ -1354,13 +1442,13 @@ fn read_psd_layers(li: &[u8], colours: usize, ink: Option<&Ink>, bpc: usize, w: 
             opacity,
             blend: blend_from_key(&rec.blend),
             visible,
-            lock_alpha: rec.flags & 1 != 0 || rec.lspf.is_some_and(|v| v & 0x8000_0001 != 0),
+            lock_alpha: rec.flags & 1 != 0 || rec.lspf.is_some_and(|v| v & 1 != 0),
             clip: rec.clipping != 0,
             group: false,
             open: true,
             parent: None,
             rgba,
-            extra: rec.extra.settled(),
+            extra,
         });
         if let Some(top) = open.last_mut() {
             top.push(idx);
@@ -1463,13 +1551,29 @@ pub fn load_psd(path: &Path) -> Result<(DocData, Notes), String> {
 }
 
 pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
+    parse_psd_as(b, false)
+}
+
+/// Only the finished picture of a PSD, as a document of one layer.
+pub(crate) fn parse_psd_flat(b: &[u8]) -> Result<DocData, String> {
+    parse_psd_as(b, true).map(|(d, _)| d)
+}
+
+fn parse_psd_as(b: &[u8], flat: bool) -> Result<(DocData, Notes), String> {
+    let small;
+    let b = if crate::psb::is_psb(b) {
+        guard::room(b.len() as u64)?;
+        small = crate::psb::to_psd(b)?;
+        &small[..]
+    } else {
+        b
+    };
     let mut r = Rd::new(b);
     if r.take(4).ok() != Some(&b"8BPS"[..]) {
         return Err("not a PSD file".into());
     }
     match r.u16()? {
         1 => {}
-        2 => return Err("PSB is not supported".into()),
         v => return Err(format!("unknown PSD version {v}")),
     }
     r.take(6)?;
@@ -1496,7 +1600,7 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     r.take(cm)?;
     let res = r.u32()? as usize;
     let res = r.take(res)?;
-    let icc = psd_profile(res).map(|p| p.to_vec());
+    let icc = psd_resource(res, PSD_ICC).map(|p| p.to_vec());
     let named = icc.is_some();
     let (mut color, ink) = if colours == 4 {
         let ink = Ink::new(icc, true);
@@ -1510,10 +1614,15 @@ pub(crate) fn parse_psd(b: &[u8]) -> Result<(DocData, Notes), String> {
     let mut layers = Vec::new();
     let mut notes = Notes::default();
     let merged_alpha = match find_layer_info(lm) {
+        // A layer count below zero says that the picture has transparency.
+        Some(li) if flat => li[0] & 0x80 != 0,
         Some(li) => read_psd_layers(li, colours, ink.as_ref(), bpc, w, h, &mut layers, &mut notes)?,
         None => false,
     };
     crate::stylepsd::settle_light(&mut layers, res);
+    crate::extras::settle_links(&mut layers, psd_resource(res, crate::extras::PSD_LINKS));
+    crate::patt::settle(&mut layers, lm);
+    crate::objectpsd::settle(&mut layers, lm);
     if !layers.iter().any(|l| !l.group) {
         layers.push(read_psd_merged(&b[r.p..], nch, colours, ink.as_ref(), merged_alpha, bpc, w, h)?);
     }
@@ -1538,8 +1647,8 @@ pub fn is_tiff(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
 }
 
-/// The ICC profile among a PSD's image resources (id 1039).
-fn psd_profile(res: &[u8]) -> Option<&[u8]> {
+/// The image resource `want` of a PSD.
+fn psd_resource(res: &[u8], want: u16) -> Option<&[u8]> {
     let mut r = Rd::new(res);
     while r.take(4).ok()? == b"8BIM" {
         let id = r.u16().ok()?;
@@ -1548,7 +1657,7 @@ fn psd_profile(res: &[u8]) -> Option<&[u8]> {
         r.take(n + (n + 1) % 2).ok()?;
         let len = r.u32().ok()? as usize;
         let data = r.take(len).ok()?;
-        if id == PSD_ICC {
+        if id == want {
             return Some(data);
         }
         r.take(len % 2).ok()?;
@@ -1585,6 +1694,34 @@ pub fn import_image(path: &Path) -> Result<Picture, String> {
         return Ok(Picture { w, h, depth: Depth::U8, rgba, color });
     }
     decode_picture(image::ImageReader::open(path).map_err(|e| e.to_string())?, true)
+}
+
+/// A picture file in memory; `name` tells what kind it is meant to be.
+pub(crate) fn picture_from(name: &str, b: &[u8]) -> Result<Picture, String> {
+    if is_tiff(Path::new(name)) {
+        let (w, h, mut rgba, icc, gray) = crate::tiff::pixels(crate::tiff::Tiff::new(Cursor::new(b))?)?;
+        let mut color = Embedded::read(icc, gray);
+        color.apply_all(Depth::U8, &mut rgba);
+        return Ok(Picture { w, h, depth: Depth::U8, rgba, color });
+    }
+    let r = image::ImageReader::new(Cursor::new(b)).with_guessed_format().map_err(|e| e.to_string())?;
+    decode_picture(r, true)
+}
+
+/// How big the picture in a file is, without unpacking it.
+pub(crate) fn picture_size(ext: &str, b: &[u8]) -> Option<[u32; 2]> {
+    let [w, h] = match ext {
+        "psd" | "psb" => {
+            let v = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+            [v(18)?, v(14)?]
+        }
+        "tif" => {
+            let t = crate::tiff::Tiff::new(Cursor::new(b)).ok()?;
+            if (5..=8).contains(&t.orientation) { [t.h, t.w] } else { [t.w, t.h] }
+        }
+        _ => image::ImageReader::new(Cursor::new(b)).with_guessed_format().ok()?.into_dimensions().ok()?.into(),
+    };
+    ((1..=30000).contains(&w) && (1..=30000).contains(&h)).then_some([w, h])
 }
 
 pub(crate) fn decode_picture<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>, deep: bool) -> Result<Picture, String> {
@@ -1844,14 +1981,14 @@ pub(crate) mod tests {
     #[test]
     fn psd_keeps_every_blend_mode() {
         let (w, h) = (2u32, 2u32);
-        let layers: Vec<LayerData> = (0..=LAST_BLEND).map(|m| layer(&format!("m{m}"), 1.0, m, true, false, None, pattern(w, h, 1))).collect();
+        let layers: Vec<LayerData> = (0..PSD_KEYS.len() as u32).map(|m| layer(&format!("m{m}"), 1.0, m, true, false, None, pattern(w, h, 1))).collect();
         let doc = DocData { w, h, active: 0, layers, ..Default::default() };
         let path = temp("blend_modes");
         export_psd(&path, &doc, vec![0; (w * h * 4) as usize]).unwrap();
         let back = load_psd(&path);
         let _ = std::fs::remove_file(&path);
         let modes: Vec<u32> = back.unwrap().0.layers.iter().map(|l| l.blend).collect();
-        assert_eq!(modes, (0..=LAST_BLEND).collect::<Vec<_>>());
+        assert_eq!(modes, (0..PSD_KEYS.len() as u32).collect::<Vec<_>>());
     }
 
     #[test]
@@ -2240,7 +2377,7 @@ pub(crate) mod tests {
         let mut f = Vec::new();
         header(&mut f, 3, 1, 1, 8, 3);
         f[5] = 2;
-        assert_eq!(parse_psd(&f).err().as_deref(), Some("PSB is not supported"));
+        assert_eq!(parse_psd(&f).err().as_deref(), Some("PSB file is truncated"));
         let mut f = Vec::new();
         header(&mut f, 3, 1, 1, 8, 9);
         assert!(parse_psd(&f).err().unwrap().contains("mode 9"));

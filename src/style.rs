@@ -1,10 +1,12 @@
 //! Layer styles: drop shadow, outer and inner glow, inner shadow, colour overlay and
-//! stroke, kept as settings next to the layer's pixels. This file holds the settings;
-//! stylegpu.rs draws them and stylepsd.rs reads and writes them in Photoshop files.
+//! stroke, kept as settings next to the layer's pixels. This file holds the settings,
+//! stylemore.rs those of the other effects; stylegpu.rs draws them and stylepsd.rs reads
+//! and writes them in Photoshop files.
 
 use crate::canvas::{Canvas, Node, Op};
 use crate::gpu::{self, Gpu, Tex};
 use crate::stylegpu::Styled;
+use crate::stylemore::{More, Paint, put_fx, put_more, take_fx, take_more};
 
 /// The effects, in drawing order from bottom to top.
 pub const SHADOW: usize = 0;
@@ -83,6 +85,10 @@ pub struct Style {
     /// All effects shown (the "fx" switch of the layer).
     pub on: bool,
     pub fx: [Fx; COUNT],
+    /// The gradient or pattern of the stroke, instead of its colour.
+    pub paint: Option<Box<Paint>>,
+    /// Further effects (stylemore.rs), those on top first.
+    pub more: Vec<More>,
 }
 
 impl Default for Style {
@@ -94,6 +100,8 @@ impl Default for Style {
         Self {
             on: true,
             fx: [shadow, glow, Fx { color: [0.85, 0.2, 0.2], ..base }, glow, shadow, Fx { size: 3.0, ..base }],
+            paint: None,
+            more: Vec::new(),
         }
     }
 }
@@ -101,23 +109,17 @@ impl Default for Style {
 impl Style {
     /// Any effect is switched on (whether shown or not).
     pub fn any(&self) -> bool {
-        self.fx.iter().any(|f| f.on)
+        self.items().any(|i| i.fx.on)
     }
 
     /// There is something to draw.
     pub fn live(&self) -> bool {
-        self.on && self.fx.iter().any(|f| f.live())
+        self.shown().next().is_some()
     }
 
     /// Needs the layer's own pixels changed (overlay, inner effects, stroke inside).
     pub fn inner(&self) -> bool {
-        self.on && (OVERLAY..=STROKE).any(|k| self.fx[k].live() && (k != STROKE || self.fx[k].pos != OUTSIDE))
-    }
-
-    /// Effect `k` draws behind the layer.
-    pub fn behind(&self, k: usize) -> bool {
-        let f = &self.fx[k];
-        self.on && f.live() && (k == SHADOW || k == GLOW || (k == STROKE && f.pos != INSIDE))
+        self.shown().any(|i| i.inside())
     }
 
     /// Scales every length (image size).
@@ -126,50 +128,33 @@ impl Style {
             f.size = (f.size * k).clamp(0.0, MAX_SIZE);
             f.dist = (f.dist * k).clamp(0.0, MAX_DIST);
         }
+        crate::stylemore::scale_more(self, k);
     }
 
     /// The names of the effects that are on, for the layers panel.
     pub fn names(&self) -> String {
-        let v: Vec<&str> = (0..COUNT).rev().filter(|&k| self.fx[k].on).map(|k| NAMES[k]).collect();
+        let mut v: Vec<&str> = self.items().filter(|i| i.fx.on).map(|i| crate::stylemore::name(i.kind)).collect();
+        v.reverse();
+        v.dedup();
         v.join(", ")
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![self.on as u8, COUNT as u8];
-        for f in &self.fx {
-            out.extend_from_slice(&[f.on as u8, f.blend as u8, f.pos, 0]);
-            for v in [f.color[0], f.color[1], f.color[2], f.opacity, f.size, f.spread, f.angle, f.dist] {
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-        }
+        self.fx.iter().for_each(|f| put_fx(&mut out, f));
+        put_more(&mut out, self);
         out
     }
 
     /// Reads what `encode` wrote; None for damaged data.
     pub fn decode(b: &[u8]) -> Option<Self> {
         let mut s = Style { on: *b.first()? != 0, ..Default::default() };
-        let n = *b.get(1)? as usize;
-        for k in 0..n.min(COUNT) {
-            let r = b.get(2 + k * 36..2 + (k + 1) * 36)?;
-            let mut v = [0.0f32; 8];
-            for (i, x) in v.iter_mut().enumerate() {
-                *x = f32::from_le_bytes(r[4 + i * 4..8 + i * 4].try_into().ok()?);
-                if !x.is_finite() {
-                    return None;
-                }
-            }
-            s.fx[k] = Fx {
-                on: r[0] != 0,
-                blend: (r[1] as u32).min(crate::canvas::BLEND_NAMES.len() as u32 - 1),
-                pos: r[2].min(CENTER),
-                color: [v[0], v[1], v[2]].map(|c| c.clamp(0.0, 1.0)),
-                opacity: v[3].clamp(0.0, 1.0),
-                size: v[4].clamp(0.0, MAX_SIZE),
-                spread: v[5].clamp(0.0, 1.0),
-                angle: v[6].clamp(-360.0, 360.0),
-                dist: v[7].clamp(0.0, MAX_DIST),
-            };
+        let n = (*b.get(1)? as usize).min(COUNT);
+        let mut rest = b.get(2..)?;
+        for f in &mut s.fx[..n] {
+            *f = take_fx(&mut rest)?;
         }
+        take_more(&mut rest, &mut s)?;
         Some(s)
     }
 }
@@ -361,12 +346,13 @@ mod tests {
         let mut s = Style::default();
         assert!(!s.any() && !s.live() && !s.inner());
         s.fx[STROKE].on = true;
-        assert!(s.live() && !s.inner() && s.behind(STROKE));
+        let behind = |s: &Style| s.shown().any(|i| i.behind());
+        assert!(s.live() && !s.inner() && behind(&s));
         s.fx[STROKE].pos = INSIDE;
-        assert!(s.inner() && !s.behind(STROKE));
+        assert!(s.inner() && !behind(&s));
         s.fx[STROKE].pos = CENTER;
-        assert!(s.inner() && s.behind(STROKE));
+        assert!(s.inner() && behind(&s));
         s.on = false;
-        assert!(s.any() && !s.live() && !s.inner() && !s.behind(STROKE));
+        assert!(s.any() && !s.live() && !s.inner() && !behind(&s));
     }
 }

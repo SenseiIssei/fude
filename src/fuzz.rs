@@ -211,7 +211,7 @@ fn testdata(dir: &str, ext: &str) -> Vec<(String, Vec<u8>)> {
     v.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(p).unwrap())).collect()
 }
 
-fn layer(name: &str, rgba: Vec<u8>) -> LayerData {
+pub(crate) fn layer(name: &str, rgba: Vec<u8>) -> LayerData {
     LayerData { name: name.into(), opacity: 0.8, blend: 3, visible: true, lock_alpha: false, clip: false, group: false, open: true, parent: None, rgba, mask: None, mask_on: true, adjust: None, extra: Default::default() }
 }
 
@@ -230,6 +230,9 @@ fn doc() -> DocData {
     layers[0].mask = Some((0..W * H).map(|i| i as u8).collect());
     let mut style = crate::style::Style::default();
     style.fx.iter_mut().for_each(|f| f.on = true);
+    for k in [6, 7, 8, 9, 0, 5] {
+        style.more.push(crate::stylemore::More::new(k));
+    }
     layers[0].extra.style = Some(style);
     for k in 0..crate::adjust::KINDS.len() {
         layers.push(LayerData { adjust: Some(Adjust::new(k, [0.1; 3], [0.9; 3])), clip: k % 2 == 0, parent: Some(9), ..layer(crate::adjust::KINDS[k], Vec::new()) });
@@ -249,7 +252,9 @@ fn doc() -> DocData {
     }
     let shape = Vector { paths: vec![Outline::ellipse([5.0, 5.0], [30.0, 20.0]), Outline::line([1.0, 2.0], [38.0, 25.0])], line_on: true, width: 3.0, ..Default::default() };
     let file = FileLayer::new(Path::new("C:/none/picture.png"), [20, 10], (1, 2), [W, H]);
-    for source in [Source::Vector(shape), Source::File(file)] {
+    let png = crate::io::encode_png_in(&pixels(9), W, H, &None).unwrap();
+    let object = FileLayer::of_object(&crate::object::Contents::of_file("inside.png", png, 77).unwrap(), [W, H]);
+    for source in [Source::Vector(shape), Source::File(file), Source::File(object)] {
         let mut l = layer("Source", pixels(11));
         l.extra.source = Some(source);
         layers.push(l);
@@ -262,7 +267,7 @@ fn doc() -> DocData {
     // Two events of the time lapse: a kind, the length, the content.
     let events: [u8; 18] = [8, 4, 0, 0, 0, 1, 0, 0, 0, 8, 4, 0, 0, 0, 2, 0, 0, 0];
     let lapse = crate::lapse::Saved { blocks: vec![events[..].into()], on: true, nums: (1..=layers.len() as u32).collect(), layers: 20 };
-    DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse) } }
+    DocData { w: W, h: H, active: 1, depth: Depth::U8, layers, profile: crate::icc::builtin(1), note: None, extra: Extra { anim: Some(anim), lapse: Some(lapse), ..Default::default() } }
 }
 
 /// The same with more bits, which leaves the animation out.
@@ -372,6 +377,19 @@ fn fude() {
     run("blocks", vec![("guides".into(), ext)], 200, 1500, LIMIT, |b| drop((crate::assist::find(b), crate::aids::find(b))));
 }
 
+/// A small file with one of everything.
+pub(crate) fn small_psd() -> Vec<u8> {
+    crate::io::psd_bytes(&drawn(doc()), pixels(3)).unwrap()
+}
+
+/// With the pixels fill layers get before an export: without them the file cannot be read.
+fn drawn(mut d: DocData) -> DocData {
+    for l in d.layers.iter_mut().filter(|l| l.extra.fill.is_some()) {
+        l.rgba = Depth::U8.converted(pixels(5), d.depth);
+    }
+    d
+}
+
 /// A CMYK picture with a printer's profile inside.
 fn ink(ext: &str) -> (String, Vec<u8>) {
     let profile = crate::icc::Profile::parse(crate::icc::tests::press_v2()).unwrap();
@@ -381,7 +399,7 @@ fn ink(ext: &str) -> (String, Vec<u8>) {
 
 #[test]
 fn psd() {
-    let own = written("psd", |p| crate::io::export_psd(p, &doc(), pixels(3)).unwrap());
+    let own = written("psd", |p| crate::io::export_psd(p, &drawn(doc()), pixels(3)).unwrap());
     let deep = crate::io::tests::deep_psd();
     let read = |b: &[u8]| {
         if let Ok((d, _)) = crate::io::parse_psd(b) {
@@ -389,9 +407,10 @@ fn psd() {
         }
     };
     run("psd", vec![own, ("16 bit ZIP".into(), deep)], 300, 1500, LIMIT, read);
-    let layered = |d| written("psd", |p| crate::io::export_psd(p, &deep_doc(d), Depth::U8.converted(pixels(3), d)).unwrap());
+    let layered = |d| written("psd", |p| crate::io::export_psd(p, &drawn(deep_doc(d)), Depth::U8.converted(pixels(3), d)).unwrap());
     run("psd", vec![layered(Depth::U16), layered(Depth::F32)], 200, 700, LIMIT, read);
     run("psd", vec![ink("psd")], 100, 300, LIMIT, read);
+    run("psd", vec![("own psb".into(), crate::psb::tests::from_psd(&small_psd()))], 200, 700, LIMIT, read);
 }
 
 type Load = fn(ZipReader) -> Result<(DocData, crate::ora::Notes), String>;

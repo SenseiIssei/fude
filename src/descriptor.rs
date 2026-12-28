@@ -62,7 +62,10 @@ impl W {
         self.0.extend_from_slice(&v.to_be_bytes());
     }
     pub fn color(&mut self, c: [f32; 3]) {
-        self.item("Clr ", b"Objc");
+        self.color_as("Clr ", c);
+    }
+    pub fn color_as(&mut self, key: &str, c: [f32; 3]) {
+        self.item(key, b"Objc");
         self.head("RGBC", 3);
         for (k, v) in ["Rd  ", "Grn ", "Bl  "].iter().zip(c) {
             self.number(k, (v * 255.0).round() as f64);
@@ -70,7 +73,10 @@ impl W {
     }
     /// The straight contour every shadow and glow carries.
     pub fn contour(&mut self) {
-        self.item("TrnS", b"Objc");
+        self.contour_as("TrnS");
+    }
+    pub fn contour_as(&mut self, key: &str) {
+        self.item(key, b"Objc");
         self.head("ShpC", 2);
         self.text("Nm  ", "Linear");
         self.item("Crv ", b"VlLs");
@@ -92,6 +98,7 @@ pub enum Val {
     Num(f64),
     Flag(bool),
     Choice(String),
+    Text(String),
     Other,
 }
 
@@ -111,6 +118,12 @@ impl Val {
     pub fn flag(&self, k: &str) -> Option<bool> {
         match self.get(k)? {
             Val::Flag(v) => Some(*v),
+            _ => None,
+        }
+    }
+    pub fn text(&self, k: &str) -> Option<&str> {
+        match self.get(k)? {
+            Val::Text(v) => Some(v),
             _ => None,
         }
     }
@@ -148,9 +161,13 @@ impl<'a> R<'a> {
         Some(self.take(if n == 0 { 4 } else { n })?.iter().map(|&b| b as char).collect())
     }
     pub fn text(&mut self) -> Option<()> {
+        self.string().map(|_| ())
+    }
+    pub fn string(&mut self) -> Option<String> {
         let n = self.u32()? as usize;
-        self.take(n.checked_mul(2)?)?;
-        Some(())
+        let b = self.take(n.checked_mul(2)?)?;
+        let s = char::decode_utf16(b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])));
+        Some(s.map_while(|c| c.ok().filter(|&c| c != '\0')).collect())
     }
     pub fn object(&mut self, depth: u8) -> Option<Val> {
         self.text()?;
@@ -183,6 +200,20 @@ impl<'a> R<'a> {
                 Val::Num(self.f64()?)
             }
             b"long" => Val::Num(self.u32()? as i32 as f64),
+            // Many numbers of one kind, and an object made of such.
+            b"UnFl" => {
+                self.take(4)?;
+                let n = self.u32()?;
+                let mut v = Vec::new();
+                for _ in 0..n {
+                    v.push(Val::Num(self.f64()?));
+                }
+                Val::List(v)
+            }
+            b"ObAr" => {
+                self.u32()?;
+                self.object(depth + 1)?
+            }
             b"comp" => {
                 self.take(8)?;
                 Val::Other
@@ -192,10 +223,7 @@ impl<'a> R<'a> {
                 self.key()?;
                 Val::Choice(self.key()?)
             }
-            b"TEXT" => {
-                self.text()?;
-                Val::Other
-            }
+            b"TEXT" => Val::Text(self.string()?),
             b"type" | b"GlbC" => {
                 self.text()?;
                 self.key()?;
@@ -213,6 +241,10 @@ impl<'a> R<'a> {
 
 /// The "Clr " item as RGB, 0..1.
 pub fn color(v: &Val) -> Option<[f32; 3]> {
-    let c = v.get("Clr ")?;
+    color_of(v, "Clr ")
+}
+
+pub fn color_of(v: &Val, key: &str) -> Option<[f32; 3]> {
+    let c = v.get(key)?;
     Some([c.num("Rd  ")?, c.num("Grn ")?, c.num("Bl  ")?].map(|v| (v / 255.0).clamp(0.0, 1.0)))
 }

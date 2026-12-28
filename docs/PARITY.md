@@ -66,15 +66,20 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Feature | Photoshop | Krita | fude today | Priority |
 |---|---|---|---|---|
 | Layers, groups, opacity, visibility | yes | yes | yes | Done |
-| Blend modes | 27 | over 70 | 27, Photoshop's full list including hue / saturation / colour / luminosity and dissolve, kept in PSD both ways | Done |
-| Lock alpha | yes | yes | yes | Done |
+| Blend modes | 27 | over 70 | 31: Photoshop's full list including hue / saturation / colour / luminosity and dissolve, kept in PSD both ways, and Krita's grain merge, grain extract, easy dodge and gamma dark, which a PSD gets the nearest mode for (grain merge looks the same there over opaque paint, weaker where nothing lies below it) | Done |
+| Lock alpha, pixels, position, all | yes | yes (alpha, all) | yes, also on groups, kept in PSD | Done |
+| Search, colour marks, preview size in the panel | yes | yes | yes: by name, kind and mark; seven marks, kept in PSD; three preview sizes | Done |
+| Linked layers | yes | no | yes, move and transform together, kept in PSD | Done |
+| Layer comps | yes | yes (compositions) | yes: visibility, opacity, blend mode and style of every layer, saved in Fude files. Not yet: positions, comps in PSD files | Done |
+| Align, distribute, auto-select | yes | yes | yes: six edges and middles to the selection, each other or the canvas, even spacing of middles, auto-select of layer or group | Done |
+| Stamp visible, stamp below | yes | yes (new layer from visible) | yes | Done |
 | Several layers at once | yes | yes | yes: picked with Ctrl and Shift, then moved, sorted, grouped, copied, deleted, merged, transformed together, with one undo step each | Done |
 | Clipping masks | yes | yes | yes | Done |
 | Layer masks | yes | yes | yes, add from selection, invert, apply | Done |
 | Adjustment layers (non destructive levels, curves, hue) | yes | yes (filter layers, masks) | yes: levels, curves, hue / saturation, brightness / contrast, invert, posterize, gradient map, black and white (fixed mix), colour balance, photo filter; with masks, clipping, blend modes; 1 KB each until painted on | Done |
 | Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels; every other format gets pixels | Done |
-| Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. On groups they follow the outline of the whole group. Not yet: bevel, satin, gradient and pattern effects; OpenRaster gets the finished pixels | Done |
-| Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels, and smart objects in PSD files open as pixels | Done |
+| Layer styles | yes | yes | yes: stroke (also gradient and pattern), drop shadow, outer and inner glow, inner shadow, bevel and emboss, satin, colour, gradient and pattern overlay, several of a kind, presets; live while painting, copy and paste, hide, rasterize, read and written in PSD. On groups they follow the outline of the whole group. Not yet: contours, a texture in the bevel, stroke emboss and gradients that follow the outline; OpenRaster gets the finished pixels | Done |
+| Smart objects / file layers | yes | yes (file layers) | yes: layers become an object, are transformed without loss, edited as a picture of their own, exchanged, exported, separated from their copies; embedded smart objects of PSD files both ways. File layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes. Both with masks and styles, rasterize. Not yet: filters on them, smart objects in PSD files with filters, a linked file or a bent mesh finer than 4 x 4 (those open as pixels) | Done |
 | Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize. Not yet: dashes, joining shapes other than holes, SVG, text as shapes; other formats get their pixels | Done |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
 

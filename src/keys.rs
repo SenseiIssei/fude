@@ -119,6 +119,14 @@ pub fn commands() -> Vec<Cmd> {
         c("file_open", "Layer", "File layer: open the file", "", "=", Act(A::OpenFile)),
         c("file_reload", "Layer", "File layer: load again", "", "=", Act(A::ReloadFile)),
         c("file_relink", "Layer", "File layer: choose another file", "", "=", Act(A::RelinkFile)),
+        c("object_make", "Layer", "Convert layers to an object", "", "=", Act(A::Object(crate::object::Cmd::Make))),
+        c("object_edit", "Layer", "Object: edit contents", "", "=", Act(A::Object(crate::object::Cmd::Edit))),
+        c("object_done", "Layer", "Object: keep the changes and close", "", "=", Act(A::Object(crate::object::Cmd::Done(true)))),
+        c("object_discard", "Layer", "Object: close without the changes", "", "=", Act(A::Object(crate::object::Cmd::Done(false)))),
+        c("object_replace", "Layer", "Object: replace contents", "", "=", Act(A::Object(crate::object::Cmd::Replace))),
+        c("object_export", "Layer", "Object: export contents", "", "=", Act(A::Object(crate::object::Cmd::Export))),
+        c("object_split", "Layer", "Object: separate from its copies", "", "=", Act(A::Object(crate::object::Cmd::Split))),
+        c("object_place", "Layer", "Place image or document as object", "", "=", Act(A::Object(crate::object::Cmd::Place))),
         c("raster_layer", "Layer", "Rasterize layer", "", "=", Act(A::RasterizeLayer)),
         c("style", "Layer", "Layer style", "", "=", Act(A::StyleDialog)),
         c("style_copy", "Layer", "Copy layer style", "", "=", Act(A::CopyStyle)),
@@ -290,6 +298,7 @@ pub fn commands() -> Vec<Cmd> {
     ]
     .into_iter()
     .chain(crate::blendkeys::commands())
+    .chain(crate::layercmd::commands())
     .collect()
 }
 

@@ -77,7 +77,7 @@ impl Canvas {
     }
 
     /// Picks `ids`, the last of them active.
-    fn pick_ids(&mut self, ids: Vec<u64>, active: u64) {
+    pub(crate) fn pick_ids(&mut self, ids: Vec<u64>, active: u64) {
         if let Some(i) = self.index_of(active) {
             self.active = i;
         }

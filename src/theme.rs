@@ -185,6 +185,12 @@ pub enum Icon {
     Moon,
     /// Half filled circle: adjustment layers.
     Adjust,
+    Lock,
+    Link,
+    /// Squares like behind transparent pixels.
+    Checker,
+    /// Sheets behind each other: layer comps.
+    Comps,
 }
 
 pub const STROKE: f32 = 1.5;
@@ -251,6 +257,26 @@ pub fn icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
                 c + vec2(a.cos(), -a.sin()) * 6.0 * u
             }).collect();
             p.add(Shape::convex_polygon(half, col, Stroke::NONE));
+        }
+        Icon::Lock => {
+            p.rect_filled(Rect::from_min_max(o(-5.0, -1.0), o(5.0, 6.5)), CornerRadius::same(1), col);
+            p.add(Shape::line(vec![o(-3.0, -1.0), o(-3.0, -4.0), o(-1.5, -6.0), o(1.5, -6.0), o(3.0, -4.0), o(3.0, -1.0)], s));
+        }
+        Icon::Link => {
+            for k in [-1.0, 1.0] {
+                p.add(Shape::line(vec![o(1.5 * k, -3.0), o(5.0 * k, -3.0), o(7.0 * k, 0.0), o(5.0 * k, 3.0), o(1.5 * k, 3.0)], s));
+            }
+            p.line_segment([o(-3.0, 0.0), o(3.0, 0.0)], s);
+        }
+        Icon::Checker => {
+            let b = Rect::from_min_max(o(-6.0, -6.0), o(6.0, 6.0));
+            p.rect_stroke(b, CornerRadius::ZERO, s, StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(b.min, c), CornerRadius::ZERO, col);
+            p.rect_filled(Rect::from_min_max(c, b.max), CornerRadius::ZERO, col);
+        }
+        Icon::Comps => {
+            p.rect_stroke(Rect::from_min_max(o(-7.0, -2.0), o(4.0, 6.0)), CornerRadius::same(1), s, StrokeKind::Middle);
+            p.add(Shape::line(vec![o(-4.0, -5.5), o(7.0, -5.5), o(7.0, 3.0)], s));
         }
         Icon::Search => {
             p.circle_stroke(o(-1.5, -1.5), 4.5 * u, s);

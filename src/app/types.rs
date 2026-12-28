@@ -270,6 +270,8 @@ pub enum Action {
     /// 1 turn right, 2 half turn, 3 turn left, 4 mirror left-right, 5 mirror top-bottom.
     Reorient(u8),
     SelectLayerPixels,
+    /// Arranging, locks, links, marks and comps (layercmd.rs).
+    Layers(crate::layercmd::LayerCmd),
     /// Picks every layer in the panel (canvas/multi.rs).
     PickLayers,
     MergeVisible,
@@ -289,6 +291,8 @@ pub enum Action {
     OpenFile,
     ReloadFile,
     RelinkFile,
+    /// Embedded objects (object.rs).
+    Object(crate::object::Cmd),
     /// Layer styles (styleui.rs).
     StyleDialog,
     CopyStyle,

@@ -65,7 +65,7 @@ fn scale(ui: &mut Ui, v: &mut f32) {
     ui.add(egui::Slider::new(v, 0.1..=10.0).logarithmic(true).text("Scale").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
 }
 
-fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
+pub(crate) fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
     let solid = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("fill preset").width(180.0).selected_text("Presets").show_ui(ui, |ui| {
@@ -123,7 +123,7 @@ fn gradient_body(ui: &mut Ui, g: &mut Gradient, fg: [f32; 3], bg: [f32; 3]) {
 }
 
 /// Returns true when a picture should be picked from a file.
-fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u8]>>) -> bool {
+pub(crate) fn pattern_body(ui: &mut Ui, p: &mut Pattern, defined: Option<&Arc<[u8]>>) -> bool {
     let mut pick = false;
     ui.horizontal(|ui| {
         let name = match p.tile {
@@ -194,16 +194,7 @@ impl App {
             theme::footer(ui, "Apply", Some("Cancel"), &[])
         });
         if pick {
-            if let Some(f) = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file() {
-                match self.load_tile(&f) {
-                    Ok(png) => {
-                        if let Fill::Pattern(p) = set {
-                            p.tile = Tile::Image(png);
-                        }
-                    }
-                    Err(e) => self.say(format!("Could not use the picture: {e}")),
-                }
-            }
+            self.pick_tile(set);
         }
         match if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) } {
             Btn::Primary => {
@@ -225,8 +216,21 @@ impl App {
         true
     }
 
+    /// Asks for a picture file and puts it into the pattern.
+    pub(crate) fn pick_tile(&mut self, set: &mut Fill) {
+        let Some(f) = rfd::FileDialog::new().add_filter("Images", &crate::io::IMAGE_EXTS).pick_file() else { return };
+        match self.load_tile(&f) {
+            Ok(png) => {
+                if let Fill::Pattern(p) = set {
+                    p.tile = Tile::Image(png);
+                }
+            }
+            Err(e) => self.say(format!("Could not use the picture: {e}")),
+        }
+    }
+
     /// A picture file as pattern data: PNG, no larger than a texture can be.
-    fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
+    pub(crate) fn load_tile(&self, path: &std::path::Path) -> Result<Arc<[u8]>, String> {
         let pic = crate::io::import_image(path)?;
         let (w, h) = (pic.w, pic.h);
         let max = self.gpu.max_tex.min(4096);

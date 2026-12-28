@@ -140,6 +140,31 @@ The columns Photoshop and Krita are the programs' own default keys on Windows.
 | Move layer up | Ctrl+] | Ctrl+PageUp | Ctrl+] | Ctrl+PageUp |
 | Move layer down | Ctrl+[ | Ctrl+PageDown | Ctrl+[ | Ctrl+PageDown |
 | Select all layers | Ctrl+Alt+A | - | Ctrl+Alt+A | Ctrl+Alt+A |
+| Align left edges | - | - | - | - |
+| Align horizontal centres | - | - | - | - |
+| Align right edges | - | - | - | - |
+| Align top edges | - | - | - | - |
+| Align vertical centres | - | - | - | - |
+| Align bottom edges | - | - | - | - |
+| Distribute layers horizontally | - | - | - | - |
+| Distribute layers vertically | - | - | - | - |
+| Link layers | - | - | - | - |
+| Unlink layers | - | - | - | - |
+| Lock or unlock the pixels of a layer | - | - | - | - |
+| Lock or unlock the position of a layer | - | - | - | - |
+| Lock or unlock a layer | Ctrl+/ | - | Ctrl+/ | Ctrl+/ |
+| Stamp visible into a new layer | Ctrl+Alt+Shift+E | - | Ctrl+Alt+Shift+E | Ctrl+Alt+Shift+E |
+| Stamp this layer and all below into a new layer | - | - | - | - |
+| New layer comp | - | - | - | - |
+| Show the next layer comp | - | - | - | - |
+| Convert layers to an object | - | - | - | - |
+| Object: edit contents | - | - | - | - |
+| Object: keep the changes and close | - | - | - | - |
+| Object: close without the changes | - | - | - | - |
+| Object: replace contents | - | - | - | - |
+| Object: export contents | - | - | - | - |
+| Object: separate from its copies | - | - | - | - |
+| Place image or document as object | - | - | - | - |
 | Select layer above | Alt+] | PageUp | Alt+] | PageUp |
 | Select layer below | Alt+[ | PageDown | Alt+[ | PageDown |
 | Flip layer horizontally | - | - | - | - |
@@ -162,11 +187,13 @@ The blend mode of the active layer.
 | Darken | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K | Alt+Shift+K |
 | Multiply | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M | Alt+Shift+M |
 | Color Burn | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B | Alt+Shift+B |
+| Gamma Dark | - | - | - | - |
 | Linear Burn | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A | Alt+Shift+A |
 | Darker Color | - | - | - | - |
 | Lighten | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G | Alt+Shift+G |
 | Screen | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S | Alt+Shift+S |
 | Color Dodge | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D | Alt+Shift+D |
+| Easy Dodge | - | - | - | - |
 | Add (Linear Dodge) | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W | Alt+Shift+W |
 | Lighter Color | - | - | - | - |
 | Overlay | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O | Alt+Shift+O |
@@ -176,10 +203,12 @@ The blend mode of the active layer.
 | Linear Light | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J | Alt+Shift+J |
 | Pin Light | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z | Alt+Shift+Z |
 | Hard Mix | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L | Alt+Shift+L |
+| Grain Merge | - | - | - | - |
 | Difference | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E | Alt+Shift+E |
 | Exclusion | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X | Alt+Shift+X |
 | Subtract | - | - | - | - |
 | Divide | - | - | - | - |
+| Grain Extract | - | - | - | - |
 | Hue | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U | Alt+Shift+U |
 | Saturation | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T | Alt+Shift+T |
 | Color | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C | Alt+Shift+C |

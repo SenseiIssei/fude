@@ -26,6 +26,28 @@ fn picture(t: &Transform, png: &Arc<[u8]>) -> Arc<[u8]> {
     crate::io::encode_png(&px, w, h).map_or_else(|_| png.clone(), Into::into)
 }
 
+/// Converts the colours of a fill. `done`: pictures converted already, so what shared one
+/// goes on sharing it.
+fn convert_fill(t: &Transform, f: &mut Fill, done: &mut Vec<(Arc<[u8]>, Arc<[u8]>)>) {
+    match f {
+        Fill::Color(c) => *c = rgb(t, *c),
+        Fill::Gradient(g) => g.stops.iter_mut().for_each(|s| s.1 = rgba(t, s.1)),
+        Fill::Pattern(p) => {
+            (p.fg, p.bg) = (rgba(t, p.fg), rgba(t, p.bg));
+            if let Tile::Image(png) = &mut p.tile {
+                let new = match done.iter().find(|d| Arc::ptr_eq(&d.0, png)) {
+                    Some(d) => d.1.clone(),
+                    None => {
+                        done.push((png.clone(), picture(t, png)));
+                        done[done.len() - 1].1.clone()
+                    }
+                };
+                *png = new;
+            }
+        }
+    }
+}
+
 impl Canvas {
     /// The document's numbers mean other colours from now on. Returns what they meant.
     pub(crate) fn swap_profile(&mut self, p: DocProfile) -> DocProfile {
@@ -49,27 +71,18 @@ impl Canvas {
             let id = self.layers[i].id;
             if let Some(mut s) = self.layers[i].style.as_ref().map(|s| s.set.clone()) {
                 s.fx.iter_mut().for_each(|f| f.color = rgb(t, f.color));
+                for m in &mut s.more {
+                    m.fx.color = rgb(t, m.fx.color);
+                    if let Some(b) = &mut m.bevel {
+                        b.dark = rgb(t, b.dark);
+                    }
+                }
+                s.paints_mut().for_each(|p| convert_fill(t, &mut p.fill, &mut done));
                 let old = self.set_style(i, Some(s));
                 ops.push(Op::Style { id, style: old.map(Box::new) });
             }
             if let Some(mut f) = self.layers[i].fill.as_deref().cloned() {
-                match &mut f {
-                    Fill::Color(c) => *c = rgb(t, *c),
-                    Fill::Gradient(g) => g.stops.iter_mut().for_each(|s| s.1 = rgba(t, s.1)),
-                    Fill::Pattern(p) => {
-                        (p.fg, p.bg) = (rgba(t, p.fg), rgba(t, p.bg));
-                        if let Tile::Image(png) = &mut p.tile {
-                            let new = match done.iter().find(|d| Arc::ptr_eq(&d.0, png)) {
-                                Some(d) => d.1.clone(),
-                                None => {
-                                    done.push((png.clone(), picture(t, png)));
-                                    done[done.len() - 1].1.clone()
-                                }
-                            };
-                            *png = new;
-                        }
-                    }
-                }
+                convert_fill(t, &mut f, &mut done);
                 if let Some(old) = self.set_fill(gpu, id, f) {
                     ops.push(Op::Fill { id, fill: Box::new(old) });
                 }

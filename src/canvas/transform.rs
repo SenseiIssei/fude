@@ -22,6 +22,11 @@ impl Canvas {
             false if targets.len() == 1 => "Move layer",
             _ => "Move layers",
         };
+        self.move_layers(gpu, targets, off, label);
+    }
+
+    /// Moves the pixels and masks of `targets`, as one step.
+    pub(super) fn move_layers(&mut self, gpu: &mut Gpu, targets: Vec<usize>, off: [i32; 2], label: &'static str) {
         for &i in &targets {
             self.ensure_full(gpu, i);
         }
@@ -70,6 +75,7 @@ impl Canvas {
         }
         drop(tmp);
         snaps.extend(self.map_sources(gpu, self.full(), |id| ids.contains(&id), &|p| [p[0] + off[0] as f32, p[1] + off[1] as f32], None));
+        self.full_dirty = true;
         self.push_history(label, snaps);
     }
 

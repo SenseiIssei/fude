@@ -59,9 +59,7 @@ impl App {
             let group = l.group;
             let pixels = l.pixels();
             ui.horizontal(|ui| {
-                ui.add_enabled(pixels, egui::Checkbox::new(&mut lock, "Lock alpha")).tip("Paint only where the layer already has pixels");
-                ui.add_enabled(active > 0 && !group, egui::Checkbox::new(&mut clip, "Clip"))
-                    .tip(self.ka("Clipping mask: show this layer only where the layer below has paint", Action::ToggleClip));
+                self.lock_row(ui, &mut lock, &mut clip, pixels, active > 0 && !group);
             });
             // One history step per opacity drag, written once the pointer is released.
             if !ui.input(|i| i.pointer.any_down()) && let Some(before) = self.ui.props_before.take() {
@@ -132,6 +130,8 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        self.filter_row(ui);
+        let flat = self.ui.layers.filters();
 
         let mut rows = std::mem::take(&mut self.ui.layer_rows);
         rows.clear();
@@ -150,6 +150,11 @@ impl App {
                 }
             }
             for i in (0..n).rev() {
+                if flat {
+                    // What was found shows as a plain list, also from closed groups.
+                    depth[i] = 0;
+                    folded[i] = !self.ui.layers.shows(&self.canvas.layers[i]);
+                }
                 if folded[i] {
                     continue;
                 }
@@ -159,7 +164,7 @@ impl App {
                 };
                 let nest = depth[i] as f32 * 14.0;
                 let w = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, if group { 40.0 } else { 52.0 }), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, self.ui.layers.row_height(group)), Sense::click_and_drag());
                 rows.push((i, rect));
                 let selected = i == self.canvas.active;
                 let picked = !selected && self.canvas.is_picked(i);
@@ -177,6 +182,7 @@ impl App {
                 if !selected && !picked {
                     p.hline(rect.x_range().shrink(4.0), rect.bottom() - 0.5, Stroke::new(1.0, th().line.gamma_multiply(0.5)));
                 }
+                super::layerui::row_signs(&p, rect, &self.canvas.layers[i]);
                 // Guide lines show which group a row belongs to.
                 for d in 0..depth[i] {
                     let x = rect.min.x + 40.0 + d as f32 * 14.0;
@@ -211,7 +217,8 @@ impl App {
                     arrow_resp = Some(r);
                     theme::folder(&p, pos2(x0 + 34.0, rect.center().y), 18.0, Stroke::new(theme::crisp_width(ui.ctx().pixels_per_point()), th().text_dim));
                     if self.canvas.layers[i].mask.is_some() {
-                        let mr = Rect::from_min_size(pos2(x0 + 50.0, rect.min.y + 4.0), vec2(32.0, 32.0));
+                        let k = rect.height() - 8.0;
+                        let mr = Rect::from_min_size(pos2(x0 + 50.0, rect.min.y + 4.0), vec2(k, k));
                         self.mask_box(ui, i, mr, selected, self.canvas.layers[i].mask_on);
                         mr.max.x + 10.0
                     } else {
@@ -222,14 +229,15 @@ impl App {
                     let indent = if clipped { 14.0 } else { 0.0 };
                     if clipped {
                         let x = x0 + 4.0;
-                        let (y0, y1) = (rect.min.y + 14.0, rect.max.y - 4.0);
+                        let (y0, y1) = (rect.max.y - 38.0_f32.min(rect.height() - 8.0), rect.max.y - 4.0);
                         let st = Stroke::new(1.5, th().accent);
                         p.line_segment([pos2(x - 3.0, y0), pos2(x + 1.0, y0)], st);
                         p.line_segment([pos2(x + 1.0, y0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x - 2.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                         p.line_segment([pos2(x + 4.5, y1 - 4.0), pos2(x + 1.0, y1)], st);
                     }
-                    let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(64.0 - indent, 44.0));
+                    let [tw, tall] = self.ui.layers.thumb();
+                    let thumb = Rect::from_min_size(pos2(x0 + indent, rect.min.y + 4.0), vec2(tw - indent, tall));
                     p.rect_filled(thumb, CornerRadius::same(3), th().chrome);
                     thumb_at = thumb;
                     if self.canvas.layers[i].adjust.is_some() {
@@ -251,7 +259,7 @@ impl App {
                             self.click_layer(ui, i, true);
                             self.actions.push(Action::EditMask(false));
                         }
-                        let mr = Rect::from_min_size(pos2(thumb.max.x + 5.0, thumb.min.y), vec2(44.0, 44.0));
+                        let mr = Rect::from_min_size(pos2(thumb.max.x + 5.0, thumb.min.y), vec2(tall, tall));
                         self.mask_box(ui, i, mr, on_mask, mask_on);
                         mr.max.x + 10.0
                     } else {
@@ -260,7 +268,7 @@ impl App {
                 };
                 let arrow_hovered = arrow_resp.as_ref().is_some_and(|r| r.hovered());
                 // Name or rename field
-                let ty = if group { rect.min.y + 6.0 } else { rect.min.y + 12.0 };
+                let ty = rect.center().y - 14.0;
                 let renaming = matches!(&self.ui.rename, Some((rid, _)) if *rid == id);
                 if renaming {
                     let tr = Rect::from_min_size(pos2(text_x, ty - 4.0), vec2(rect.max.x - text_x - 6.0, 22.0));
@@ -320,7 +328,8 @@ impl App {
                         self.actions.push(Action::EditFill);
                     } else if matches!(self.canvas.layers[i].source.as_deref(), Some(crate::source::Source::File(_))) && !on_name {
                         self.canvas.active = i;
-                        self.actions.push(Action::OpenFile);
+                        let inside = self.canvas.active_object().is_some();
+                        self.actions.push(if inside { Action::Object(crate::object::Cmd::Edit) } else { Action::OpenFile });
                     } else if self.canvas.layers[i].source.is_some() && !on_name {
                         self.canvas.active = i;
                         self.tool = Tool::Path;
@@ -331,7 +340,11 @@ impl App {
                         self.ui.rename = Some((id, name.clone()));
                     }
                 }
-                if resp.drag_started() {
+                if resp.secondary_clicked() && !self.canvas.is_picked(i) {
+                    self.canvas.pick_only(i);
+                }
+                resp.context_menu(|ui| self.row_menu(ui));
+                if resp.drag_started() && !flat {
                     self.ui.layer_drag = Some(i);
                 }
                 if resp.drag_stopped() {

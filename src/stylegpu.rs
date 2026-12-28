@@ -7,15 +7,17 @@
 
 use crate::canvas::{IRect, Layer};
 use crate::gpu::{self, cflag, CompUniform, Gpu, Tex};
+use crate::fill::Fill;
 use crate::style::{self, Fx, Style};
+use crate::stylemore::{self as more, Item, Paint};
 
 const SEED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
+/// Heights of a bevel: a byte would show as steps in its slopes.
+const HEIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// Document pixels worked on at once, along each side.
 const TILE: i32 = 512;
-/// Uniform slots one tile can need.
+/// Uniform slots one effect can need for a tile.
 const TILE_SLOTS: usize = 96;
-/// The effects behind the layer, bottom to top.
-pub const BEHIND: [usize; 3] = [style::SHADOW, style::GLOW, style::STROKE];
 
 mod mode {
     pub const SEED: u32 = 0;
@@ -25,6 +27,10 @@ mod mode {
     pub const BLUR_Y: u32 = 2;
     pub const PLACE: u32 = 3;
     pub const EDGE: u32 = 4;
+    pub const DEEP: u32 = 5;
+    pub const HEIGHT: u32 = 6;
+    pub const SHADE: u32 = 7;
+    pub const SATIN: u32 = 8;
 }
 
 #[repr(C)]
@@ -40,7 +46,9 @@ struct FxUniform {
     f: i32,
     grow: f32,
     radius: f32,
-    pad: [f32; 2],
+    kind: u32,
+    lit: u32,
+    light: [f32; 4],
 }
 
 /// Pipelines for the effects.
@@ -48,6 +56,7 @@ pub struct StyleGpu {
     layout: wgpu::BindGroupLayout,
     seed: wgpu::RenderPipeline,
     cover: wgpu::RenderPipeline,
+    height: wgpu::RenderPipeline,
     /// Stands in where a pass reads no seeds.
     no_seeds: Tex,
 }
@@ -88,8 +97,9 @@ impl StyleGpu {
         };
         let seed = make("fs_seed", SEED_FORMAT);
         let cover = make("fs_cover", gpu::SEL_FORMAT);
+        let height = make("fs_cover", HEIGHT_FORMAT);
         let no_seeds = Tex::editable(d, "no seeds", 1, 1, SEED_FORMAT);
-        Self { layout, seed, cover, no_seeds }
+        Self { layout, seed, cover, height, no_seeds }
     }
 }
 
@@ -114,6 +124,47 @@ pub(crate) struct Key {
     pub live: bool,
 }
 
+/// The picture of one effect behind the layer.
+struct Behind {
+    /// The effect in the style, and for a bevel its lit (1) or dark (0) side.
+    id: usize,
+    part: u8,
+    pic: Option<Placed>,
+}
+
+/// How an effect's picture is drawn.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub mode: u32,
+    /// The picture has colours of its own (a gradient or pattern).
+    pub painted: bool,
+}
+
+impl Look {
+    fn of(i: &Item, part: u8) -> Self {
+        match i.bevel {
+            Some(b) if part == 0 => {
+                let f = Fx { blend: b.dark_blend, color: b.dark, opacity: b.dark_opacity, ..*i.fx };
+                Self { color: f.color, opacity: f.opacity, mode: f.draw_mode(), painted: false }
+            }
+            _ if i.paint.is_some() => Self { color: [0.0; 3], opacity: i.fx.opacity, mode: i.fx.blend, painted: true },
+            _ => Self { color: i.fx.color, opacity: i.fx.opacity, mode: i.fx.draw_mode(), painted: false },
+        }
+    }
+}
+
+/// The pictures an effect needs: a bevel has a dark and a lit side.
+fn parts(i: &Item) -> &'static [u8] {
+    match i.bevel {
+        None => &[1],
+        Some(b) if b.dark_opacity <= 0.0 => &[1],
+        Some(_) if i.fx.opacity <= 0.0 => &[0],
+        Some(_) => &[0, 1],
+    }
+}
+
 struct Baked {
     key: Key,
     set: Style,
@@ -121,8 +172,11 @@ struct Baked {
     content: IRect,
     /// `content` was only guessed; looked at again once nothing happens.
     loose: bool,
-    behind: [Option<Placed>; 3],
+    /// Bottom to top.
+    behind: Vec<Behind>,
     front: Option<Placed>,
+    /// What gradients and patterns were placed by.
+    ink: IRect,
 }
 
 /// A layer's style and the pictures made for it.
@@ -133,17 +187,23 @@ pub struct Styled {
     hint: Option<IRect>,
     /// A group: what its picture was made from (canvas/groupfx.rs).
     pub(crate) flat: Option<Key>,
+    /// Exact bounds of the paint, kept only for a gradient or pattern placed by them.
+    ink: Option<IRect>,
+    /// Tables of the gradients and patterns, kept while something changes.
+    tables: Vec<(Fill, Tex)>,
 }
 
 impl Styled {
     pub fn new(set: Style) -> Box<Self> {
-        Box::new(Self { set, baked: None, hint: None, flat: None })
+        Box::new(Self { set, baked: None, hint: None, flat: None, ink: None, tables: Vec::new() })
     }
 
     /// Frees everything that can be worked out again (hidden layers, the history).
     pub fn free(&mut self) {
         self.baked = None;
         self.flat = None;
+        self.ink = None;
+        self.tables = Vec::new();
     }
 
     /// The layer with its inner effects, when it has any: drawn instead of its pixels.
@@ -153,7 +213,8 @@ impl Styled {
 
     /// GPU bytes held for the effects.
     pub fn bytes(&self) -> u64 {
-        self.baked.as_ref().map_or(0, |b| b.behind.iter().flatten().chain(b.front.iter()).map(|p| p.tex.bytes()).sum())
+        let t: u64 = self.tables.iter().map(|t| t.1.bytes()).sum();
+        t + self.baked.as_ref().map_or(0, |b| b.behind.iter().filter_map(|b| b.pic.as_ref()).chain(b.front.iter()).map(|p| p.tex.bytes()).sum())
     }
 }
 
@@ -164,6 +225,8 @@ pub struct StyleTmp {
     src: Option<Tex>,
     seeds: Option<[Tex; 2]>,
     grid: Option<[Tex; 2]>,
+    /// A bevel's heights.
+    height: Option<[Tex; 2]>,
     /// One tile: coverage, and the layer's paint before and after an inner effect.
     cover: Option<Tex>,
     tile: Option<[Tex; 2]>,
@@ -185,12 +248,48 @@ fn area(r: &IRect) -> u64 {
 }
 
 /// How far an effect reaches beyond the paint, and how far it is moved.
-fn reach(k: usize, f: &Fx) -> (i32, [i32; 2]) {
-    match k {
+fn reach(i: &Item) -> (i32, [i32; 2]) {
+    let f = i.fx;
+    match i.kind {
+        more::SATIN => (f.size.ceil() as i32 + 2 + far(f.shift()), [0, 0]),
+        more::BEVEL => ((f.size + i.bevel.map_or(0.0, |b| rounding(f, b))).ceil() as i32 + 3, [0, 0]),
         style::STROKE => (stroke_grow(f).ceil() as i32 + 2, [0, 0]),
         style::SHADOW | style::INNER_SHADOW => (f.size.ceil() as i32 + 2, f.shift()),
         _ => (f.size.ceil() as i32 + 2, [0, 0]),
     }
+}
+
+fn far(s: [i32; 2]) -> i32 {
+    s[0].abs().max(s[1].abs())
+}
+
+/// How much the edges of a bevel are smoothed.
+fn rounding(f: &Fx, b: &more::Bevel) -> f32 {
+    b.soften + if b.hard { 0.0 } else { f.size * 0.5 }
+}
+
+/// Wide blurs run on a coarser grid: at most 16 steps to each side.
+fn coarser(blur: f32) -> i32 {
+    let mut c = 1;
+    while blur / c as f32 > 16.0 {
+        c *= 2;
+    }
+    c
+}
+
+/// Sets `u` up to draw `p`, placed by `ink` or the whole picture.
+fn place_paint(p: &Paint, u: &mut CompUniform, ink: IRect, doc: IRect) {
+    let r = if p.align && !ink.is_empty() { ink } else { doc };
+    p.fill.setup(u, r.w(), r.h());
+    let (x, y) = (r.x0 as f32, r.y0 as f32);
+    let [_, a, b, e] = u.color;
+    u.color[3] = e - a * x - b * y;
+    u.pad[1] = (f32::from_bits(u.pad[1] as u32) + b * x - a * y).to_bits() as i32;
+}
+
+/// The texture of `fill` in `tables`.
+fn table<'a>(tables: &'a [(Fill, Tex)], fill: &Fill) -> Option<&'a Tex> {
+    tables.iter().find(|t| t.0.same_table(fill)).map(|t| &t.1)
 }
 
 fn stroke_grow(f: &Fx) -> f32 {
@@ -243,9 +342,36 @@ fn grow_pair(gpu: &Gpu, slot: &mut Option<[Tex; 2]>, side: u32, format: wgpu::Te
     }
 }
 
+/// Which of the effect shader's pipelines.
+#[derive(Clone, Copy, PartialEq)]
+enum Pipe {
+    Seed,
+    Cover,
+    Height,
+}
+
+/// Finds the nearest edge for every pixel of the window (jump flooding, with one extra
+/// round of single steps to clean up). Returns which of `s` holds the result.
+fn flood(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, src: &Tex, s: &[Tex; 2], u: &FxUniform) -> usize {
+    let all = IRect::new(0, 0, u.dim[0], u.dim[1]);
+    pass(gpu, enc, Pipe::Seed, &s[0].view, all, &FxUniform { mode: mode::SEED, ..*u }, &src.view, None, None);
+    let mut cur = 0;
+    let mut step = (u.grow.ceil() as u32 + 2).next_power_of_two() as i32;
+    let mut last = false;
+    loop {
+        pass(gpu, enc, Pipe::Seed, &s[1 - cur].view, all, &FxUniform { mode: mode::JUMP, step, ..*u }, &src.view, Some(&s[cur].view), None);
+        cur = 1 - cur;
+        if last {
+            return cur;
+        }
+        last = step == 1;
+        step = (step / 2).max(1);
+    }
+}
+
 /// One pass of the effect shader into `target`, inside `at` (target pixels).
 #[allow(clippy::too_many_arguments)]
-fn pass(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, seed: bool, target: &wgpu::TextureView, at: IRect, u: &FxUniform, src: &wgpu::TextureView, seeds: Option<&wgpu::TextureView>, blur: Option<&wgpu::TextureView>) {
+fn pass(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, pipe: Pipe, target: &wgpu::TextureView, at: IRect, u: &FxUniform, src: &wgpu::TextureView, seeds: Option<&wgpu::TextureView>, blur: Option<&wgpu::TextureView>) {
     let off = gpu.arena.push(u);
     let sg = gpu.style_gpu.get_or_init(|| StyleGpu::new(gpu));
     let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -266,7 +392,11 @@ fn pass(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, seed: bool, target: &wgpu
         ],
     });
     let mut pass = gpu::load_pass(enc, target, "style");
-    pass.set_pipeline(if seed { &sg.seed } else { &sg.cover });
+    pass.set_pipeline(match pipe {
+        Pipe::Seed => &sg.seed,
+        Pipe::Cover => &sg.cover,
+        Pipe::Height => &sg.height,
+    });
     pass.set_bind_group(0, &bind, &[off]);
     pass.set_scissor_rect(at.x0 as u32, at.y0 as u32, at.w(), at.h());
     pass.draw(0..3, 0..1);
@@ -299,63 +429,137 @@ impl crate::canvas::Canvas {
         pass.draw(0..3, 0..1);
     }
 
-    /// Works out how strongly effect `k` covers `tile` and writes it into `target`, whose
+    /// Works out how strongly an effect covers `tile` and writes it into `target`, whose
     /// top left corner is at `org`.
     #[allow(clippy::too_many_arguments)]
-    fn style_cover(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, k: usize, f: &Fx, inner: bool, tile: IRect, target: &wgpu::TextureView, org: [i32; 2]) {
-        let (_, shift) = reach(k, f);
-        let (grow, blur) = if k == style::STROKE { (stroke_grow(f), 0.0) } else { f.grow_blur() };
-        // Wide blurs run on a coarser grid: at most 16 steps to each side.
-        let mut c = 1;
-        while blur / c as f32 > 16.0 {
-            c *= 2;
+    fn style_cover(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, it: &Item, inner: bool, part: u8, tile: IRect, target: &wgpu::TextureView, org: [i32; 2]) {
+        if let Some(b) = it.bevel {
+            return self.style_bevel(gpu, enc, tmp, layer, it.fx, b, part, tile, target, org);
         }
-        let win = window(tile, shift, f.size.ceil() as i32 + 3 + if c > 1 { 2 * c } else { 0 });
+        let (k, f) = (it.kind, it.fx);
+        let satin = k == more::SATIN;
+        let shift = if satin { f.shift() } else { reach(it).1 };
+        let (grow, blur) = match k {
+            style::STROKE => (stroke_grow(f), 0.0),
+            more::SATIN => (0.0, f.size),
+            _ => f.grow_blur(),
+        };
+        let c = coarser(blur);
+        let by = f.size.ceil() as i32 + 3 + if c > 1 { 2 * c } else { 0 };
+        // Satin looks to both sides, a shadow only to one.
+        let win = if satin { window(tile, [0, 0], by + far(shift)) } else { window(tile, shift, by) };
         let side = win.w().max(win.h()).next_multiple_of(128);
         grow_tex(gpu, &mut tmp.src, side, self.depth.format(), "style source");
         let Some(src) = &tmp.src else { return };
         self.style_source(gpu, enc, layer, win, &src.view);
         let (w, h) = (win.w() as i32, win.h() as i32);
-        let mut u = FxUniform { win: [win.x0, win.y0], org, dim: [w, h], shift, mode: 0, inner: inner as u32, step: 0, f: c, grow, radius: blur / c as f32, pad: [0.0; 2] };
+        let kind = (satin && f.pos == 1) as u32;
+        let mut u = FxUniform { win: [win.x0, win.y0], org, dim: [w, h], shift, mode: 0, inner: inner as u32, step: 0, f: c, grow, radius: blur / c as f32, kind, lit: 0, light: [0.0; 4] };
         let mut cur = 0;
         if grow > 0.0 {
             grow_pair(gpu, &mut tmp.seeds, side, SEED_FORMAT, "style seeds");
             let Some(s) = &tmp.seeds else { return };
-            let all = IRect::new(0, 0, w, h);
-            pass(gpu, enc, true, &s[0].view, all, &FxUniform { mode: mode::SEED, ..u }, &src.view, None, None);
-            // Jump flooding, with one extra round of single steps to clean up.
-            let mut step = (grow.ceil() as u32 + 2).next_power_of_two() as i32;
-            let mut last = false;
-            loop {
-                pass(gpu, enc, true, &s[1 - cur].view, all, &FxUniform { mode: mode::JUMP, step, ..u }, &src.view, Some(&s[cur].view), None);
-                cur = 1 - cur;
-                if last {
-                    break;
-                }
-                last = step == 1;
-                step = (step / 2).max(1);
-            }
+            cur = flood(gpu, enc, src, s, &u);
         }
         let seeds = tmp.seeds.as_ref().filter(|_| grow > 0.0).map(|s| &s[cur].view);
         let out = IRect::new(tile.x0 - org[0], tile.y0 - org[1], tile.x1 - org[0], tile.y1 - org[1]);
         if k == style::STROKE {
-            pass(gpu, enc, false, target, out, &FxUniform { mode: mode::EDGE, ..u }, &src.view, seeds, None);
+            pass(gpu, enc, Pipe::Cover, target, out, &FxUniform { mode: mode::EDGE, ..u }, &src.view, seeds, None);
             return;
         }
         grow_pair(gpu, &mut tmp.grid, side.div_ceil(c as u32), gpu::SEL_FORMAT, "style blur");
         let Some(g) = &tmp.grid else { return };
         let small = IRect::new(0, 0, w / c, h / c);
-        pass(gpu, enc, false, &g[0].view, small, &FxUniform { mode: mode::SHAPE, ..u }, &src.view, seeds, None);
+        pass(gpu, enc, Pipe::Cover, &g[0].view, small, &FxUniform { mode: mode::SHAPE, ..u }, &src.view, seeds, None);
         u.dim = [w / c, h / c];
         if blur > 0.0 {
-            pass(gpu, enc, false, &g[1].view, small, &FxUniform { mode: mode::BLUR_X, ..u }, &src.view, None, Some(&g[0].view));
-            pass(gpu, enc, false, &g[0].view, small, &FxUniform { mode: mode::BLUR_Y, ..u }, &src.view, None, Some(&g[1].view));
+            pass(gpu, enc, Pipe::Cover, &g[1].view, small, &FxUniform { mode: mode::BLUR_X, ..u }, &src.view, None, Some(&g[0].view));
+            pass(gpu, enc, Pipe::Cover, &g[0].view, small, &FxUniform { mode: mode::BLUR_Y, ..u }, &src.view, None, Some(&g[1].view));
         }
-        pass(gpu, enc, false, target, out, &FxUniform { mode: mode::PLACE, ..u }, &src.view, None, Some(&g[0].view));
+        let last = if satin { mode::SATIN } else { mode::PLACE };
+        pass(gpu, enc, Pipe::Cover, target, out, &FxUniform { mode: last, ..u }, &src.view, None, Some(&g[0].view));
     }
 
-    /// The layer's paint with its overlay and inner effects, for one tile of `front`.
-    fn style_front(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, set: &Style, tile: IRect, front: &Placed) {
+    /// The lit or dark side of a bevel in `tile`: the distance to the edge gives a height,
+    /// the slope of the height how much light it gets.
+    #[allow(clippy::too_many_arguments)]
+    fn style_bevel(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, f: &Fx, b: &more::Bevel, part: u8, tile: IRect, target: &wgpu::TextureView, org: [i32; 2]) {
+        let size = f.size.max(1.0);
+        let blur = rounding(f, b);
+        let c = coarser(blur);
+        let win = window(tile, [0, 0], (size + blur).ceil() as i32 + 3 + 2 * c);
+        let side = win.w().max(win.h()).next_multiple_of(128);
+        grow_tex(gpu, &mut tmp.src, side, self.depth.format(), "style source");
+        grow_pair(gpu, &mut tmp.seeds, side, SEED_FORMAT, "style seeds");
+        grow_pair(gpu, &mut tmp.height, side.div_ceil(c as u32), HEIGHT_FORMAT, "style height");
+        let (Some(src), Some(s), Some(g)) = (&tmp.src, &tmp.seeds, &tmp.height) else { return };
+        self.style_source(gpu, enc, layer, win, &src.view);
+        let (w, h) = (win.w() as i32, win.h() as i32);
+        let (sin, cos) = f.angle.to_radians().sin_cos();
+        let (up, flat) = b.altitude.to_radians().sin_cos();
+        let tall = b.depth * if b.kind == more::PILLOW { size * 0.5 } else { size } * if b.down { -1.0 } else { 1.0 };
+        let mut u = FxUniform {
+            win: [win.x0, win.y0],
+            org,
+            dim: [w, h],
+            shift: [0, 0],
+            mode: 0,
+            inner: 1,
+            step: 0,
+            f: c,
+            grow: size,
+            radius: blur / c as f32,
+            kind: b.kind as u32,
+            lit: part as u32,
+            light: [cos * flat, -sin * flat, up, tall],
+        };
+        let small = IRect::new(0, 0, w / c, h / c);
+        if b.kind != more::OUTER {
+            let k = flood(gpu, enc, src, s, &u);
+            pass(gpu, enc, Pipe::Height, &g[1].view, small, &FxUniform { mode: mode::DEEP, ..u }, &src.view, Some(&s[k].view), None);
+        }
+        u.inner = 0;
+        let k = if b.kind != more::INNER { flood(gpu, enc, src, s, &u) } else { 0 };
+        pass(gpu, enc, Pipe::Height, &g[0].view, small, &FxUniform { mode: mode::HEIGHT, ..u }, &src.view, Some(&s[k].view), Some(&g[1].view));
+        u.dim = [w / c, h / c];
+        if blur > 0.0 {
+            pass(gpu, enc, Pipe::Height, &g[1].view, small, &FxUniform { mode: mode::BLUR_X, ..u }, &src.view, None, Some(&g[0].view));
+            pass(gpu, enc, Pipe::Height, &g[0].view, small, &FxUniform { mode: mode::BLUR_Y, ..u }, &src.view, None, Some(&g[1].view));
+        }
+        let out = IRect::new(tile.x0 - org[0], tile.y0 - org[1], tile.x1 - org[0], tile.y1 - org[1]);
+        pass(gpu, enc, Pipe::Cover, target, out, &FxUniform { mode: mode::SHADE, ..u }, &src.view, None, Some(&g[0].view));
+    }
+
+    /// One tile of an effect behind the layer that has a gradient or pattern.
+    #[allow(clippy::too_many_arguments)]
+    fn style_painted(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, it: &Item, paint: &Paint, table: &Tex, ink: IRect, tile: IRect, p: &Placed) {
+        grow_tex(gpu, &mut tmp.cover, TILE as u32, gpu::SEL_FORMAT, "style cover");
+        let Some(cover) = tmp.cover.take() else { return };
+        let org = [tile.x0, tile.y0];
+        self.style_cover(gpu, enc, tmp, layer, it, false, 1, tile, &cover.view, org);
+        let mut u = CompUniform { color: [0.0; 4], layer_opacity: 1.0, stroke_opacity: 0.0, mode: 0, flags: cflag::BAKE | cflag::LMASK | cflag::GROUP, offset: [0, 0], origin: p.org, clip_off: org, pad: [0, 0] };
+        place_paint(paint, &mut u, ink, self.full());
+        let at = IRect::new(tile.x0 - p.org[0], tile.y0 - p.org[1], tile.x1 - p.org[0], tile.y1 - p.org[1]);
+        self.style_draw(gpu, enc, &u, &gpu.white.view.clone(), &table.view, Some(&cover.view), &p.tex.view, at);
+        tmp.cover = Some(cover);
+    }
+
+    /// One pass of the compositor for the style pictures.
+    #[allow(clippy::too_many_arguments)]
+    fn style_draw(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, u: &CompUniform, below: &wgpu::TextureView, layer: &wgpu::TextureView, cover: Option<&wgpu::TextureView>, target: &wgpu::TextureView, at: IRect) {
+        let off = gpu.arena.push(u);
+        let bind = self.comp_bind(gpu, below, layer, None, cover);
+        let mut pass = gpu::load_pass(enc, target, "style");
+        pass.set_pipeline(&gpu.pipes(self.depth).comp);
+        pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
+        pass.set_bind_group(1, &bind, &[]);
+        pass.set_scissor_rect(at.x0 as u32, at.y0 as u32, at.w(), at.h());
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The layer's paint with its overlays and inner effects, for one tile of `front`.
+    #[allow(clippy::too_many_arguments)]
+    fn style_front(&self, gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder, tmp: &mut StyleTmp, layer: &Layer, set: &Style, tables: &[(Fill, Tex)], ink: IRect, tile: IRect, front: &Placed) {
         grow_pair(gpu, &mut tmp.tile, TILE as u32, self.depth.format(), "style tile");
         grow_tex(gpu, &mut tmp.cover, TILE as u32, gpu::SEL_FORMAT, "style cover");
         // Taken out so the coverage passes can use the rest of the working textures.
@@ -363,38 +567,45 @@ impl crate::canvas::Canvas {
         let org = [tile.x0, tile.y0];
         self.style_source(gpu, enc, layer, tile, &pair[0].view);
         let mut cur = 0;
-        for k in style::OVERLAY..=style::STROKE {
-            let f = &set.fx[k];
-            if !f.live() || (k == style::STROKE && f.pos == style::OUTSIDE) {
-                continue;
+        for it in set.shown().filter(|i| i.inside()) {
+            // An overlay covers all of the layer.
+            let all = matches!(it.kind, style::OVERLAY | more::GRADIENT | more::PATTERN);
+            for &part in parts(&it) {
+                Self::style_room(gpu, enc);
+                if !all {
+                    self.style_cover(gpu, enc, tmp, layer, &it, true, part, tile, &cover.view, org);
+                }
+                let look = Look::of(&it, part);
+                let mut u = CompUniform {
+                    color: [look.color[0], look.color[1], look.color[2], 1.0],
+                    layer_opacity: look.opacity,
+                    stroke_opacity: 0.0,
+                    mode: if look.painted { look.mode } else if let (Some(b), 0) = (it.bevel, part) { b.dark_blend } else { it.fx.blend },
+                    flags: cflag::HAS_BELOW | cflag::ATOP,
+                    offset: org,
+                    origin: org,
+                    clip_off: [0, 0],
+                    pad: [0, 0],
+                };
+                let at = IRect::new(0, 0, tile.w() as i32, tile.h() as i32);
+                let (below, target) = (&pair[cur].view, &pair[1 - cur].view);
+                match it.paint {
+                    Some(p) => {
+                        let Some(t) = table(tables, &p.fill) else { continue };
+                        place_paint(p, &mut u, ink, self.full());
+                        if !all {
+                            u.flags |= cflag::LMASK | cflag::GROUP;
+                            u.clip_off = org;
+                        }
+                        self.style_draw(gpu, enc, &u, below, &t.view, (!all).then_some(&cover.view), target, at);
+                    }
+                    None => {
+                        u.flags |= cflag::COVER | if all { cflag::MASK_FULL } else { 0 };
+                        self.style_draw(gpu, enc, &u, below, &cover.view, None, target, at);
+                    }
+                }
+                cur = 1 - cur;
             }
-            let mut flags = cflag::HAS_BELOW | cflag::COVER | cflag::ATOP;
-            if k == style::OVERLAY {
-                flags |= cflag::MASK_FULL;
-            } else {
-                self.style_cover(gpu, enc, tmp, layer, k, f, true, tile, &cover.view, org);
-            }
-            let u = CompUniform {
-                color: [f.color[0], f.color[1], f.color[2], 1.0],
-                layer_opacity: f.opacity,
-                stroke_opacity: 0.0,
-                mode: f.blend,
-                flags,
-                offset: org,
-                origin: org,
-                clip_off: [0, 0],
-                pad: [0, 0],
-            };
-            let off = gpu.arena.push(&u);
-            let bind = self.comp_bind(gpu, &pair[cur].view, &cover.view, None, None);
-            let mut pass = gpu::load_pass(enc, &pair[1 - cur].view, "style inner");
-            pass.set_pipeline(&gpu.pipes(self.depth).comp);
-            pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
-            pass.set_bind_group(1, &bind, &[]);
-            pass.set_scissor_rect(0, 0, tile.w(), tile.h());
-            pass.draw(0..3, 0..1);
-            drop(pass);
-            cur = 1 - cur;
         }
         let at = ((tile.x0 - front.org[0]) as u32, (tile.y0 - front.org[1]) as u32);
         gpu::copy_region(enc, &pair[cur].texture, (0, 0), &front.tex.texture, at, tile.w(), tile.h());
@@ -402,7 +613,7 @@ impl crate::canvas::Canvas {
         tmp.cover = Some(cover);
     }
 
-    /// Submits what is recorded so far when the next tile might not find enough room for
+    /// Submits what is recorded so far when    /// Submits what is recorded so far when the next tile might not find enough room for
     /// its uniforms.
     fn style_room(gpu: &mut Gpu, enc: &mut wgpu::CommandEncoder) {
         if gpu.arena.room() < TILE_SLOTS {
@@ -439,6 +650,14 @@ impl crate::canvas::Canvas {
             self.group_look(gpu, enc, i, st, dirty);
         }
         let live = self.live_look(i);
+        if !st.set.aligned() {
+            st.ink = None;
+        } else if st.ink.is_none() {
+            // The picture of a group is still on its way to the card.
+            let done = std::mem::replace(enc, gpu.encoder("style"));
+            gpu.submit(done);
+            st.ink = Some(self.ink_of(gpu, i));
+        }
         let l = &self.layers[i];
         let key = Key { rev: self.look_rev(i), mask: l.live_mask().is_some(), live };
         let whole = IRect::new(l.origin[0], l.origin[1], l.origin[0] + l.tex.w as i32, l.origin[1] + l.tex.h as i32);
@@ -459,6 +678,8 @@ impl crate::canvas::Canvas {
                         b.content = if live { self.full() } else { b.content.union(&d.intersect(&self.full())) };
                         b.loose = true;
                     }
+                    // Its bounds may be others now.
+                    b.loose |= st.ink.is_some();
                     b.key = key;
                 }
                 b
@@ -473,14 +694,21 @@ impl crate::canvas::Canvas {
                     None if l.fill.is_some() => self.fill_bounds(gpu, i),
                     None => self.depth.bounds(&gpu.read_raw(&l.tex.texture, 0, 0, self.w, self.h), self.w),
                 };
-                Box::new(Baked { key, set: st.set.clone(), content, loose: live || l.group, behind: [None, None, None], front: None })
+                Box::new(Baked { key, set: st.set.clone(), content, loose: live || l.group, behind: Vec::new(), front: None, ink: IRect::EMPTY })
             }
         };
-        let restyled = st.set != b.set;
+        let ink = st.ink.unwrap_or(IRect::EMPTY);
+        let restyled = st.set != b.set || ink != b.ink;
         if (changed.is_none() && !restyled && !fresh) || b.content.is_empty() {
             b.set = st.set.clone();
             st.baked = Some(b);
             return None;
+        }
+        st.tables.retain(|t| st.set.shown().any(|i| i.paint.is_some_and(|p| p.fill.same_table(&t.0))));
+        for p in st.set.shown().filter_map(|i| i.paint) {
+            if table(&st.tables, &p.fill).is_none() {
+                st.tables.push((p.fill.clone(), self.fill_tex(gpu, &p.fill)));
+            }
         }
         let (max, doc) = (gpu.max_tex, self.full());
         let room = |r: IRect| if r.w() > max || r.h() > max { r.intersect(&doc) } else { r };
@@ -488,38 +716,47 @@ impl crate::canvas::Canvas {
         let l = &self.layers[i];
         let mut seen: Option<IRect> = None;
         let mut add = |r: IRect| seen = Some(seen.map_or(r, |s: IRect| s.union(&r)));
-        for (slot, &k) in BEHIND.iter().enumerate() {
-            if !st.set.behind(k) {
-                b.behind[slot] = None;
-                continue;
+        // A gradient or pattern placed by the paint moves with its bounds.
+        let moved = |i: &Item| ink != b.ink && i.paint.is_some_and(|p| p.align);
+        let mut old = std::mem::take(&mut b.behind);
+        for (it, part_no) in st.set.shown().filter(|i| i.behind()).flat_map(|i| parts(&i).iter().map(move |&p| (i, p))) {
+            let (by, shift) = reach(&it);
+            let mut slot = Behind { id: it.id, part: part_no, pic: None };
+            let same = !fresh && !moved(&it) && b.set.on && b.set.item(it.id).is_some_and(|o| o.same_shape(&it));
+            if let Some(o) = old.iter_mut().find(|o| same && (o.id, o.part) == (it.id, part_no)) {
+                slot.pic = o.pic.take();
             }
-            let f = st.set.fx[k];
-            let (by, shift) = reach(k, &f);
-            let redo = fresh || b.behind[slot].is_none() || !f.same_shape(&b.set.fx[k]);
+            let redo = slot.pic.is_none();
             let part = match changed {
                 _ if redo => IRect::EMPTY,
                 Some(d) => grown(d, by, shift),
-                None => continue,
+                None => {
+                    b.behind.push(slot);
+                    continue;
+                }
             };
-            if redo {
-                b.behind[slot] = None;
-            }
-            fit(gpu, enc, &mut b.behind[slot], room(grown(b.content, by, shift)), gpu::SEL_FORMAT, "style");
-            let Some(p) = &b.behind[slot] else { continue };
+            let format = if it.paint.is_some() { self.depth.format() } else { gpu::SEL_FORMAT };
+            fit(gpu, enc, &mut slot.pic, room(grown(b.content, by, shift)), format, "style");
+            b.behind.push(slot);
+            let Some(p) = b.behind.last().and_then(|b| b.pic.as_ref()) else { continue };
             let part = if redo { p.rect() } else { part.intersect(&p.rect()) };
             if part.is_empty() {
                 continue;
             }
             for t in tiles(part) {
                 Self::style_room(gpu, enc);
-                self.style_cover(gpu, enc, &mut tmp, l, k, &f, false, t, &p.tex.view, p.org);
+                match it.paint.map(|p| (p, table(&st.tables, &p.fill))) {
+                    Some((paint, Some(tex))) => self.style_painted(gpu, enc, &mut tmp, l, &it, paint, tex, ink, t, p),
+                    _ => self.style_cover(gpu, enc, &mut tmp, l, &it, false, part_no, t, &p.tex.view, p.org),
+                }
             }
             add(part);
         }
         if !st.set.inner() {
             b.front = None;
         } else {
-            let same = b.set.on == st.set.on && (style::OVERLAY..=style::STROKE).all(|k| b.set.fx[k] == st.set.fx[k]);
+            let inside = |s: &Style| s.shown().filter(|i| i.inside()).map(|i| (i.kind, *i.fx, i.paint.cloned(), i.bevel.copied())).collect::<Vec<_>>();
+            let same = inside(&b.set) == inside(&st.set) && !st.set.shown().any(|i| i.inside() && moved(&i));
             let redo = fresh || b.front.is_none() || !same;
             if redo || changed.is_some() {
                 if redo {
@@ -529,19 +766,16 @@ impl crate::canvas::Canvas {
                 if let Some(p) = &b.front {
                     let mut part = changed.unwrap_or(IRect::EMPTY);
                     if !redo {
-                        for k in style::INNER_GLOW..=style::STROKE {
-                            let f = &st.set.fx[k];
-                            if f.live() {
-                                let (by, shift) = reach(k, f);
-                                part = part.union(&grown(changed.unwrap_or(IRect::EMPTY), by, shift));
-                            }
+                        for it in st.set.shown().filter(|i| i.inside()) {
+                            let (by, shift) = reach(&it);
+                            part = part.union(&grown(changed.unwrap_or(IRect::EMPTY), by, shift));
                         }
                     }
                     let part = if redo { p.rect() } else { part.intersect(&p.rect()) };
                     if !part.is_empty() {
                         for t in tiles(part) {
                             Self::style_room(gpu, enc);
-                            self.style_front(gpu, enc, &mut tmp, l, &st.set, t, p);
+                            self.style_front(gpu, enc, &mut tmp, l, &st.set, &st.tables, ink, t, p);
                         }
                         add(part);
                     }
@@ -549,22 +783,23 @@ impl crate::canvas::Canvas {
             }
         }
         b.set = st.set.clone();
+        b.ink = ink;
         st.baked = Some(b);
         self.style_tmp = Some(tmp);
         seen
     }
 
-    /// The effects drawn behind layer `i` right now, as positions in `BEHIND`.
+    /// The effects drawn behind layer `i` right now, bottom to top.
     pub(crate) fn style_nodes(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
         let b = self.layers[i].style.as_ref().and_then(|s| s.baked.as_ref());
-        (0..BEHIND.len()).filter(move |&s| b.is_some_and(|b| b.behind[s].is_some()))
+        0..b.map_or(0, |b| b.behind.len())
     }
 
-    /// Picture, position, colour, opacity and blend mode of one effect behind layer `i`.
-    pub(crate) fn style_behind(&self, i: usize, slot: usize) -> Option<(&Placed, &Fx)> {
+    /// Picture, position and look of one effect behind layer `i`.
+    pub(crate) fn style_behind(&self, i: usize, slot: usize) -> Option<(&Placed, Look)> {
         let s = self.layers[i].style.as_ref()?;
-        let p = s.baked.as_ref()?.behind[slot].as_ref()?;
-        Some((p, &s.set.fx[BEHIND[slot]]))
+        let b = s.baked.as_ref()?.behind.get(slot)?;
+        Some((b.pic.as_ref()?, Look::of(&s.set.item(b.id)?, b.part)))
     }
 
     /// Something of the styles can be made smaller or let go.
@@ -579,36 +814,44 @@ impl crate::canvas::Canvas {
             return false;
         }
         self.flat_need = 0;
+        self.layers.iter_mut().filter_map(|l| l.style.as_mut()).for_each(|s| s.tables = Vec::new());
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
         let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
-        let l = &self.layers[i];
-        let r = if l.fill.is_some() {
-            self.fill_bounds(gpu, i)
-        } else {
-            let px = gpu.read_raw(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
-            grown(self.depth.bounds(&px, l.tex.w), 0, l.origin)
-        };
+        let r = self.ink_of(gpu, i);
         let l = &mut self.layers[i];
         let Some(st) = &mut l.style else { return true };
         let Some(b) = &mut st.baked else { return true };
         b.loose = false;
         // Worth it only when a good part of the pictures is empty.
-        if area(&r) * 10 > area(&b.content) * 7 {
+        let placed = st.ink.is_some_and(|k| k != r);
+        if area(&r) * 10 > area(&b.content) * 7 && !placed {
             return true;
         }
+        st.ink = st.ink.map(|_| r);
         st.baked = None;
         st.hint = Some(r);
         let mut enc = gpu.encoder("style idle");
         self.bake_styles(gpu, &mut enc, 0..0);
         gpu.submit(enc);
         self.style_tmp = None;
+        self.layers[i].style.iter_mut().for_each(|s| s.tables = Vec::new());
         true
+    }
+
+    /// Where layer `i` really has paint.
+    fn ink_of(&self, gpu: &mut Gpu, i: usize) -> IRect {
+        let l = &self.layers[i];
+        if l.fill.is_some() {
+            return self.fill_bounds(gpu, i);
+        }
+        let px = gpu.read_raw(&l.tex.texture, 0, 0, l.tex.w, l.tex.h);
+        grown(self.depth.bounds(&px, l.tex.w), 0, l.origin)
     }
 
     /// GPU bytes held for all layer styles, working textures included.
     pub fn style_bytes(&self) -> u64 {
         let t = self.style_tmp.as_ref().map_or(0, |t| {
-            t.src.iter().chain(t.cover.iter()).chain(t.seeds.iter().flatten()).chain(t.grid.iter().flatten()).chain(t.tile.iter().flatten()).map(|t| t.bytes()).sum()
+            t.src.iter().chain(t.cover.iter()).chain(t.seeds.iter().flatten()).chain(t.grid.iter().flatten()).chain(t.height.iter().flatten()).chain(t.tile.iter().flatten()).map(|t| t.bytes()).sum()
         });
         t + self.layers.iter().filter_map(|l| l.style.as_ref()).map(|s| s.bytes()).sum::<u64>()
     }

@@ -320,6 +320,10 @@ impl App {
             self.say(GROUP_NO_PIXELS);
             return false;
         }
+        if let Some(why) = self.lock_refuses(a) {
+            self.say(why);
+            return false;
+        }
         if self.canvas.active_computed()
             && matches!(
                 a,
@@ -452,6 +456,15 @@ impl App {
                     self.say(if on { "Clipped to the layer below" } else { "Clipping released" });
                 }
             }
+            // Out of the object being edited first; its changes were asked about already.
+            Action::New | Action::Open | Action::OpenPath(_) | Action::Quit if !self.outer.is_empty() && !self.is_dirty() => {
+                self.leave_object();
+                self.run_action(a);
+            }
+            Action::Save | Action::SaveAs if !self.outer.is_empty() => match self.keep_object() {
+                Ok(()) => self.say("The object in the picture is up to date"),
+                Err(e) => self.say(format!("Could not put the object back: {e}")),
+            },
             Action::New => {
                 if self.is_dirty() {
                     self.dialog = Dialog::Confirm { after: After::New };
@@ -505,6 +518,7 @@ impl App {
             },
             Action::NewLayer => self.canvas.add_layer(&self.gpu),
             Action::PickLayers => self.canvas.pick_every(),
+            Action::Layers(c) => self.layer_cmd(c),
             Action::DuplicateLayer if self.canvas.several() => self.canvas.duplicate_picks(&self.gpu),
             Action::DuplicateLayer => self.canvas.duplicate_layer(&self.gpu),
             Action::DeleteLayer if self.canvas.several() => {
@@ -564,6 +578,7 @@ impl App {
             }
             Action::EditAdjust => self.edit_adjust(),
             Action::PlaceFile | Action::OpenFile | Action::ReloadFile | Action::RelinkFile => self.file_action(&a),
+            Action::Object(c) => self.object_action(c),
             Action::NewFill(_) | Action::EditFill | Action::DefinePattern | Action::RasterizeLayer => self.fill_action(&a),
             Action::Tint(k) => {
                 self.dialog = Dialog::Tint(crate::adjust::Adjust::new(k as usize, self.color, self.bg));

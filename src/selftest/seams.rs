@@ -148,7 +148,7 @@ impl App {
     }
 
     /// One pen stroke through the real input path.
-    fn drag(&mut self, pts: &[[f32; 2]]) {
+    pub(super) fn drag(&mut self, pts: &[[f32; 2]]) {
         let Some((first, rest)) = pts.split_first() else { return };
         self.pointer_down(self.pen(*first, 0.8));
         for p in rest {

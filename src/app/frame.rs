@@ -73,7 +73,13 @@ impl App {
             }
         }
         let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
-        let (tw, th) = (64u32, 44u32);
+        let [tw, th] = self.ui.layers.thumb().map(|v| v as u32);
+        // Another preview size was chosen: all of them are made anew.
+        if self.thumbs.iter().any(|(k, t)| *k != NAV_THUMB && t.tex.h != th) {
+            for (_, t) in self.thumbs.extract_if(|k, _| *k != NAV_THUMB) {
+                self.renderer.free_texture(&t.id);
+            }
+        }
         let k = (w / tw as f32).max(h / th as f32);
         let stroke_layer = if self.stroking() { self.canvas.active_layer().map(|l| l.id) } else { None };
         let mut budget = 6;

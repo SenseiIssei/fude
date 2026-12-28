@@ -69,6 +69,10 @@ Layers:
 - [x] Shape layers: lines, shapes and curves edited with the path tool
 - [x] Several layers at once, also in one transform
 - [x] Masks and layer styles on groups
+- [x] The rest of the layer effects: bevel, satin, gradient and pattern overlay, presets
+- [x] Objects: layers inside a layer, and Photoshop's embedded smart objects
+- [x] Search, colour marks, locks, links and layer comps in the layers panel
+- [x] Align and distribute layers, auto-select with the move tool, stamps
 
 Colour and files:
 

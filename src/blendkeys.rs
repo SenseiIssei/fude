@@ -7,18 +7,20 @@ use crate::canvas::{BLEND_MENU, BLEND_NAMES};
 use crate::keys::{Cmd, Target};
 
 /// (id, label, letter with Shift+Alt, blend index), in the menu's order.
-const MODES: [(&str, &str, &str, u32); 27] = [
+const MODES: [(&str, &str, &str, u32); 31] = [
     ("blend_normal", "Blend mode: Normal", "Alt+Shift+N", 0),
     ("blend_dissolve", "Blend mode: Dissolve", "Alt+Shift+I", 26),
     ("blend_darken", "Blend mode: Darken", "Alt+Shift+K", 4),
     ("blend_multiply", "Blend mode: Multiply", "Alt+Shift+M", 1),
     ("blend_color_burn", "Blend mode: Color Burn", "Alt+Shift+B", 7),
     ("blend_linear_burn", "Blend mode: Linear Burn", "Alt+Shift+A", 18),
+    ("blend_gamma_dark", "Blend mode: Gamma Dark", "", 30),
     ("blend_darker_color", "Blend mode: Darker Color", "", 24),
     ("blend_lighten", "Blend mode: Lighten", "Alt+Shift+G", 5),
     ("blend_screen", "Blend mode: Screen", "Alt+Shift+S", 2),
     ("blend_color_dodge", "Blend mode: Color Dodge", "Alt+Shift+D", 6),
     ("blend_add", "Blend mode: Add (Linear Dodge)", "Alt+Shift+W", 12),
+    ("blend_easy_dodge", "Blend mode: Easy Dodge", "", 29),
     ("blend_lighter_color", "Blend mode: Lighter Color", "", 25),
     ("blend_overlay", "Blend mode: Overlay", "Alt+Shift+O", 3),
     ("blend_soft_light", "Blend mode: Soft Light", "Alt+Shift+F", 9),
@@ -27,10 +29,12 @@ const MODES: [(&str, &str, &str, u32); 27] = [
     ("blend_linear_light", "Blend mode: Linear Light", "Alt+Shift+J", 19),
     ("blend_pin_light", "Blend mode: Pin Light", "Alt+Shift+Z", 21),
     ("blend_hard_mix", "Blend mode: Hard Mix", "Alt+Shift+L", 22),
+    ("blend_grain_merge", "Blend mode: Grain Merge", "", 27),
     ("blend_difference", "Blend mode: Difference", "Alt+Shift+E", 10),
     ("blend_exclusion", "Blend mode: Exclusion", "Alt+Shift+X", 11),
     ("blend_subtract", "Blend mode: Subtract", "", 13),
     ("blend_divide", "Blend mode: Divide", "", 23),
+    ("blend_grain_extract", "Blend mode: Grain Extract", "", 28),
     ("blend_hue", "Blend mode: Hue", "Alt+Shift+U", 14),
     ("blend_saturation", "Blend mode: Saturation", "Alt+Shift+T", 15),
     ("blend_color", "Blend mode: Color", "Alt+Shift+C", 16),

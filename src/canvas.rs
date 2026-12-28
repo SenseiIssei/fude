@@ -1,5 +1,7 @@
 //! The document on the GPU: layers, the stroke mask, compositing, selection and history.
 
+mod arrange;
+pub mod comps;
 mod compose;
 mod filters;
 mod groupfx;
@@ -21,6 +23,7 @@ use crate::depth::Depth;
 use crate::gpu::{self, Gpu, StampInstance, Tex};
 
 use history::UNDO_BUDGET;
+pub use arrange::{ALIGN, LOCKED_ALL, LOCKED_PIXELS, LOCKED_PLACE};
 pub use pixels::*;
 pub use rect::*;
 pub use types::*;
@@ -93,6 +96,8 @@ pub struct Canvas {
     pub steps_total: u64,
     /// The timeline, None for a still picture.
     pub anim: Option<Box<crate::anim::Anim>>,
+    /// Kept states of the layer list (canvas/comps.rs).
+    pub comps: Vec<comps::Comp>,
     pub skins: crate::onion::Skins,
     /// The time lapse being recorded (lapse.rs).
     pub lapse: Option<Box<crate::lapse::Rec>>,
@@ -146,6 +151,7 @@ impl Canvas {
             full_dirty: true,
             style_tmp: None,
             move_offset: None,
+            comps: Vec::new(),
             preview: None,
             xform: None,
             xform_due: false,

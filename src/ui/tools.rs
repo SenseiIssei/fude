@@ -263,7 +263,7 @@ impl App {
                 ui.label(egui::RichText::new("Shift adds, Alt subtracts").color(th().text_dim));
             }
             Tool::Move => {
-                ui.label(egui::RichText::new("Drag to move the active layer").color(th().text_dim));
+                self.move_options(ui);
             }
             Tool::Text => {
                 let fonts = crate::text::fonts();

@@ -110,7 +110,7 @@ impl Canvas {
                     if !kids.is_empty() {
                         let normal = |n: &Node| match n {
                             Node::Layer(k) | Node::Group(k, _) => self.layers[*k].blend == 0 && self.layers[*k].adjust.is_none(),
-                            Node::Fx(k, s) => self.style_behind(*k, *s).is_none_or(|(_, f)| f.draw_mode() == 0),
+                            Node::Fx(k, s) => self.style_behind(*k, *s).is_none_or(|(_, f)| f.mode == 0),
                             Node::Skin(..) => true,
                         };
                         if l.opacity >= 1.0 && l.blend == 0 && !self.masked_group(j) && kids.iter().all(normal) {
@@ -187,10 +187,11 @@ impl Canvas {
                         u.flags = 0;
                     }
                     if let Some((_, f)) = fx {
-                        u.flags = cflag::COVER;
+                        // One with a gradient or pattern is a picture in colour.
+                        u.flags = if f.painted { 0 } else { cflag::COVER };
                         u.color = [f.color[0], f.color[1], f.color[2], 1.0];
                         u.layer_opacity = layer.opacity * f.opacity;
-                        u.mode = f.draw_mode();
+                        u.mode = f.mode;
                     }
                     u.offset = at;
                     if let Some((id, off)) = self.move_offset {

@@ -9,6 +9,49 @@ const SHAPES: [&str; 5] = ["Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd"];
 /// Positions in a gradient count from 0 to this.
 const SPAN: f32 = 4096.0;
 
+/// The kind of a gradient as a "Type" item.
+pub fn write_shape(w: &mut W, g: &Gradient) {
+    w.choice("Type", "GrdT", SHAPES[g.shape.min(4) as usize]);
+}
+
+/// A gradient's place as an "Ofst" item.
+pub fn write_offset(w: &mut W, g: &Gradient) {
+    w.item("Ofst", b"Objc");
+    w.head("Pnt ", 2);
+    w.unit("Hrzn", b"#Prc", g.offset[0] * 100.0);
+    w.unit("Vrtc", b"#Prc", g.offset[1] * 100.0);
+}
+
+/// A gradient's colours as a "Grad" item.
+pub fn write_stops(w: &mut W, g: &Gradient) {
+    w.item("Grad", b"Objc");
+    w.head("Grdn", 5);
+    w.text("Nm  ", "Custom");
+    w.choice("GrdF", "GrdF", "CstS");
+    w.number("Intr", SPAN as f64);
+    let mut stops = g.stops.clone();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    w.item("Clrs", b"VlLs");
+    w.u32(stops.len() as u32);
+    for (t, c) in &stops {
+        w.0.extend_from_slice(b"Objc");
+        w.head("Clrt", 4);
+        w.color([c[0], c[1], c[2]]);
+        w.choice("Type", "Clry", "UsrS");
+        w.long("Lctn", (t * SPAN).round() as i32);
+        w.long("Mdpn", 50);
+    }
+    w.item("Trns", b"VlLs");
+    w.u32(stops.len() as u32);
+    for (t, c) in &stops {
+        w.0.extend_from_slice(b"Objc");
+        w.head("TrnS", 3);
+        w.unit("Opct", b"#Prc", c[3] * 100.0);
+        w.long("Lctn", (t * SPAN).round() as i32);
+        w.long("Mdpn", 50);
+    }
+}
+
 /// The tagged block for a layer record; empty when Photoshop cannot rebuild the fill.
 pub fn block(fill: Option<&Fill>) -> Vec<u8> {
     let mut w = W::default();
@@ -24,39 +67,11 @@ pub fn block(fill: Option<&Fill>) -> Vec<u8> {
             w.flag("Dthr", true);
             w.flag("Rvrs", g.reverse);
             w.unit("Angl", b"#Ang", g.angle);
-            w.choice("Type", "GrdT", SHAPES[g.shape.min(4) as usize]);
+            write_shape(&mut w, g);
             w.flag("Algn", true);
             w.unit("Scl ", b"#Prc", g.scale * 100.0);
-            w.item("Ofst", b"Objc");
-            w.head("Pnt ", 2);
-            w.unit("Hrzn", b"#Prc", g.offset[0] * 100.0);
-            w.unit("Vrtc", b"#Prc", g.offset[1] * 100.0);
-            w.item("Grad", b"Objc");
-            w.head("Grdn", 5);
-            w.text("Nm  ", "Custom");
-            w.choice("GrdF", "GrdF", "CstS");
-            w.number("Intr", SPAN as f64);
-            let mut stops = g.stops.clone();
-            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-            w.item("Clrs", b"VlLs");
-            w.u32(stops.len() as u32);
-            for (t, c) in &stops {
-                w.0.extend_from_slice(b"Objc");
-                w.head("Clrt", 4);
-                w.color([c[0], c[1], c[2]]);
-                w.choice("Type", "Clry", "UsrS");
-                w.long("Lctn", (t * SPAN).round() as i32);
-                w.long("Mdpn", 50);
-            }
-            w.item("Trns", b"VlLs");
-            w.u32(stops.len() as u32);
-            for (t, c) in &stops {
-                w.0.extend_from_slice(b"Objc");
-                w.head("TrnS", 3);
-                w.unit("Opct", b"#Prc", c[3] * 100.0);
-                w.long("Lctn", (t * SPAN).round() as i32);
-                w.long("Mdpn", 50);
-            }
+            write_offset(&mut w, g);
+            write_stops(&mut w, g);
             w.block(b"GdFl")
         }
         _ => Vec::new(),
@@ -94,6 +109,11 @@ pub fn read(key: &[u8; 4], d: &[u8]) -> Option<Fill> {
     if key == b"SoCo" {
         return Some(Fill::Color(color(&v)?));
     }
+    gradient(&v).map(Fill::Gradient)
+}
+
+/// The gradient with all its settings in `v`; None when fude cannot show it.
+pub fn gradient(v: &Val) -> Option<Gradient> {
     let g = v.get("Grad")?;
     if g.choice("GrdF").is_some_and(|k| k != "CstS") {
         return None;
@@ -115,14 +135,14 @@ pub fn read(key: &[u8; 4], d: &[u8]) -> Option<Fill> {
         })
         .collect();
     let part = |k: &str| v.get("Ofst").and_then(|o| o.num(k)).unwrap_or(0.0) / 100.0;
-    Some(Fill::Gradient(Gradient {
+    Some(Gradient {
         stops,
         shape: v.choice("Type").and_then(|t| SHAPES.iter().position(|s| *s == t)).unwrap_or(0) as u8,
         angle: v.num("Angl").unwrap_or(90.0).clamp(-360.0, 360.0),
         scale: (v.num("Scl ").unwrap_or(100.0) / 100.0).clamp(0.01, 100.0),
         offset: [part("Hrzn").clamp(-10.0, 10.0), part("Vrtc").clamp(-10.0, 10.0)],
         reverse: v.flag("Rvrs").unwrap_or(false),
-    }))
+    })
 }
 
 #[cfg(test)]

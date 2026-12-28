@@ -78,12 +78,17 @@ impl Canvas {
                 let i = self.index_of(id)?;
                 let mut layer = self.layers.remove(i);
                 layer.style.iter_mut().for_each(|s| s.free());
+                // The active layer stays the same one when something below it goes.
+                if i < self.active {
+                    self.active -= 1;
+                }
                 if self.active >= self.layers.len() {
                     self.active = self.layers.len().saturating_sub(1);
                 }
                 self.full_dirty = true;
                 Some(Op::Insert { index: i, layer: Box::new(layer) })
             }
+            Op::Comps(l) => Some(self.swap_comps(l)),
             Op::Anim(s) => Some(Op::Anim(self.anim_swap(gpu, s))),
             Op::Adjust { id, adj } => {
                 let i = self.index_of(id)?;

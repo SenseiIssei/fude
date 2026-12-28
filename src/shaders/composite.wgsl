@@ -118,6 +118,16 @@ fn blend_ch(mode: u32, b: f32, s: f32) -> f32 {
             if (s <= 0.0) { return select(0.0, 1.0, b > 0.0); }
             return min(1.0, b / s);
         }
+        case 27u: { return clamp(b + s - 0.5, 0.0, 1.0); } // grain merge
+        case 28u: { return clamp(b - s + 0.5, 0.0, 1.0); } // grain extract
+        case 29u: { // easy dodge
+            if (s >= 1.0) { return 1.0; }
+            return pow(clamp(b, 0.0, 1.0), (1.0 - s) * 1.04);
+        }
+        case 30u: { // gamma dark
+            if (s <= 0.0 || b <= 0.0) { return 0.0; }
+            return pow(min(b, 1.0), 1.0 / max(s, 1e-4));
+        }
         default: { return s; }
     }
 }
@@ -413,6 +423,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         let cb = unpremul(below);
         var cs = u.color.rgb;
+        // A gradient or pattern laid into the layer brings its own colour.
+        if ((u.flags & FILL) != 0u) { cs = unpremul(l); }
         if (adjust) { cs = adjusted(unit(cb)); }
         if (u.mode != 0u && u.mode != 26u) {
             cs = blend_rgb(u.mode, unit(cb), unit(cs));
