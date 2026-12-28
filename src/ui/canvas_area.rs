@@ -96,6 +96,10 @@ impl App {
             }
         }
 
+        if !self.home {
+            self.pixel_grid(&painter, &to, painter.clip_rect());
+        }
+
         // Guides
         if self.show_guides && !self.home {
             let st = Stroke::new(1.0, Color32::from_rgb(80, 200, 230));
@@ -156,11 +160,12 @@ impl App {
             let (a, b) = (to(g.a), to(g.b));
             painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(120)));
             painter.line_segment([a, b], Stroke::new(1.2, Color32::WHITE));
-            for (p, c) in [(a, g.c0), (b, g.c1)] {
+            let ends = [g.stops.first(), g.stops.last()].map(|s| s.map_or([0.0; 4], |s| s.1));
+            for (p, c) in [(a, ends[0]), (b, ends[1])] {
                 painter.circle_filled(p, 5.0, Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8));
                 painter.circle_stroke(p, 5.0, Stroke::new(1.5, Color32::WHITE));
             }
-            if g.radial {
+            if g.shape == 1 {
                 painter.circle_stroke(a, a.distance(b), Stroke::new(1.0, Color32::from_white_alpha(140)));
             }
         }
@@ -273,8 +278,34 @@ impl App {
         if over_canvas && (matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) || liquify.is_some()) && !self.dragging_view() && self.palette.is_none() && self.canvas.xform.is_none() {
             if let Some(c) = self.cursor_px().or(self.hover) {
                 let r = liquify.unwrap_or(self.current_brush().size) * 0.5 * self.view.zoom / ppp;
+                let at = c;
                 let c = pos2(c[0] / ppp, c[1] / ppp);
-                if r > 3.0 {
+                if self.sizing() {
+                    // How far the brush is solid and where it fades.
+                    let hard = self.current_brush().hardness.clamp(0.0, 0.98);
+                    let film = Color32::from_rgba_unmultiplied(220, 40, 40, 120);
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(c, film);
+                    let n = 64u32;
+                    for i in 0..=n {
+                        let v = egui::Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU);
+                        mesh.colored_vertex(c + v * r * hard, film);
+                        mesh.colored_vertex(c + v * r, Color32::TRANSPARENT);
+                        if i > 0 {
+                            let k = i * 2 + 1;
+                            mesh.add_triangle(0, k - 2, k);
+                            mesh.add_triangle(k - 2, k - 1, k);
+                            mesh.add_triangle(k - 1, k, k + 1);
+                        }
+                    }
+                    painter.add(mesh);
+                }
+                let cell = self.pixel_cursor(self.view.screen_to_doc(at, doc)).filter(|_| liquify.is_none() && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.view.zoom >= 2.0);
+                if let Some([a, b]) = cell {
+                    let pts: Vec<Pos2> = [a, [b[0], a[1]], b, [a[0], b[1]]].iter().map(|q| to(*q)).collect();
+                    painter.add(Shape::closed_line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(110))));
+                    painter.add(Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(220))));
+                } else if r > 3.0 {
                     painter.circle_stroke(c, r, Stroke::new(2.5, Color32::from_black_alpha(110)));
                     painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(220)));
                 }

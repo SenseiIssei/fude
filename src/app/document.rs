@@ -17,6 +17,7 @@ impl App {
         for (_, t) in self.thumbs.drain() {
             self.renderer.free_texture(&t.id);
         }
+        self.crop = None;
         let (sampling, last) = (self.canvas.sampling, self.canvas.last_xform.take());
         self.canvas = c;
         (self.canvas.sampling, self.canvas.last_xform) = (sampling, last);
@@ -543,11 +544,12 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
+        let [size, eraser] = self.pixel_sizes();
         let s = &mut self.settings;
         s.set("brush", self.brush_idx);
         s.set("eraser", self.eraser_idx);
-        s.set("brush_size", self.brush.size);
-        s.set("eraser_size", self.eraser.size);
+        s.set("brush_size", size);
+        s.set("eraser_size", eraser);
         s.set_floats("color", &self.color);
         s.set_floats("curve", &[self.curve.p1[0], self.curve.p1[1], self.curve.p2[0], self.curve.p2[1]]);
         s.set(
@@ -565,6 +567,11 @@ impl App {
         s.set("recent_files", files.join("|"));
         let flat: Vec<f32> = self.recent.iter().flatten().copied().collect();
         s.set_floats("recent", &flat);
+        self.colour.store(s);
+        s.set("pixel_grid", (self.pixel.grid && !self.pixel.on) as u8);
+        s.set("pixel_square", self.pixel.square as u8);
+        s.set("quick_shape", self.quick_on as u8);
+        s.set("touch", self.touch_on as u8);
         s.set("grid_size", self.grid_size);
         s.set("grid_sub", self.grid_sub);
         s.set("snap", self.snap as u8);

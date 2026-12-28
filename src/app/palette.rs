@@ -130,24 +130,97 @@ impl App {
         }
     }
 
-    /// Asks for a GIMP or Krita palette and adds it.
+    /// Asks for a palette file, or a picture to take colours from, and adds it.
     pub(super) fn import_palette(&mut self) {
-        let file = rfd::FileDialog::new().add_filter("GIMP / Krita palette", &["gpl"]).pick_file();
+        let kinds: Vec<&str> = ["gpl", "aco", "ase"].into_iter().chain(io::IMAGE_EXTS).collect();
+        let file = rfd::FileDialog::new().add_filter("Palettes and pictures", &kinds).add_filter("Palettes", &kinds[..3]).pick_file();
         if let Some(f) = file {
-            let stem = io::file_stem(&f);
-            match std::fs::read_to_string(&f).ok().and_then(|t| parse_gpl(&t, &stem)) {
-                Some(p) => {
-                    let n = p.colors.len();
-                    self.palettes.push(p);
-                    self.palette_sel = Some(self.palettes.len() - 1);
-                    if self.persist {
-                        save_palettes(&self.palettes);
-                        self.save_settings();
-                    }
-                    self.say(format!("Imported {n} colours"));
-                }
-                None => self.say("No colours found in that file"),
-            }
+            self.import_palette_file(&f);
         }
     }
+
+    pub(crate) fn import_palette_file(&mut self, f: &std::path::Path) {
+        let stem = io::file_stem(f);
+        let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let p = match ext.as_str() {
+            "gpl" => std::fs::read(f).ok().and_then(|t| parse_gpl(&String::from_utf8_lossy(&t), &stem)),
+            "aco" => std::fs::read(f).ok().and_then(|d| crate::colour_files::read_aco(&d, &stem)),
+            "ase" => std::fs::read(f).ok().and_then(|d| crate::colour_files::read_ase(&d, &stem)),
+            _ => io::import_image(f).ok().map(|p| Palette { name: stem, colors: crate::colours::typical(&p.fit(crate::depth::Depth::U8, &self.canvas.profile), TYPICAL) }),
+        };
+        match p.filter(|p| !p.colors.is_empty()) {
+            Some(p) => {
+                let n = p.colors.len();
+                self.add_palette(p);
+                self.say(format!("Imported {n} colours"));
+            }
+            None => self.say("No colours found in that file"),
+        }
+    }
+
+    pub(crate) fn add_palette(&mut self, p: Palette) {
+        self.palettes.push(p);
+        self.palette_sel = Some(self.palettes.len() - 1);
+        if self.persist {
+            save_palettes(&self.palettes);
+            self.save_settings();
+        }
+    }
+
+    /// The palette shown, or the recent colours, as a file for another program.
+    pub(super) fn export_palette(&mut self) {
+        let p = match self.palette_sel.and_then(|i| self.palettes.get(i)) {
+            Some(p) => p.clone(),
+            None => Palette { name: "Recent colours".into(), colors: self.recent.clone() },
+        };
+        if p.colors.is_empty() {
+            self.say("There are no colours to export");
+            return;
+        }
+        let file = rfd::FileDialog::new()
+            .add_filter("GIMP / Krita palette", &["gpl"])
+            .add_filter("Photoshop swatches", &["aco"])
+            .add_filter("Adobe Swatch Exchange", &["ase"])
+            .set_file_name(format!("{}.gpl", p.name))
+            .save_file();
+        if let Some(f) = file {
+            self.write_palette(&p, &f);
+        }
+    }
+
+    pub(crate) fn write_palette(&mut self, p: &Palette, f: &std::path::Path) {
+        let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let d = match ext.as_str() {
+            "aco" => crate::colour_files::write_aco(p),
+            "ase" => crate::colour_files::write_ase(p),
+            _ => crate::colour_files::write_gpl(p),
+        };
+        match std::fs::write(f, d) {
+            Ok(()) => self.say(format!("Exported {} colours", p.colors.len())),
+            Err(e) => self.say(format!("Could not write the palette: {e}")),
+        }
+    }
+
+    /// Typical colours of the whole picture, or of what is selected, become a palette.
+    pub(super) fn palette_from_picture(&mut self) {
+        let mut px = self.canvas.read_composite(&mut self.gpu);
+        if let Some(s) = &self.canvas.sel {
+            for (p, m) in px.chunks_exact_mut(4).zip(&s.mask) {
+                if *m < 128 {
+                    p[3] = 0;
+                }
+            }
+        }
+        let colors = crate::colours::typical(&px, TYPICAL);
+        if colors.is_empty() {
+            self.say("There is nothing to take colours from");
+            return;
+        }
+        let n = colors.len();
+        self.add_palette(Palette { name: format!("Picture {}", self.palettes.len() + 1), colors });
+        self.say(if n == 1 { "Took one colour from the picture".into() } else { format!("Took {n} colours from the picture") });
+    }
 }
+
+/// How many colours a palette made from a picture gets at most.
+const TYPICAL: usize = 24;

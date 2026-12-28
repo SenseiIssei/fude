@@ -173,31 +173,41 @@ impl App {
         if !self.canvas.begin_stroke(&self.gpu, style) {
             return;
         }
-        let c = self.sym_c();
-        self.engine.mirror_x = self.sym_x.then_some(c[0]);
-        self.engine.mirror_y = self.sym_y.then_some(c[1]);
-        self.canvas.radial = self.radial_now();
         let mut pts = self.shape_path(a, b);
         if self.shape != ShapeKind::Line {
             pts.push(pts[0]);
         }
-        let s = |q: [f32; 2]| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] };
+        let pts: Vec<Sample> = pts.iter().map(|q| Sample { x: q[0], y: q[1], pressure: 1.0, tilt: [0.0, 0.0] }).collect();
+        self.stamp_path(&pts, &brush);
+    }
+
+    /// Dabs along a whole path for the stroke that has just begun.
+    pub(crate) fn stamp_path(&mut self, pts: &[Sample], brush: &Brush) {
+        let Some((first, rest)) = pts.split_first() else { return };
+        let c = self.sym_c();
+        self.engine.mirror_x = self.sym_x.then_some(c[0]);
+        self.engine.mirror_y = self.sym_y.then_some(c[1]);
+        self.engine.pixel = self.pixel_line();
+        self.canvas.radial = self.radial_now();
         self.stamps.clear();
         self.engine.string = 0.0;
-        self.engine.begin(s(pts[0]), &brush, &mut self.stamps);
-        for &q in &pts[1..] {
-            self.engine.add(s(q), &brush, &mut self.stamps);
+        self.engine.begin(*first, brush, &mut self.stamps);
+        for &q in rest {
+            self.engine.add(q, brush, &mut self.stamps);
         }
-        self.engine.end(&brush, &mut self.stamps);
+        self.engine.end(brush, &mut self.stamps);
         self.canvas.add_stamps(&mut self.gpu, &self.stamps);
         self.canvas.add_second(self.engine.second_dabs());
     }
 
+    /// No perspective line guides the stroke.
+    pub(crate) fn persp_free(&self) -> bool {
+        self.persp_start.is_none()
+    }
+
     /// The gradient the tool's options describe, from `a` to `b`.
     pub fn gradient(&self, a: [f32; 2], b: [f32; 2]) -> crate::canvas::Gradient {
-        let c = self.color;
-        let c1 = if self.grad_clear { [c[0], c[1], c[2], 0.0] } else { [self.bg[0], self.bg[1], self.bg[2], 1.0] };
-        crate::canvas::Gradient { a, b, c0: [c[0], c[1], c[2], 1.0], c1, radial: self.grad_radial, opacity: self.grad_opacity }
+        crate::canvas::Gradient { a, b, stops: self.tool_stops(), shape: self.grad.shape, repeat: self.grad.repeat, opacity: self.grad_opacity }
     }
 
     pub fn xform_drag_grab(&self) -> Option<Grab> {

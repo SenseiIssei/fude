@@ -2,7 +2,7 @@
 
 use egui::{Color32, CornerRadius, pos2, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
-use crate::app::{Action, App, Tool, TOOLS};
+use crate::app::{App, Tool, TOOLS};
 use crate::raster::SelMode;
 use crate::theme::{self, Icon, th, Tip};
 use super::{AREA_OPTIONS, AREA_TOOLS, c32, key_event, TOOL_W};
@@ -95,6 +95,9 @@ impl App {
             Tool::Brush | Tool::Eraser => {
                 let name = self.current_brush().name.clone();
                 ui.label(egui::RichText::new(name).color(th().text_dim));
+                if self.pixel.on {
+                    ui.checkbox(&mut self.pixel.square, "Square pixels").tip("The brush covers a square instead of a disc");
+                }
                 let b = self.current_brush_mut();
                 ui.add_space(6.0);
                 ui.label("Size");
@@ -181,17 +184,7 @@ impl App {
                 ui.label(egui::RichText::new("Shift: 15° steps, square, circle").color(th().text_dim));
             }
             Tool::Path => self.vec_bar(ui),
-            Tool::Gradient => {
-                ui.selectable_value(&mut self.grad_radial, false, "Linear");
-                ui.selectable_value(&mut self.grad_radial, true, "Radial");
-                ui.separator();
-                ui.selectable_value(&mut self.grad_clear, false, "To background colour");
-                ui.selectable_value(&mut self.grad_clear, true, "To transparent");
-                ui.separator();
-                ui.label("Opacity");
-                pct_slider(ui, &mut self.grad_opacity, "");
-                ui.label(egui::RichText::new("Drag across the canvas, Shift snaps to 15°").color(th().text_dim));
-            }
+            Tool::Gradient => self.gradient_options(ui),
             Tool::Picker => {
                 ui.checkbox(&mut self.pick_merged, "Sample all layers");
             }

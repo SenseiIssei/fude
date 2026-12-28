@@ -134,6 +134,14 @@ impl App {
             return;
         }
         let ppp = self.ppp();
+        // Alt + right button: size to the sides, hardness up and down.
+        if p.src == Src::Mouse(MouseButton::Right) && self.mods.alt_key() && self.canvas.xform.is_none() && matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Heal | Tool::Tone) {
+            let b = self.current_brush();
+            self.drag = Drag::Size { size0: b.size, hard0: Some(b.hardness), at: p.pos };
+            self.drag_src = Some(p.src);
+            self.window.request_redraw();
+            return;
+        }
         let wants_palette = p.src == Src::Mouse(MouseButton::Right) || (p.barrel && self.barrel == BarrelAction::Palette);
         if wants_palette {
             self.palette = Some(egui::pos2(p.pos[0] / ppp, p.pos[1] / ppp));
@@ -158,11 +166,13 @@ impl App {
         if self.poly.is_some() && !matches!(tool, Tool::Lasso | Tool::PolyLasso) {
             self.poly = None;
         }
-        if left && self.mag_press(tool, d) {
+        // While something is transformed, every press works its box.
+        let free = left && self.canvas.xform.is_none();
+        if free && self.mag_press(tool, d) {
             self.window.request_redraw();
             return;
         }
-        if left && (tool == Tool::PolyLasso || (tool == Tool::Lasso && self.poly.is_some())) {
+        if free && (tool == Tool::PolyLasso || (tool == Tool::Lasso && self.poly.is_some())) {
             let mode = self.sel_mode_now();
             self.poly_click(d, mode);
             self.drag_src = None;
@@ -176,7 +186,7 @@ impl App {
         }
         let plain = !p.barrel && !self.space && !self.rkey && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left));
         if plain && matches!(self.tool, Tool::Brush | Tool::Eraser) && self.mods.control_key() && self.mods.alt_key() {
-            self.drag = Drag::Size { x0: p.pos[0], size0: self.current_brush().size, at: p.pos };
+            self.drag = Drag::Size { size0: self.current_brush().size, hard0: None, at: p.pos };
             self.window.request_redraw();
             return;
         }
@@ -343,6 +353,7 @@ impl App {
                 let c = self.sym_c();
                 self.engine.mirror_x = self.sym_x.then_some(c[0]).filter(|_| !smudge);
                 self.engine.mirror_y = self.sym_y.then_some(c[1]).filter(|_| !smudge);
+                self.engine.pixel = self.pixel_line().filter(|_| !smudge && !tone);
                 self.canvas.radial = self.radial_now().filter(|_| !smudge);
                 let mut s = self.sample(&p);
                 if let Some(q) = self.assist_begin([s.x, s.y]).filter(|_| !smudge) {
@@ -367,6 +378,7 @@ impl App {
                 self.last_end = Some(s);
                 self.persp_dir = None;
                 self.persp_start = (self.canvas.aids.persp > 0 && self.persp_snap && !smudge && self.assist_lock.is_none()).then_some([s.x, s.y]);
+                self.quick_begin(&p, s, erase);
                 self.drag = Drag::Stroke { erase };
             }
             // Went to the path tool above.
@@ -474,6 +486,10 @@ impl App {
             Drag::Stroke { erase } => {
                 let erase = *erase;
                 let mut s = self.sample(&p);
+                if self.quick_move(&p, s) {
+                    self.window.request_redraw();
+                    return;
+                }
                 if let Some(q) = self.assist_snap([s.x, s.y]) {
                     (s.x, s.y) = (q[0], q[1]);
                 }
@@ -595,10 +611,18 @@ impl App {
             Drag::Pan { start, pan0 } => {
                 self.view.pan = [pan0[0] + p.pos[0] - start[0], pan0[1] + p.pos[1] - start[1]];
             }
-            Drag::Size { x0, size0, .. } => {
-                let s = (*size0 * ((p.pos[0] - *x0) * 0.006).exp()).clamp(1.0, 2000.0);
-                self.current_brush_mut().size = s;
-                self.show_osd(format!("Size {s:.0} px"));
+            Drag::Size { size0, hard0, at } => {
+                let s = (*size0 * ((p.pos[0] - at[0]) * 0.006).exp()).clamp(1.0, 2000.0);
+                let h = hard0.map(|h| (h + (p.pos[1] - at[1]) * 0.004).clamp(0.0, 1.0));
+                let b = self.current_brush_mut();
+                b.size = s;
+                if let Some(h) = h {
+                    b.hardness = h;
+                }
+                self.show_osd(match h {
+                    Some(h) => format!("Size {s:.0} px, hardness {:.0}%", h * 100.0),
+                    None => format!("Size {s:.0} px"),
+                });
             }
             Drag::Rotate { angle0, rot0, center, anchor } => {
                 let a = (p.pos[1] - center[1]).atan2(p.pos[0] - center[0]);
@@ -747,13 +771,16 @@ impl App {
                 }
             }
             Drag::Stroke { erase } => {
+                let shaped = self.quick_end();
                 self.stamps.clear();
                 let b = if erase { &self.eraser } else { &self.brush };
-                self.engine.end(b, &mut self.stamps);
+                if !shaped {
+                    self.engine.end(b, &mut self.stamps);
+                }
                 let smudge = self.canvas.smudging();
                 self.canvas.add_stamps(&mut self.gpu, &self.stamps);
                 self.canvas.add_second(self.engine.second_dabs());
-                let label = if smudge { self.canvas.smudge_label() } else if erase { "Erase" } else { "Brush stroke" };
+                let label = if smudge { self.canvas.smudge_label() } else if shaped { "Quick shape" } else if erase { "Erase" } else { "Brush stroke" };
                 self.canvas.end_stroke(&mut self.gpu, label);
                 if !erase && !smudge {
                     self.remember_color();
@@ -769,7 +796,8 @@ impl App {
                 } else if self.shape_fill {
                     if !tiny && self.shape != ShapeKind::Line {
                         let poly = self.shape_path(a, b);
-                        let mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+                        let mut mask = raster::polygon_mask(self.canvas.w, self.canvas.h, &poly);
+                        self.pixel_mask(&mut mask);
                         let mut r = crate::canvas::IRect::EMPTY;
                         for q in &poly {
                             r.add_circle(q[0], q[1], 1.0);
@@ -991,6 +1019,7 @@ impl App {
                     }
                 }
             },
+            WindowEvent::Touch(t) => self.on_touch(t.phase, t.id, [t.location.x as f32, t.location.y as f32]),
             WindowEvent::MouseWheel { delta, .. } => {
                 if !self.canvas_hit(self.mouse[0], self.mouse[1]) {
                     return;

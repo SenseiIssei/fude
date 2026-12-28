@@ -42,6 +42,11 @@ common command:
 | Ctrl+Alt + drag | Brush size |
 | Shift + click | Straight line from the last stroke |
 | Right click | Pop-up palette |
+| Alt+right drag | Brush size to the sides, hardness up and down |
+| Hold a stroke still at its end | Straightens it into a line, arc, ellipse or rectangle |
+| One finger | Move the view |
+| Two fingers | Move, zoom and turn the view; a tap undoes |
+| Tap with three fingers | Redo |
 | Ctrl + click on a layer | Select its pixels |
 | Enter / Esc | Apply / cancel |
 | Alt, F10 | Menu bar; Alt+letter opens a menu |
@@ -198,6 +203,8 @@ The blend mode of the active layer.
 | Image size | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I | Ctrl+Alt+I |
 | Canvas size | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C | Ctrl+Alt+C |
 | Crop to selection | - | - | - | - |
+| Crop to content | - | - | - | - |
+| Content-aware scale | Ctrl+Alt+Shift+C | - | Ctrl+Alt+Shift+C | Ctrl+Alt+Shift+C |
 | Rotate image 90° clockwise | - | - | - | - |
 | Rotate image 90° counter-clockwise | - | - | - | - |
 | Rotate image 180° | - | - | - | - |
@@ -277,6 +284,7 @@ The blend mode of the active layer.
 | Clear guides | - | - | - | - |
 | Navigator | - | - | - | - |
 | Second view | - | - | - | - |
+| Pixel grid | - | - | - | - |
 | Reference image | - | - | - | - |
 | Perspective guide off | - | - | - | - |
 | Perspective guide, one point | - | - | - | - |
@@ -332,6 +340,10 @@ The blend mode of the active layer.
 | Black and white | D | D | D | D |
 | Save palette | - | - | - | - |
 | Import palette | - | - | - | - |
+| Export palette | - | - | - | - |
+| Palette from this picture | - | - | - | - |
+| Edit gradients | - | - | - | - |
+| Import gradients | - | - | - | - |
 
 ### Brush
 
@@ -340,6 +352,7 @@ The blend mode of the active layer.
 | Define brush tip from selection | - | - | - | - |
 | Define paper texture from selection | - | - | - | - |
 | Radial symmetry | - | - | - | - |
+| Pixel art mode | - | - | - | - |
 | Move the symmetry centre | - | - | - | - |
 | Brush smaller | [ | [ | [ | [ |
 | Brush bigger | ] | ] | ] | ] |

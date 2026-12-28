@@ -183,6 +183,13 @@ impl App {
             self.item(ui, "Clear", "Del", Action::ClearLayer);
             self.item(ui, "Content-aware fill...", "Shift+F5", Action::ContentFill);
             self.item(ui, "Define pattern", "", Action::DefinePattern);
+            self.item(ui, "Gradients...", "", Action::EditGradient);
+            ui.menu_button("Palette", |ui| {
+                self.item(ui, "Import...", "", Action::ImportPalette);
+                self.item(ui, "Export...", "", Action::ExportPalette);
+                self.item(ui, "Save recent colours", "", Action::SavePalette);
+                self.item(ui, "From this picture", "", Action::PaletteFromPicture);
+            });
             ui.separator();
             self.item(ui, "Free transform", "Ctrl+T", Action::Transform);
             ui.menu_button("Transform", |ui| {
@@ -316,6 +323,8 @@ impl App {
             let split = if self.split.is_some() { format!("{TICK}Second view") } else { "    Second view".to_string() };
             self.item(ui, &split, "", Action::SplitView);
             let tick = |on: bool, s: &str| if on { format!("{TICK}{s}") } else { format!("    {s}") };
+            self.item(ui, &tick(self.pixel.grid, "Pixel grid"), "", Action::PixelGrid);
+            self.item(ui, &tick(self.pixel.on, "Pixel art mode"), "", Action::PixelMode);
             self.item(ui, &tick(self.canvas.wrap, "Tile mode"), "", Action::TileMode);
             ui.menu_button("Symmetry", |ui| {
                 ui.checkbox(&mut self.sym_x, "Left / right");

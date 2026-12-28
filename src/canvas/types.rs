@@ -212,17 +212,6 @@ pub(crate) struct Smudge {
     pub(crate) tone: Option<crate::tone::ToneStroke>,
 }
 
-/// A gradient being dragged out on the active layer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gradient {
-    pub a: [f32; 2],
-    pub b: [f32; 2],
-    /// Straight colours at the start and end.
-    pub c0: [f32; 4],
-    pub c1: [f32; 4],
-    pub radial: bool,
-    pub opacity: f32,
-}
 
 pub struct Selection {
     pub tex: Tex,

@@ -4,6 +4,7 @@
 mod brush_panel;
 mod canvas_area;
 mod color_panel;
+pub(crate) mod colour_tools;
 mod command_palette;
 mod dialogs;
 mod dock;

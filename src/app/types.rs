@@ -102,8 +102,9 @@ pub(crate) enum Drag {
     None,
     Stroke { erase: bool },
     Pan { start: [f32; 2], pan0: [f32; 2] },
-    /// Ctrl+Alt + drag: brush size, measured from where the drag started.
-    Size { x0: f32, size0: f32, at: [f32; 2] },
+    /// Ctrl+Alt + drag: brush size, measured from where the drag started. Alt + right
+    /// button: up and down changes the hardness too, which was `hard0`.
+    Size { size0: f32, hard0: Option<f32>, at: [f32; 2] },
     Rotate { angle0: f32, rot0: f32, center: [f32; 2], anchor: [f32; 2] },
     Zoom { start: [f32; 2], zoom0: f32, anchor_doc: [f32; 2], anchor: [f32; 2] },
     Pick,
@@ -205,6 +206,7 @@ pub enum Dialog {
     /// Assign or convert to a profile.
     Profile(Box<crate::color::ProfileDialog>),
     Proof(Box<crate::color::ProofDialog>),
+    Gradient(Box<crate::gradlib::Edit>),
     Press(Box<crate::color::PressDialog>),
     Filter { kind: FilterKind, a: f32, b: f32, c: f32 },
     Confirm { after: After },
@@ -406,6 +408,12 @@ pub enum Action {
     DefineTexture,
     SavePalette,
     ImportPalette,
+    ExportPalette,
+    PaletteFromPicture,
+    PixelMode,
+    PixelGrid,
+    EditGradient,
+    ImportGradients,
     /// Reads a Photoshop .abr file into new brush presets.
     ImportBrushes,
     /// Search box over every command (Ctrl+Shift+P).

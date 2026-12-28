@@ -18,6 +18,7 @@ mod color;
 mod depth;
 mod files;
 mod fills;
+mod hands;
 mod lapse;
 mod lapsefuzz;
 mod linked;
@@ -659,7 +660,7 @@ impl App {
         self.test_frame();
         self.set_color([0.0, 0.0, 0.0]);
         self.bg = [1.0, 1.0, 1.0];
-        self.grad_radial = false;
+        self.grad.shape = 0;
         self.grad_clear = false;
         self.grad_opacity = 1.0;
         self.tool = Tool::Gradient;
@@ -676,7 +677,7 @@ impl App {
         check(&mut r, shown[0].abs_diff(128) < 12, &format!("the gradient shows while dragging (px {:?})", shown));
         check(&mut r, g0[0] < 4 && g1[0] > 251 && gm[0].abs_diff(128) < 6 && gm[3] == 255, &format!("linear gradient black to white (ends {} / {}, middle {})", g0[0], g1[0], gm[0]));
         check(&mut r, self.canvas.undo.last().map(|e| e.label) == Some("Gradient") && self.canvas.preview.is_none(), "gradient is one history step");
-        self.grad_radial = true;
+        self.grad.shape = 1;
         self.grad_clear = true;
         self.pointer_down(self.pen([1200.0, 750.0], 1.0));
         self.pointer_move(self.pen([1500.0, 750.0], 1.0));
@@ -688,7 +689,7 @@ impl App {
         self.actions.push(Action::Undo);
         self.actions.push(Action::Undo);
         self.test_frame();
-        self.grad_radial = false;
+        self.grad.shape = 0;
         self.grad_clear = false;
         self.tool = Tool::Brush;
 

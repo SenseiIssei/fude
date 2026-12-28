@@ -59,6 +59,8 @@ const RATIOS: [(&str, Option<P>); 8] = [
 /// The box while it is worked on.
 #[derive(Clone, Debug)]
 pub struct Crop {
+    /// Size of the picture the box was made for.
+    of: [u32; 2],
     pub center: P,
     pub size: P,
     /// Radians.
@@ -93,6 +95,7 @@ fn dist(a: P, b: P) -> f32 {
 impl Crop {
     pub fn new(r: IRect, full: bool) -> Self {
         Crop {
+            of: [0; 2],
             center: [(r.x0 + r.x1) as f32 * 0.5, (r.y0 + r.y1) as f32 * 0.5],
             size: [r.w() as f32, r.h() as f32],
             rot: 0.0,
@@ -286,6 +289,11 @@ fn guide_lines(g: Guide, size: P) -> Vec<Vec<P>> {
 impl App {
     /// Puts the box on the picture when the tool is in the hand, takes it off when not.
     pub(crate) fn crop_follow(&mut self) {
+        let of = [self.canvas.w, self.canvas.h];
+        // Undo or another command changed the picture's size: the box starts over.
+        if matches!(self.drag, Drag::None) && self.crop.as_ref().is_some_and(|c| c.of != of) {
+            self.crop = None;
+        }
         if self.tool != Tool::Crop || self.home {
             self.crop = None;
         } else if self.crop.is_none() {
@@ -296,6 +304,7 @@ impl App {
                 c.fit_ratio(q);
                 c.fresh = r.is_none();
             }
+            c.of = of;
             self.crop = Some(c);
         }
     }

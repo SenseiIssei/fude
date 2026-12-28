@@ -364,6 +364,9 @@ impl Bend {
         // A pin takes over the corner next to it, which sits where the pin is.
         let mut held: Vec<Option<P>> = vec![None; n];
         let mut home = self.home.clone();
+        let mut pins: Vec<(P, P)> = Vec::with_capacity(self.pts.len());
+        // A pin's corner, where the pin is, and how far beside the corner it sits.
+        let mut beside: Vec<(usize, P, P)> = Vec::with_capacity(self.pts.len());
         for (r, p) in self.rest.iter().zip(&self.pts) {
             if let Some(v) = self.nearest(*r) {
                 let step = [self.src[1][0] - self.src[0][0], self.src[self.nx + 1][1] - self.src[0][1]];
@@ -374,6 +377,8 @@ impl Bend {
                 let off = [across[0] * dx + down[0] * dy, across[1] * dx + down[1] * dy];
                 // The corner itself lands beside the pin by as much as it is beside it now.
                 held[v] = Some(sub(*p, off));
+                beside.push((v, *p, off));
+                pins.push(([home[v][0] + off[0], home[v][1] + off[1]], *p));
                 home[v] = self.home[v];
             }
         }
@@ -390,13 +395,15 @@ impl Bend {
         }
         let list: Vec<usize> = (0..n).filter(|&v| part[v]).collect();
         let free: Vec<usize> = list.iter().copied().filter(|&v| held[v].is_none()).collect();
+        // Where to start: every corner turns with the pins, near ones most. Far turns are
+        // right from the beginning, and the same pins always give the same result.
         let mut x = std::mem::take(&mut self.out);
         for v in 0..n {
-            if !part[v] {
-                x[v] = home[v];
-            } else if let Some(p) = held[v] {
-                x[v] = p;
-            }
+            x[v] = match held[v] {
+                _ if !part[v] => home[v],
+                Some(p) => p,
+                None => with_pins(&pins, home[v]),
+            };
         }
         let mut turn = vec![[1.0f32, 0.0]; n];
         let (mut r, mut d, mut q) = (vec![[0.0f32; 2]; n], vec![[0.0f32; 2]; n], vec![[0.0f32; 2]; n]);
@@ -419,6 +426,11 @@ impl Bend {
                 } else {
                     [a / len, b / len]
                 };
+            }
+            // What lies beside a corner turns with it.
+            for &(v, p, o) in &beside {
+                let t = turn[v];
+                x[v] = sub(p, [o[0] * t[0] - o[1] * t[1], o[0] * t[1] + o[1] * t[0]]);
             }
             // Conjugate gradients on the free corners, both coordinates at once.
             let mut rr = [0.0f32; 2];
@@ -832,6 +844,32 @@ impl Canvas {
         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..index.len() as u32, 0, 0..1);
     }
+}
+
+/// Where the pins' moves (from, to) take a point, without stretching.
+fn with_pins(pins: &[(P, P)], v: P) -> P {
+    let (mut all, mut p, mut q) = (0.0, [0.0f32; 2], [0.0f32; 2]);
+    let weight = |a: P| {
+        let d = sub(a, v);
+        1.0 / (d[0] * d[0] + d[1] * d[1]).max(1e-3)
+    };
+    for (a, b) in pins {
+        let w = weight(*a);
+        all += w;
+        p = [p[0] + a[0] * w, p[1] + a[1] * w];
+        q = [q[0] + b[0] * w, q[1] + b[1] * w];
+    }
+    let (p, q) = (p.map(|c| c / all), q.map(|c| c / all));
+    let (mut c, mut s) = (0.0, 0.0);
+    for (a, b) in pins {
+        let (w, a, b) = (weight(*a), sub(*a, p), sub(*b, q));
+        c += w * (a[0] * b[0] + a[1] * b[1]);
+        s += w * (a[0] * b[1] - a[1] * b[0]);
+    }
+    let l = c.hypot(s);
+    let (c, s) = if l < 1e-6 { (1.0, 0.0) } else { (c / l, s / l) };
+    let d = sub(v, p);
+    [q[0] + d[0] * c - d[1] * s, q[1] + d[0] * s + d[1] * c]
 }
 
 #[cfg(test)]

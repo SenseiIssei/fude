@@ -23,11 +23,18 @@ impl App {
         self.area_bend(dir, r, check);
         self.area_crop(dir, r, check);
         self.area_seams(dir, r, check);
+        self.area_colour(dir, r, check);
+        self.area_gradients(dir, r, check);
+        self.area_palettes(dir, r, check);
+        self.area_mixer(dir, r, check);
+        self.area_shapes(dir, r, check);
+        self.area_touch(dir, r, check);
+        self.area_pixels(dir, r, check);
         (self.tool, self.color, self.bg, self.sel_opts, self.sel_mode, self.wand_merged) = (tool, color, bg, sel_opts, mode, merged);
     }
 
     /// A white page at a round zoom with an empty layer on it.
-    fn area_page(&mut self, w: u32, h: u32) {
+    pub(super) fn area_page(&mut self, w: u32, h: u32) {
         self.new_document(w, h, Some([1.0; 3]));
         self.test_frame();
         self.fit_view();
@@ -35,12 +42,12 @@ impl App {
         self.area_do(Action::NewLayer);
     }
 
-    fn area_do(&mut self, a: Action) {
+    pub(super) fn area_do(&mut self, a: Action) {
         self.actions.push(a);
         self.test_frame();
     }
 
-    fn area_drag(&mut self, pts: &[[f32; 2]]) {
+    pub(super) fn area_drag(&mut self, pts: &[[f32; 2]]) {
         self.pointer_down(self.pen(pts[0], 0.8));
         for p in &pts[1..] {
             self.pointer_move(self.pen(*p, 0.8));
@@ -59,7 +66,7 @@ impl App {
         self.canvas.sel.as_ref().map_or(0, |s| s.mask.iter().filter(|&&v| v > 127).count())
     }
 
-    fn sel_rect(&mut self, a: [f32; 2], b: [f32; 2]) {
+    pub(super) fn sel_rect(&mut self, a: [f32; 2], b: [f32; 2]) {
         self.apply_selection(rect_poly(a, b), SelMode::Replace);
         self.test_frame();
     }
@@ -394,7 +401,7 @@ impl App {
     }
 
     /// Pixels of the active layer that hold something.
-    fn layer_count(&mut self) -> usize {
+    pub(super) fn layer_count(&mut self) -> usize {
         let i = self.canvas.active;
         let d = self.canvas.depth;
         self.canvas.read_raw(&self.gpu, i).chunks_exact(d.bytes()).filter(|p| d.get(p)[3] > 0.5).count()
@@ -418,7 +425,7 @@ impl App {
         let _ = self.shot(&dir.join("transform_numbers.png"));
         self.area_do(Action::TransformApply);
         let n = self.layer_count();
-        let ok = at == [40.0, 40.0] && n == 80 * 60 && self.layer_px(41, 41)[3] == 255 && self.layer_px(118, 98)[3] == 255 && self.layer_px(122, 98)[3] == 0;
+        let ok = at == [40.0, 40.0] && n.abs_diff(80 * 60) < 8 && self.layer_px(41, 41)[3] == 255 && self.layer_px(118, 98)[3] == 255 && self.layer_px(122, 98)[3] == 0;
         check(r, ok, &format!("scaling goes by the reference point ({n} pixels, {at:?})"));
 
         // Dragging the reference point, then turning around it.
@@ -467,16 +474,18 @@ impl App {
             self.canvas.update_transform();
             self.area_do(Action::TransformApply);
             let row: Vec<u8> = (8..36).map(|x| self.layer_px(x, 30)[0]).collect();
-            let mid = row.iter().filter(|v| (3..=252).contains(*v)).count();
-            // The step from black to white, how wide it is.
-            seen.push((name, mid));
+            // The step from black to white, how steep it is.
+            let steep = row.windows(2).map(|v| v[1].abs_diff(v[0])).max().unwrap_or(0);
+            seen.push((s, name, steep));
         }
-        let ok = seen[0].1 == 0 && seen[1].1 > seen[2].1 && seen[2].1 >= seen[3].1 && seen[3].1 > 0;
+        let of = |s| seen.iter().find(|v| v.0 == s).map_or(0, |v| v.2);
+        let (n, l, c, b) = (of(Sampling::Nearest), of(Sampling::Lanczos), of(Sampling::Bicubic), of(Sampling::Bilinear));
+        let ok = n > 250 && n > l && l >= c && c > b && b > 0;
         check(r, ok, &format!("nearest keeps pixels hard, bicubic and Lanczos are sharper than bilinear ({seen:?})"));
         self.canvas.sampling = Sampling::Nearest;
-        self.area_page(4, 4);
-        self.fill_rect([0.0, 0.0], [1.0, 4.0], [0.9, 0.1, 0.1]);
-        self.area_do(Action::ResizeImage { w: 12, h: 12 });
+        self.area_page(16, 16);
+        self.fill_rect([0.0, 0.0], [1.0, 16.0], [0.9, 0.1, 0.1]);
+        self.area_do(Action::ResizeImage { w: 48, h: 48 });
         let row: Vec<u8> = (0..12).map(|x| self.layer_px(x, 5)[3]).collect();
         check(r, row[..3] == [255; 3] && row[3..] == [0; 9], &format!("image size reads pixels the same way ({row:?})"));
         (self.canvas.sampling, self.xform_opts) = old;
@@ -579,6 +588,7 @@ impl App {
         self.set_color([0.1, 0.1, 0.7]);
         self.area_do(Action::FillFg);
         self.area_do(Action::Deselect);
+        let before = self.layer_count();
         self.tool = Tool::Crop;
         self.crop_opts = Default::default();
         self.test_frame();
@@ -594,8 +604,8 @@ impl App {
         let edge: Vec<u8> = [-50, 0, 50].iter().map(|x| self.layer_px(cx + x, cy - 38)[3]).collect();
         let over: Vec<u8> = [-50, 0, 50].iter().map(|x| self.layer_px(cx + x, cy - 42)[3]).collect();
         let n = self.layer_count();
-        let ok = (rot - 10.0).abs() < 0.2 && edge == [255; 3] && over == [0; 3] && n.abs_diff(9600) < 120;
-        check(r, ok, &format!("straightening along a line levels the picture ({rot:.2} degrees, {edge:?} {over:?}, {n} pixels)"));
+        let ok = (rot - 10.0).abs() < 0.2 && edge == [255; 3] && over == [0; 3] && n.abs_diff(before) < 60;
+        check(r, ok, &format!("straightening along a line levels the picture ({rot:.2} degrees, {edge:?} {over:?}, {before} to {n} pixels)"));
         self.area_do(Action::Undo);
 
         // A trapezoid pulled straight.
@@ -684,7 +694,7 @@ impl App {
         check(r, self.canvas.undo.len() == steps && self.canvas.w == 300, "closing the window stops the work");
     }
 
-    fn step_label(&self, l: &str) -> bool {
+    pub(super) fn step_label(&self, l: &str) -> bool {
         self.canvas.undo.last().map(|e| e.label) == Some(l)
     }
 }

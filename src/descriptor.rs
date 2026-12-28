@@ -92,6 +92,7 @@ pub enum Val {
     Num(f64),
     Flag(bool),
     Choice(String),
+    Text(String),
     Other,
 }
 
@@ -147,10 +148,11 @@ impl<'a> R<'a> {
         let n = self.u32()? as usize;
         Some(self.take(if n == 0 { 4 } else { n })?.iter().map(|&b| b as char).collect())
     }
-    pub fn text(&mut self) -> Option<()> {
+    pub fn text(&mut self) -> Option<String> {
         let n = self.u32()? as usize;
-        self.take(n.checked_mul(2)?)?;
-        Some(())
+        let d = self.take(n.checked_mul(2)?)?;
+        let u: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        Some(String::from_utf16_lossy(&u))
     }
     pub fn object(&mut self, depth: u8) -> Option<Val> {
         self.text()?;
@@ -192,10 +194,7 @@ impl<'a> R<'a> {
                 self.key()?;
                 Val::Choice(self.key()?)
             }
-            b"TEXT" => {
-                self.text()?;
-                Val::Other
-            }
+            b"TEXT" => Val::Text(self.text()?),
             b"type" | b"GlbC" => {
                 self.text()?;
                 self.key()?;

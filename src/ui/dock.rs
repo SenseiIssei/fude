@@ -396,9 +396,9 @@ impl App {
             Pane::Colour => {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for (k, name) in [(0u8, "Wheel"), (1u8, "Sliders")] {
-                        if theme::tab(ui, name, self.ui.color_mode == k).clicked() {
-                            self.ui.color_mode = k;
+                    for (k, name) in super::colour_tools::TABS.iter().enumerate() {
+                        if theme::tab(ui, name, self.ui.color_mode == k as u8).clicked() {
+                            self.ui.color_mode = k as u8;
                         }
                     }
                 });

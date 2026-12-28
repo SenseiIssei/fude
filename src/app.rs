@@ -69,7 +69,7 @@ pub struct App {
     /// Tablet turned 180 degrees for left-handed use, handled here instead of in the driver.
     pub lefty: bool,
     pub pen_in_range: bool,
-    pen_ui: bool,
+    pub(crate) pen_ui: bool,
     pub fill_tolerance: u8,
     pub fill_expand: i32,
     /// Openings in line art up to this many pixels wide count as closed (0: off).
@@ -146,9 +146,20 @@ pub struct App {
     thumb_due: Option<PathBuf>,
     /// Extra UI input for the self test (clicks without a mouse).
     pub(crate) test_events: Vec<egui::Event>,
-    /// Gradient tool: radial instead of linear, foreground to transparent instead of to
+    /// Gradient tool: shape and own colours, foreground to transparent instead of to
     /// the background colour, and its opacity.
-    pub grad_radial: bool,
+    pub grad: crate::gradlib::Tool,
+    pub(crate) gradlib: Option<Vec<crate::gradlib::Named>>,
+    /// Colour panel: sliders, harmony and gamut mask, and the mixing pad.
+    pub colour: crate::ui::colour_tools::State,
+    pub mixer: crate::mixer::Mixer,
+    /// Pixel art mode, the quick shape of the stroke being drawn, fingers on the canvas,
+    /// and whether the last two are wanted.
+    pub pixel: crate::pixelart::Mode,
+    pub(crate) quick: Option<crate::quickshape::Quick>,
+    pub quick_on: bool,
+    pub(crate) touch: crate::touch::Touch,
+    pub touch_on: bool,
     pub grad_clear: bool,
     pub grad_opacity: f32,
     /// Shape tool: which shape and whether it is filled instead of outlined.
@@ -385,7 +396,15 @@ impl App {
             persist: true,
             thumb_due: None,
             test_events: Vec::new(),
-            grad_radial: false,
+            grad: Default::default(),
+            gradlib: None,
+            colour: crate::ui::colour_tools::State::load(&settings),
+            mixer: Default::default(),
+            pixel: crate::pixelart::Mode { grid: settings.usize("pixel_grid", 0) == 1, square: settings.usize("pixel_square", 0) == 1, ..Default::default() },
+            quick: None,
+            quick_on: settings.usize("quick_shape", 1) == 1,
+            touch: Default::default(),
+            touch_on: settings.usize("touch", 1) == 1,
             grad_clear: false,
             grad_opacity: 1.0,
             last_copy: None,
@@ -508,7 +527,7 @@ impl App {
         let c = self.color;
         self.recent.retain(|r| (r[0] - c[0]).abs() + (r[1] - c[1]).abs() + (r[2] - c[2]).abs() > 0.01);
         self.recent.insert(0, c);
-        self.recent.truncate(24);
+        self.recent.truncate(36);
     }
 
     /// Writes the brush and eraser presets to disk (not in the self test).
@@ -524,6 +543,7 @@ impl App {
     /// The stroke settings for a brush. Loads its tip and paper texture into video memory
     /// when they differ from the ones there (only when the brush changes).
     pub(crate) fn brush_style(&mut self, b: &Brush, erase: bool) -> StrokeStyle {
+        let b = &self.pixel_brush(b);
         let mut t = crate::lapse::Tools { tip: b.tip, tip_file: b.tip_file.clone(), paper: b.texture, paper_file: b.texture_file.clone(), ..Default::default() };
         let dual = crate::dual::style(&self.gpu, b);
         if dual.is_some() {

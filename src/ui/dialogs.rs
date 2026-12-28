@@ -25,6 +25,7 @@ impl App {
             Dialog::Liquify => keep = self.liquify_dialog(ctx),
             Dialog::Style { set, sel } => keep = self.style_dialog(ctx, set, sel),
             Dialog::Fill(set) => keep = self.fill_dialog(ctx, set),
+            Dialog::Gradient(e) => keep = self.gradient_window(ctx, e),
             Dialog::ImageSize { w, h, keep: ratio } => keep = self.image_size_dialog(ctx, w, h, ratio),
             Dialog::ColourRange(s) => keep = self.colour_range_window(ctx, s),
             Dialog::Saved(s) => keep = self.saved_window(ctx, s),

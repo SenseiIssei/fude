@@ -252,6 +252,7 @@ impl App {
                 self.window.request_redraw();
             }
             self.canvas.render(&mut self.gpu, &mut enc);
+            self.mixer_frame(&mut enc);
             if !self.playing() {
                 self.update_thumbs(&mut enc);
             }

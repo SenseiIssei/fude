@@ -243,6 +243,7 @@ impl App {
                 | Action::RotateBy(_)
                 | Action::FlipView
                 | Action::SplitView
+                | Action::PixelGrid
                 | Action::ToggleUi
                 | Action::ToggleGrid
                 | Action::ToggleGuides
@@ -760,6 +761,12 @@ impl App {
                 }
             }
             Action::ImportPalette => self.import_palette(),
+            Action::ExportPalette => self.export_palette(),
+            Action::PaletteFromPicture => self.palette_from_picture(),
+            Action::PixelMode => self.toggle_pixel_mode(),
+            Action::PixelGrid => self.pixel.grid = !self.pixel.grid,
+            Action::EditGradient => self.open_gradient_editor(),
+            Action::ImportGradients => self.import_gradients(),
         }
         self.window.request_redraw();
     }

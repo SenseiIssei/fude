@@ -2,6 +2,7 @@
 
 mod compose;
 mod filters;
+mod gradient;
 mod history;
 mod layers;
 mod masks;
@@ -24,6 +25,7 @@ use history::UNDO_BUDGET;
 pub use pixels::*;
 pub use rect::*;
 pub use bend::{Bend, Last, Sampling};
+pub use gradient::Gradient;
 pub use remake::Remake;
 pub use selxform::SEL_XFORM;
 pub use types::*;
@@ -85,6 +87,7 @@ pub struct Canvas {
     xform_due: bool,
     pub grad: Option<Gradient>,
     grad_due: bool,
+    grad_pipe: Option<gradient::GradPipe>,
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub modified: bool,
@@ -157,6 +160,7 @@ impl Canvas {
             xform_due: false,
             grad: None,
             grad_due: false,
+            grad_pipe: None,
             undo: Vec::new(),
             redo: Vec::new(),
             modified: false,

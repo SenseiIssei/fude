@@ -339,11 +339,13 @@ pub struct StrokeEngine {
     second: Option<Box<(Brush, StrokeEngine)>>,
     /// The second tip's dabs since they were last taken.
     second_out: Vec<StampInstance>,
+    /// Whole pixels instead of soft dabs.
+    pub pixel: Option<crate::pixelart::Line>,
 }
 
 impl Default for StrokeEngine {
     fn default() -> Self {
-        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None, second: None, second_out: Vec::new() }
+        Self { prev: None, smooth: None, raw_last: None, to_next: 0.0, rng: 0x9e37_79b9, dir: 0.0, mirror_x: None, mirror_y: None, string: 0.0, nozzle: None, second: None, second_out: Vec::new(), pixel: None }
     }
 }
 
@@ -465,6 +467,29 @@ impl StrokeEngine {
         self.smooth = None;
         self.raw_last = None;
         self.nozzle = None;
+        if let Some(mut l) = self.pixel.take() {
+            let mut dabs = Vec::new();
+            l.end(&mut |p, n| dabs.push((p, n)));
+            self.pixel_dabs(&l, &dabs, out);
+        }
+    }
+
+    /// The stroke goes on to `s` in whole pixels.
+    fn pixel_to(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        let Some(mut l) = self.pixel.take() else { return };
+        let mut dabs = Vec::new();
+        l.to(s.x, s.y, Self::radius(s.pressure, b) * 2.0, &mut |p, n| dabs.push((p, n)));
+        self.pixel_dabs(&l, &dabs, out);
+        self.pixel = Some(l);
+    }
+
+    fn pixel_dabs(&self, l: &crate::pixelart::Line, dabs: &[([f32; 2], f32)], out: &mut Vec<StampInstance>) {
+        let flip = |a: Option<f32>, v: f32| a.map(|a| 2.0 * a - v);
+        for &([x, y], n) in dabs {
+            let (mx, my) = (flip(self.mirror_x, x), flip(self.mirror_y, y));
+            let all = [Some([x, y]), mx.map(|x| [x, y]), my.map(|y| [x, y]), mx.zip(my).map(|(x, y)| [x, y])];
+            out.extend(all.into_iter().flatten().map(|p| l.stamp(p, n)));
+        }
     }
 
     fn step(&self, pressure: f32, b: &Brush) -> f32 {
@@ -489,6 +514,11 @@ impl StrokeEngine {
             self.prev = Some(Sample { pressure: s.pressure, ..a });
             return;
         }
+        if self.pixel.is_some() {
+            self.prev = Some(s);
+            self.pixel_to(s, b, out);
+            return;
+        }
         self.dir = dy.atan2(dx);
         let mut guard = 0;
         while self.to_next <= len && guard < 20000 {
@@ -508,6 +538,10 @@ impl StrokeEngine {
     }
 
     fn stamp(&mut self, s: Sample, b: &Brush, out: &mut Vec<StampInstance>) {
+        if self.pixel.is_some() {
+            self.pixel_to(s, b, out);
+            return;
+        }
         let mut radius = Self::radius(s.pressure, b);
         if b.size_jitter > 0.0 {
             radius *= 1.0 - b.size_jitter * self.rand();

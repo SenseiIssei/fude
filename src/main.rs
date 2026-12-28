@@ -32,7 +32,14 @@ mod brush;
 mod canvas;
 mod channels;
 mod cmyk;
+mod pixelart;
+mod quickshape;
+mod touch;
 mod color;
+mod colour_files;
+mod colours;
+mod gradlib;
+mod mixer;
 mod depth;
 mod planes;
 mod display;
@@ -333,6 +340,9 @@ Updating the graphics driver usually helps.                          Fude needs 
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 if let Some(t) = app.play_due() {
+                    self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
+                }
+                if let Some(t) = app.quick_due() {
                     self.wake_at = Some(self.wake_at.map_or(t, |w| w.min(t)));
                 }
                 // A view animation runs at the display's pace, then everything sleeps again.

@@ -120,7 +120,7 @@ pub struct LayerPipes {
     pub filter: wgpu::RenderPipeline,
     pub xform: wgpu::RenderPipeline,
     pub smudge: wgpu::RenderPipeline,
-    pub gradient: wgpu::RenderPipeline,
+
 }
 
 /// What their shaders read.
@@ -142,7 +142,7 @@ impl LayerPipes {
             filter: make("filter", include_str!("shaders/filter.wgsl"), &l.filter, true),
             xform: make("transform", concat!(include_str!("shaders/xform.wgsl"), include_str!("shaders/sample.wgsl")), &l.pair, false),
             smudge: make("smudge", include_str!("shaders/smudge.wgsl"), &l.pair, false),
-            gradient: make("gradient", include_str!("shaders/gradient.wgsl"), &l.pair, true),
+
         }
     }
 }
@@ -446,18 +446,6 @@ pub struct SmudgeUniform {
     pub pad: [i32; 2],
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct GradientUniform {
-    pub a: [f32; 2],
-    pub b: [f32; 2],
-    pub c0: [f32; 4],
-    pub c1: [f32; 4],
-    pub radial: u32,
-    pub flags: u32,
-    pub opacity: f32,
-    pub pad: u32,
-}
 
 const NVIDIA: u32 = 0x10de;
 
@@ -504,7 +492,7 @@ fn good_vulkan(surface: &wgpu::Surface, adapter: &wgpu::Adapter) -> bool {
 }
 
 impl Gpu {
-    /// Bind group for the transform, smudge and gradient passes (uniform from the arena).
+    /// Bind group for the transform and smudge passes (uniform from the arena).
     pub fn pair_bind<U>(&self, a: &wgpu::TextureView, b: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pair"),

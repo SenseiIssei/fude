@@ -3,7 +3,7 @@
 //! lives elsewhere in the file, so those layers stay pixels.
 
 use crate::descriptor::{color, Val, R, W};
-use crate::fill::{Fill, Gradient, MAX_STOPS};
+use crate::fill::{Fill, Gradient, Stops, thin};
 
 const SHAPES: [&str; 5] = ["Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd"];
 /// Positions in a gradient count from 0 to this.
@@ -86,15 +86,8 @@ fn points<const N: usize>(v: Option<&Val>, get: impl Fn(&Val) -> Option<[f32; N]
     (!out.is_empty()).then_some(out)
 }
 
-/// Reads a "SoCo" or "GdFl" block; None when it holds something fude cannot show.
-pub fn read(key: &[u8; 4], d: &[u8]) -> Option<Fill> {
-    let mut r = R(d);
-    r.u32()?;
-    let v = r.object(0)?;
-    if key == b"SoCo" {
-        return Some(Fill::Color(color(&v)?));
-    }
-    let g = v.get("Grad")?;
+/// The colours of a "Grad" item, None when it is made of noise.
+pub fn stops(g: &Val, color: fn(&Val) -> Option<[f32; 3]>) -> Option<Stops> {
     if g.choice("GrdF").is_some_and(|k| k != "CstS") {
         return None;
     }
@@ -104,16 +97,26 @@ pub fn read(key: &[u8; 4], d: &[u8]) -> Option<Fill> {
     let mut at: Vec<f32> = colors.iter().map(|p| p.0).chain(alphas.iter().map(|p| p.0)).collect();
     at.sort_by(f32::total_cmp);
     at.dedup();
-    if at.len() > MAX_STOPS {
-        return None;
-    }
-    let stops = at
+    let mut out: Stops = at
         .into_iter()
         .map(|t| {
             let c = between(&colors, t);
             (t, [c[0], c[1], c[2], between(&alphas, t)[0]])
         })
         .collect();
+    thin(&mut out);
+    Some(out)
+}
+
+/// Reads a "SoCo" or "GdFl" block; None when it holds something fude cannot show.
+pub fn read(key: &[u8; 4], d: &[u8]) -> Option<Fill> {
+    let mut r = R(d);
+    r.u32()?;
+    let v = r.object(0)?;
+    if key == b"SoCo" {
+        return Some(Fill::Color(color(&v)?));
+    }
+    let stops = stops(v.get("Grad")?, color)?;
     let part = |k: &str| v.get("Ofst").and_then(|o| o.num(k)).unwrap_or(0.0) / 100.0;
     Some(Fill::Gradient(Gradient {
         stops,

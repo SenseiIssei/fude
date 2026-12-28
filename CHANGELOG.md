@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+### Selection
+
+- Selections can be named and saved with the picture, and loaded again to replace, add,
+  subtract or intersect. They are kept in `.fude` files and as alpha channels in PSD files,
+  and follow crop, resize and turns.
+- Transform the selection itself with the same handles as the picture, or drag its inside
+  with a selection tool to move it.
+- Smooth, border, similar and adjacent colours. Ctrl+click on a layer selects its pixels,
+  with Shift adds, with Alt takes away and with both intersects.
+- Refine edge: finds hair and fur along the edge from the colours on both sides, with a
+  brush for the places that need it, and gives a selection, a mask or a layer with clean
+  colours.
+- Magnetic lasso that follows edges, and a selection brush that grows over what looks alike
+  and stops at edges.
+- Colour range: single hues (reds to magentas) and a preview on the canvas.
+
+### Transform and crop
+
+- Free transform has number fields, a reference point that can be moved, and "Transform
+  again" for the last one.
+- Cage, mesh with an adjustable grid, and puppet warp with pins.
+- Content-aware scale: narrows or widens the picture or one layer where little is lost, with
+  a saved selection as protection. It works in the background and can be cancelled.
+- How pixels are read when something is scaled or turned can be chosen: nearest neighbour,
+  bilinear, bicubic or Lanczos. The same choice is in the image size window.
+- Crop tool (C) with aspect ratio, size, straightening along a line, turning, perspective
+  crop and guides for thirds, golden ratio, grid and diagonals. "Crop to content" cuts off
+  what is empty.
+
+### Colour
+
+- Sliders in HSV, HSL, OKLCH, RGB and CMYK, each showing the colours it leads to.
+- A disc of hue and saturation with a gamut mask that can be turned and reshaped, colour
+  harmonies on both wheels, and rows of shades next to the current colour.
+- A mixing pad to mix colours on with the real brushes. It is in video memory only while its
+  tab shows.
+- Gradients with up to 255 colours: an editor on a bar, a collection of your own, import of
+  `.grd` (Photoshop 6 and later) and `.ggr` files. The gradient tool draws angle, reflected
+  and diamond gradients too, repeated or there and back.
+- Palettes from `.aco` and `.ase` files and from pictures, and export as `.gpl`, `.aco` and
+  `.ase`. The recent colours go back further.
+
+### Painting
+
+- Quick shapes: hold a stroke still at its end and it becomes a line, arc, ellipse or
+  rectangle that follows the pen until it lifts (Preferences, Canvas).
+- Touch: one finger moves the view, two move, zoom and turn it, a tap with two undoes and
+  with three redoes. Fingers do nothing while the pen is near.
+- Alt and the right button change the brush size sideways and the hardness up and down, with
+  the brush shown on the canvas.
+- Pixel art mode (View): hard brushes of whole pixels, one pixel lines without corners, a
+  pixel grid and nearest neighbour when transforming.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,
