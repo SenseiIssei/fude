@@ -632,4 +632,39 @@ mod tests {
         assert!(o.peaks.windows(2).all(|w| w[0] <= w[1]) && o.peaks[49] > 180);
         std::fs::remove_file(&path).unwrap();
     }
+
+    /// An MP3 file made by hand: 100 frames, 44100 Hz, mono, one low tone all the way.
+    #[cfg(windows)]
+    #[test]
+    fn mp3_files_are_heard() {
+        // The side information of a frame, bit by bit: both halves have one step of 1/4 in
+        // the eleventh of the 576 frequencies, in 8 bits of Huffman table 1.
+        let mut bits: Vec<bool> = vec![false; 18];
+        for _ in 0..2 {
+            for (v, n) in [(8u32, 12u32), (6, 9), (202, 8), (0, 4), (0, 1), (1, 5), (1, 5), (1, 5), (0, 4), (0, 3), (0, 3)] {
+                bits.extend((0..n).rev().map(|k| v >> k & 1 == 1));
+            }
+        }
+        let mut frame = vec![0xFF, 0xFB, 0x50, 0xC0];
+        frame.extend(bits.chunks(8).map(|c| c.iter().fold(0u8, |a, &b| a << 1 | b as u8)));
+        assert_eq!(frame.len(), 21);
+        frame.extend([0b1111_1010; 2]);
+        frame.resize(208, 0);
+        let path = std::env::temp_dir().join(format!("fude-sound-{}.mp3", std::process::id()));
+        std::fs::write(&path, frame.repeat(100)).unwrap();
+        let got = outline(&path, &AtomicBool::new(false));
+        std::fs::remove_file(&path).unwrap();
+        let o = match got {
+            Ok(o) => o,
+            Err(e) => {
+                assert!(e.contains("Media Feature Pack"), "{e}");
+                return;
+            }
+        };
+        let want = 100.0 * 1152.0 / 44100.0;
+        assert!((o.secs - want).abs() < 0.08, "{} instead of {want} seconds", o.secs);
+        let mid = &o.peaks[o.peaks.len() / 4..o.peaks.len() * 3 / 4];
+        let (low, high) = (mid.iter().min().unwrap(), mid.iter().max().unwrap());
+        assert!(*low > 8 && *high < 250, "peaks from {low} to {high}");
+    }
 }
