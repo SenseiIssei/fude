@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::app::{Action, App};
-use crate::canvas::{Canvas, IRect, Op};
+use crate::canvas::{Canvas, Op};
 use crate::gpu::{Gpu, Tex};
 use crate::io::{DocData, LayerData, Picture};
 use crate::source::{Bytes, FileLayer, Source, Stamp};
@@ -75,6 +75,7 @@ impl Contents {
     }
 
     /// The contents of a picture file, once it proves to be one. `id`: 0 for a new one.
+    #[cfg(test)]
     pub fn of_file(name: &str, bytes: Vec<u8>, id: u64) -> Result<Arc<Self>, String> {
         let mut c = Self { id: if id == 0 { new_id() } else { id }, rev: 1, name: name.into(), size: [1; 2], bytes, flat: Vec::new() };
         let p = c.picture()?;
@@ -632,7 +633,7 @@ fn clean(name: &str) -> String {
 
 /// Where a whole picture sits, as corners.
 #[cfg(test)]
-fn corners(r: IRect) -> Vec<[f32; 2]> {
+fn corners(r: crate::canvas::IRect) -> Vec<[f32; 2]> {
     let (a, b, c, d) = (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32);
     vec![[a, b], [c, b], [c, d], [a, d]]
 }
@@ -640,6 +641,7 @@ fn corners(r: IRect) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::IRect;
 
     #[test]
     fn objects_survive_saving_and_are_shared() {

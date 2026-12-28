@@ -2,7 +2,7 @@
 //! emboss, a gradient or pattern in the stroke, and more than one effect of a kind. They
 //! are a list next to the six, empty for most styles.
 
-use crate::fill::{Fill, Gradient, Pattern, Tile};
+use crate::fill::{Fill, Pattern, Tile};
 use crate::style::{self, Fx, Style, MAX_DIST, MAX_SIZE};
 
 pub const SATIN: usize = 6;
@@ -19,6 +19,7 @@ pub const MAX_MORE: usize = 32;
 /// Kinds of bevel.
 pub const OUTER: u8 = 0;
 pub const INNER: u8 = 1;
+#[cfg(test)]
 pub const EMBOSS: u8 = 2;
 pub const PILLOW: u8 = 3;
 pub const BEVELS: [&str; 4] = ["Outer bevel", "Inner bevel", "Emboss", "Pillow emboss"];

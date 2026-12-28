@@ -312,7 +312,7 @@ impl App {
         }
         self.test_frame();
         let bytes = self.canvas.style_bytes();
-        check(r, self.canvas.group_buffers() == 0 && bytes < 120_000, &format!("once nothing happens it keeps one picture of the group and small ones of its effects ({bytes} bytes)"));
+        check(r, self.canvas.group_buffers() == 0 && bytes < 30_000 + 10_000 * self.canvas.depth.bytes() as u64, &format!("once nothing happens it keeps one picture of the group and small ones of its effects ({bytes} bytes)"));
 
         // ---------- copies ----------
         let was = self.page_px();
