@@ -149,7 +149,9 @@ impl Crop {
                 }
             }
         }
-        self.size = self.size.map(|s| (s * k).max(1.0));
+        if k < 1.0 {
+            self.size = self.size.map(|s| (s * k).floor().max(1.0));
+        }
     }
 
     /// Turns the box so that the line from `a` to `b` comes out level or upright,
@@ -374,8 +376,12 @@ impl App {
     }
 
     pub(crate) fn crop_apply(&mut self) {
-        let Some(c) = self.crop.take() else { return };
+        let Some(mut c) = self.crop.take() else { return };
         let [w, h] = c.out_size(self.gpu.max_tex.min(16384));
+        if c.quad.is_none() {
+            // Whole pixels, so a turned picture is not scaled by a hair as well.
+            c.size = [w as f32, h as f32];
+        }
         if c.quad.is_none() && c.rot.abs() < 1e-4 {
             // On whole pixels nothing is worked out anew.
             let at = c.corners()[0].map(|v| v.round() as i32);
@@ -583,7 +589,8 @@ mod tests {
         assert!((c.rot + 0.1f32.atan()).abs() < 1e-4, "nearly upright becomes upright");
         c.keep_inside(200.0, 100.0);
         assert!(c.corners().iter().all(|p| p[0] > -0.01 && p[1] > -0.01 && p[0] < 200.01 && p[1] < 100.01));
-        assert!(c.size[0] > 120.0 && (c.size[0] / c.size[1] - 2.0).abs() < 1e-3);
+        // It ends on whole pixels, so the shape is right to within one.
+        assert!(c.size[0] > 120.0 && c.size[0].fract() == 0.0 && (c.size[0] - c.size[1] * 2.0).abs() <= 2.0, "{:?}", c.size);
     }
 
     #[test]

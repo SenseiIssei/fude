@@ -1943,7 +1943,9 @@ impl App {
         self.run_command(crate::keys::Target::Tool(Tool::Lasso));
         let cycled = self.tool == Tool::PolyLasso;
         self.run_command(crate::keys::Target::Tool(Tool::Lasso));
-        check(r, cycled && self.tool == Tool::Lasso, "the lasso key again switches between freehand and polygon");
+        let cycled = cycled && self.tool == Tool::MagLasso;
+        self.run_command(crate::keys::Target::Tool(Tool::Lasso));
+        check(r, cycled && self.tool == Tool::Lasso, "the lasso key again goes through freehand, polygon and magnetic");
 
         // ---- Quick mask: paint the selection as a red film.
         self.actions.push(Action::Deselect);

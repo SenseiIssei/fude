@@ -219,6 +219,7 @@ impl App {
     /// Opens a window with an action and takes a picture of it.
     fn area_window(&mut self, dir: &Path, a: Act, name: &str) -> Result<(), String> {
         self.area_do(Action::Sel(a));
+        (0..15).for_each(|_| drop(self.test_frame()));
         self.shot(&dir.join(name))
     }
 
@@ -654,6 +655,8 @@ impl App {
         self.sel_rect([100.0, 40.0], [160.0, 120.0]);
         self.area_do(Action::Sel(Act::SaveAs("Thing".into())));
         self.area_do(Action::SeamScale);
+        // The window fades in.
+        (0..15).for_each(|_| drop(self.test_frame()));
         let _ = self.shot(&dir.join("seam_scale.png"));
         let Dialog::Seam(mut s) = std::mem::replace(&mut self.dialog, Dialog::None) else {
             check(r, false, "the content-aware scale window opens");

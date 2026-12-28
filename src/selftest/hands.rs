@@ -136,6 +136,8 @@ impl App {
         self.set_tool_gradient(got.0, got.1);
         self.area_do(Action::EditGradient);
         let open = matches!(self.dialog, Dialog::Gradient(_));
+        // The window fades in.
+        (0..15).for_each(|_| drop(self.test_frame()));
         let _ = self.shot(&dir.join("gradient_window.png"));
         self.dialog = Dialog::None;
         self.test_frame();

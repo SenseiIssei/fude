@@ -20,8 +20,8 @@ common command:
   is on F11. Krita's M for mirroring is the rectangle select in Photoshop.
 - Rotate view is Alt+Left / Alt+Right in the Photoshop set, because Ctrl+[ and Ctrl+] move
   layers in Photoshop. The Krita set rotates with 4 and 6, and Ctrl+[ / Ctrl+], as Krita does.
-- The polygon lasso has no key of its own: L while the lasso is active switches between
-  freehand and polygon, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
+- The polygon and magnetic lasso have no keys of their own: L while the lasso is active goes
+  through freehand, polygon and magnetic, in both sets, close to Photoshop's Shift+L cycling (Shift+L is the
   lasso fill in fude). Alt while drawing with the freehand lasso gives straight lines, as in
   Photoshop.
 - The Krita set has no keys for opacity by digits (Krita uses 1, 2, 4, 5, 6 for the view).
