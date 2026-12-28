@@ -341,6 +341,16 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_record_gets_its_text() {
+        let (mut e, mut rank) = (crate::extras::Extras::default(), 0);
+        e.take_psd(b"TySh", &block(ENGINE, "abcdefg", "warpNone"), &mut rank);
+        assert!(matches!(&e.settled().source, Some(crate::source::Source::Text(t)) if t.text == "abcdefg"));
+        let mut e = crate::extras::Extras::default();
+        e.take_psd(b"TySh", &block(ENGINE, "abcdefg", "warpFlag"), &mut rank);
+        assert!(e.source.is_none() && e.lost.len() == 1);
+    }
+
+    #[test]
     fn damaged_blocks_do_not_crash() {
         let b = block(ENGINE, "a\u{1f600}b(\rd\r", "warpNone");
         for k in 0..b.len() {

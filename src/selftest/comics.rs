@@ -268,6 +268,10 @@ impl App {
         check(r, ok, &format!("screentone covers the density it is set to, in % ({cover:?})"));
         self.path_cmd(Cmd::Tone);
         let open = self.canvas.active_fill().is_some();
+        for _ in 0..12 {
+            self.test_frame();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
         let _ = self.shot(&dir.join("tone.png"));
         self.dialog = crate::app::Dialog::None;
         self.test_frame();

@@ -89,7 +89,7 @@ pub struct TextTool {
     find: String,
     faces: Vec<(usize, Option<egui::TextureHandle>)>,
     /// The panel with everything that does not fit the bar.
-    more: bool,
+    pub(crate) more: bool,
 }
 
 /// Pictures kept of the font list.

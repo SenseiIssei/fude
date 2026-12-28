@@ -176,6 +176,26 @@ impl App {
         self.type_key(NamedKey::Escape);
         self.test_frame();
 
+        // ---------- how long a letter takes ----------
+        self.new_document(2400, 1500, Some([1.0; 3]));
+        self.test_frame();
+        self.text.look.track = 0.0;
+        self.path_drag(&[[100.0, 100.0], [1000.0, 700.0], [2300.0, 1400.0]]);
+        self.type_text(&"Some more words to fill the page. ".repeat(20));
+        self.test_frame();
+        let mut ms: Vec<f32> = (0..20)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                self.type_text("a");
+                self.tend_text();
+                t.elapsed().as_secs_f32() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f32::total_cmp);
+        check(r, ms[10] < 40.0, &format!("a letter typed into a text of 700 is on the layer after {:.1} ms (middle of 20)", ms[10]));
+        self.type_key(NamedKey::Escape);
+        self.test_frame();
+
         // ---------- upright Japanese, outline ----------
         self.new_document(W as u32, 400, Some([1.0; 3]));
         self.test_frame();
@@ -293,9 +313,16 @@ impl App {
             self.test_frame();
             let b = ink(&self.seen(), W, white).unwrap_or_default();
             self.text_tail();
+            // The window with all settings, once faded in.
+            self.text.more = kind == 0;
+            for _ in 0..12 {
+                self.test_frame();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
             self.test_frame();
             let c = ink(&self.seen(), W, white).unwrap_or_default();
             let _ = self.shot(&dir.join(format!("balloon{kind}.png")));
+            self.text.more = false;
             self.type_key(NamedKey::Escape);
             self.test_frame();
             self.actions.push(Action::Undo);

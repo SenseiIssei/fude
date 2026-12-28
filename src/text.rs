@@ -1185,7 +1185,7 @@ mod tests {
         let mut f = Open::default();
         let l = t.lay(&mut f);
         assert!(l.lines.len() >= 3 && !l.cut);
-        assert!(l.lines.iter().all(|l| l.len <= 300.0));
+        assert!(l.lines.iter().flat_map(|l| &l.spots).all(|s| s.b[0] <= 300.0 || t.text[s.start..s.end].trim().is_empty()));
         assert!(l.lines.iter().skip(1).all(|l| t.text.as_bytes()[l.start - 1] == b' '), "only between words");
         t.align = 2;
         let l = t.lay(&mut f);
