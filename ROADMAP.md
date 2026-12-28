@@ -67,6 +67,14 @@ Layers:
 - [x] Fill layers: colour, gradient, pattern
 - [x] File layers: linked pictures that follow their file
 - [x] Shape layers: lines, shapes and curves edited with the path tool
+- [x] Text layers that stay text: written on the canvas, frames, vertical, on a path
+
+Paths and comic pages:
+
+- [x] Joining shapes, dashes, line ends, width along the line, polygons and stars
+- [x] Path to selection and back, brush along a path, SVG in and out
+- [x] Panels with gutters, speech balloons, focus and speed lines, screentone
+- [ ] OpenType features by hand, furigana, text layers written into PSD files
 
 Colour and files:
 

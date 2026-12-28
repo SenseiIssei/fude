@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Text
+
+- Text stays text: the Text tool writes on the canvas, with caret, selection, copy and paste,
+  undo while writing and the input method for Japanese. A click on a finished text goes on
+  writing in it, Escape or a click beside it ends that. One edit is one undo step.
+- Every installed font with all its styles, found by name and shown in its own letters. Fonts
+  are read from Windows as they are needed, and nothing of them stays in memory afterwards.
+- Font, style, size, colour, letter spacing, kerning, baseline, underline and strikethrough
+  for any part of a text; line spacing, alignment and justified text for all of it.
+- Drag a box for a text frame that breaks the lines. Vertical text in columns for Japanese,
+  with Latin letters turned. Text along a path: click on the path of a shape layer. An
+  outline around the letters.
+- Free transform keeps text sharp and editable. Layer, Paths and shapes, "Text or lines to
+  shapes" makes shape layers of it, Rasterize layer pixels.
+- Text layers of Photoshop files open as text. What is written into a PSD are the pixels.
+
+### Paths and shapes
+
+- Shape layers can be united, subtracted, intersected and joined without the overlap.
+- Polygons, stars and rounded corners; dashed lines, line ends, arrow heads, and a line width
+  that changes along the line, for the whole path or point by point.
+- Path to selection, selection to path, fill a path, and draw along a path with the current
+  brush, on request with thin ends like a pen.
+- SVG: place a file as shape layers (File menu or drop it on the picture) and export shape and
+  text layers. What SVG or fude does not know is named.
+
+### Comic pages
+
+- Comic panels (new tool): drag a frame, cut it with a line and leave a gutter, or make a grid.
+  Each panel is a group that masks its layers.
+- Speech balloons around a text that grow with it: oval, rounded box, box, thought, shout, with
+  tails to drag.
+- Focus lines and speed lines that stay editable.
+- Screentone: the pattern fill has dots and lines with a density from 1 to 99 %.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,

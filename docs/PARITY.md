@@ -38,7 +38,7 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Symmetry painting | yes (paint symmetry) | yes (multibrush, many axes) | left/right and top/bottom mirror | Done |
 | Radial symmetry, more than 2 axes | yes | yes | yes, 2 to 16 axes with a movable centre, together with mirror X/Y | Done |
 | Wrap around mode for seamless textures | pattern preview | yes | tile mode: the view repeats, strokes of every brush, smudge, clone and heal wrap over the edges | Done |
-| Line and shape tools | yes | yes | line, rectangle, ellipse, outline or filled | Done |
+| Line and shape tools | yes | yes | line, rectangle, ellipse, polygon and star, outline or filled, with rounded corners | Done |
 | Perspective assistants with snapping | vanishing point filter | yes (assistants) | 1, 2 or 3 vanishing points, strokes snap | Done |
 | Ellipse, curve and ruler assistants | no | yes | ruler, parallel lines, ellipse, concentric ellipses, curve; saved, undoable, snapping can be turned off | Done |
 | Pop-up palette on the pen | no | yes | yes, ring with brushes and colour wheel | Done |
@@ -74,7 +74,9 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Fill layers (colour, gradient, pattern) | yes | yes | yes, with masks, clipping, blend modes and layer styles; five gradient shapes, patterns built in, from a file or from the selection; worked out while drawing, no pixels stored. PSD: colour and gradient fills without a mask, others as pixels; every other format gets pixels | Done |
 | Layer styles (stroke, drop shadow, glow) | yes | yes | yes: stroke, drop shadow, outer and inner glow, inner shadow, colour overlay; live while painting, copy and paste, hide, rasterize, read and written in PSD. Not yet: bevel, satin, gradient and pattern effects, styles on groups; OpenRaster gets the finished pixels | Done |
 | Smart objects / file layers | yes | yes (file layers) | file layers: a linked PNG, JPEG, TIFF or WebP that loads again when it changes, transformed without loss, with masks and styles, rasterize, choose another file. Not yet: embedded objects, filters on them; other formats get their pixels, and smart objects in PSD files open as pixels | Done |
-| Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize. Not yet: dashes, joining shapes other than holes, SVG, text as shapes; other formats get their pixels | Done |
+| Vector layers | yes (shape layers) | yes | shape layers: lines, rectangles, ellipses, polygons, stars and curves with line and fill, edited with the path tool, transformed without loss, with masks and styles, rasterize; unite, subtract, intersect, exclude; dashes, line ends, arrow heads, width along the line. Other formats get their pixels | Done |
+| Paths | yes | yes | path to selection and back, fill, draw along with the brush and simulated pressure, add, delete and convert points | Done |
+| SVG | no (export only) | yes | place as shape layers: paths, basic shapes, groups, transforms, style sheets with simple selectors, lines with dashes. Export of shape and text layers. Not taken over and named: gradients (first colour), text, pictures, clipping paths, masks, filters | Done |
 | Merge down, merge visible, flatten | yes | yes | yes | Done |
 
 ## Canvas and view
@@ -99,9 +101,10 @@ opened adjustment layers, layer styles or fill layers from fude yet.
 | Blur, motion blur, sharpen, unsharp mask, noise, pixelate | yes | yes | yes | Done |
 | Gradient map | yes | yes | yes, 6 presets | Done |
 | Gradient tool | yes | yes | linear and radial, to background or transparent | Done |
-| Text | yes | yes | yes, including Japanese | Done |
+| Text | yes | yes | text layers written on the canvas: installed fonts with search and preview, look per letter, frames, justified, vertical, on a path, outline, input method, to shapes. Photoshop text opens as text (not bent text and text on a path); PSD files get the pixels. Not yet: OpenType features by hand, hyphenation, furigana, coloured emoji | Done |
+| Comic panels, balloons, lines, screentone | no | comic manager, no panels | panels as groups that mask their layers, cut with a line and gutter or as a grid; balloons that grow with the text; focus and speed lines; screentone with density | Done |
 | Colour management / ICC profiles, soft proofing | yes | yes | profiles kept in every picture format (a GIF becomes sRGB), assign and convert (styles, fills and shapes included), matrix and table profiles (v2, v4), shown through the monitor's profile, soft proof with gamut warning | Done |
-| 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks, selections and text are 8 bit, animation only works in 8 bit documents | Done |
+| 16 bit and 32 bit float per channel | yes | yes | yes, chosen per document, 8 bit is the standard. Masks and selections are 8 bit, the edges of text and shapes too, animation only works in 8 bit documents | Done |
 | CMYK | yes | yes | as a way out: flat TIFF and PSD for a printer profile; CMYK TIFF and PSD open as sRGB. No editing in CMYK | Done |
 
 ## Animation
