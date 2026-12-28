@@ -82,6 +82,14 @@ Animation:
 - [x] Export as GIF, animated PNG and PNG sequence
 - [x] Time lapse recording (replays the strokes, so it needs almost no memory)
 
+## Next: a fuller brush engine
+
+- [x] Sensors with curves for size, opacity, flow, angle, roundness, scatter, hardness and colour
+- [x] Noise, wet edges, hair tips, flipped tips, airbrush build-up while the pen rests
+- [x] Averaging stabiliser
+- [x] Brush list with search, tags, favourites and real strokes, brush files to pass on
+- [x] Krita presets and bundles
+
 ## Later
 
 - [ ] Fixes from tablet and graphics card reports

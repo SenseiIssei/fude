@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Brushes
+
+- Dynamics: size, opacity, flow, angle, roundness, scatter, hardness, hue, saturation,
+  brightness, the mix with the background colour and flipping the tip can each follow pen
+  pressure, tilt, tilt direction, pen rotation, speed, stroke direction, distance, dabs
+  (fade), time, or chance per dab and per stroke. Every link has its own strength and a curve
+  to bend, several on one setting work together. Brushes from before paint exactly as they did.
+- New in the Paint part of a brush: a tip of single hairs that leaves streaks (the hardness
+  says how many touch), noise, wet edges, flipped tips, and an airbrush that keeps painting
+  while the pen rests.
+- Averaging stabiliser next to the pulled string (tool settings): the brush follows the
+  average of up to 200 pen points and catches up when the pen rests.
+- The brush list has a search field, tags and favourites (right click on a brush), shows the
+  stroke each brush really paints and marks a changed brush with a star behind its name.
+  With favourites the pop-up palette shows those.
+- Discard changes, Store as preset, New preset and Last brush (/ in the Krita set) are
+  commands now and can have keys.
+- Brush files: Export writes the brushes in the list with their tips and textures to a
+  `.fudebrushes` file, Import reads it back.
+- Krita presets (`.kpp`) and bundles (`.bundle`) can be imported: pixel and colour smudge
+  brushes with their sensors, curves, tips, texture, masked brush, airbrush and tags.
+  Presets of the other engines or with a blend mode are left out, and fude says how many.
+- Photoshop brushes (`.abr`) bring more along: fade, tilt, rotation and wheel control,
+  roundness and flow jitter, flips, noise, wet edges, build-up and bristle tips.
+- Eight new brushes: Tilt Shader, Speed Ink, Fade Out Ink, Dry Bristles, Wet Wash, Spray Can,
+  Foliage and Ribbon. They are added once behind the brushes you have. "Factory presets",
+  which replaced the whole list, is now "Built-in presets" and only adds what is missing.
+
 ## 0.3.1 (24 December 2026)
 
 - Guides, vanishing points and the symmetry centre stay on the picture when it is cropped,
