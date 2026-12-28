@@ -277,7 +277,17 @@ impl App {
         }
         // Shapes on layers of their own do not care what the active layer is.
         if tool == Tool::Path || (tool == Tool::Shape && self.vector.shapes) {
-            if tool == Tool::Path {
+            let why = if tool != Tool::Path {
+                None
+            } else if self.canvas.active_source().is_some() && self.canvas.active_moved() {
+                Some(crate::posed::MOVED)
+            } else {
+                self.lock_refuses_tool(tool)
+            };
+            if let Some(why) = why {
+                self.say(why);
+                self.drag_src = None;
+            } else if tool == Tool::Path {
                 self.vec_press(self.view.screen_to_doc(p.pos, doc), d);
             } else {
                 self.drag = Drag::Draw { a: d, b: d };

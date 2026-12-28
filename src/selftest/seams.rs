@@ -97,6 +97,7 @@ impl App {
         self.seam_aids(r, check);
         self.seam_aids_file(dir, r, check);
         self.seam_memory(dir, r, check);
+        self.joined(dir, r, check);
         super::set_frame_size(super::W, super::H);
         self.brush = brush;
         self.canvas.wrap = false;

@@ -220,7 +220,7 @@ impl App {
 
         // Everything at once inside a selection.
         self.fresh(1000, 600);
-        self.actions.push(Action::SelectAll);
+        self.actions.push(Action::Deselect);
         self.test_frame();
         self.tool = Tool::RectSel;
         self.pointer_down(self.pen([300.0, 250.0], 1.0));

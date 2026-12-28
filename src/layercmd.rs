@@ -136,17 +136,26 @@ impl App {
         if c.layers.iter().all(|l| l.tags.lock == 0) {
             return None;
         }
+        use crate::{object::Cmd as Obj, pathui::Cmd as Shape, xformui::Act as Xf};
         let flips = matches!(a, A::FlipLayerH | A::FlipLayerV);
+        let xform = matches!(a, A::Transform | A::Xf(Xf::Begin(_) | Xf::Again)) && c.xform.is_none();
         let paints = flips
             || matches!(
                 a,
-                A::Cut | A::ClearLayer | A::FillFg | A::FillBg | A::Filter(_) | A::Liquify | A::Invert | A::Desaturate | A::LevelsDialog | A::CurvesDialog | A::Tint(_) | A::ApplyMask | A::ContentFill | A::Transform | A::RasterizeStyle
-            );
+                A::Cut | A::ClearLayer | A::FillFg | A::FillBg | A::Filter(_) | A::Liquify | A::Invert | A::Desaturate | A::LevelsDialog | A::CurvesDialog | A::Tint(_) | A::ApplyMask | A::ContentFill | A::RasterizeStyle
+            )
+            || matches!(a, A::LastFilter | A::Fade | A::AutoLevels(_) | A::RasterizeLayer | A::RelinkFile)
+            || matches!(a, A::Path(Shape::RoundCorners | Shape::Join(_) | Shape::ToShapes | Shape::DeletePoint | Shape::TurnPoint | Shape::EditRays))
+            || matches!(a, A::Object(Obj::Edit | Obj::Replace | Obj::Split))
+            || xform;
         if paints && c.locked(i, if c.painting_mask() { lock::ALL } else { lock::PIXELS }) {
             return Some(LOCKED_PIXELS);
         }
-        if (flips || matches!(a, A::Transform)) && c.locked(i, lock::POSITION) {
+        if (flips || xform) && c.locked(i, lock::POSITION) {
             return Some(LOCKED_PLACE);
+        }
+        if matches!(a, A::EditAdjust | A::EditFill) && c.locked(i, lock::ALL) {
+            return Some(LOCKED_ALL);
         }
         if matches!(a, A::DeleteLayer | A::MergeDown) && c.picks().iter().any(|&k| c.locked(k, lock::ALL)) {
             return Some(LOCKED_ALL);
@@ -159,6 +168,7 @@ impl App {
         let c = &self.canvas;
         let paints = matches!(tool, Tool::Brush | Tool::Eraser | Tool::Fill | Tool::LassoFill | Tool::Shape | Tool::Gradient | Tool::Clone | Tool::Heal | Tool::Tone);
         let bit = if c.painting_mask() { lock::ALL } else { lock::PIXELS };
-        (paints && !c.qm_on && c.active < c.layers.len() && c.locked(c.active, bit)).then_some(LOCKED_PIXELS)
+        let shape = tool == Tool::Path && matches!(c.active_source(), Some(crate::source::Source::Vector(_)));
+        ((paints && !c.qm_on || shape) && c.active < c.layers.len() && c.locked(c.active, bit)).then_some(LOCKED_PIXELS)
     }
 }

@@ -255,7 +255,7 @@ impl App {
             return self.say("Leave the quick mask first");
         }
         let usable = !self.canvas.active_no_pixels() && !self.canvas.edit_mask && self.canvas.active_source().is_none() && !self.canvas.active_hidden();
-        let layer = self.canvas.paint_index().filter(|_| usable).and_then(|i| {
+        let layer = self.canvas.paint_index().filter(|&i| usable && !self.canvas.locked(i, crate::canvas::lock::PIXELS) && !self.canvas.active_moved()).and_then(|i| {
             self.canvas.ensure_full(&self.gpu, i);
             let r = self.canvas.depth.bounds(&self.canvas.read_raw(&self.gpu, i), self.canvas.w);
             (!r.is_empty()).then_some(r)

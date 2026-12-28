@@ -28,6 +28,7 @@ mod hands;
 mod lapse;
 mod lapsefuzz;
 mod layers;
+mod joined;
 mod linked;
 mod parity;
 mod seams;

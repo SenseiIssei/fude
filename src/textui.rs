@@ -373,12 +373,30 @@ impl App {
         self.canvas.push_history(if e.quiet { "Text settings" } else { "Edit text" }, ops);
     }
 
+    /// Says why a text layer cannot be changed right now, when a lock or keyframes are in
+    /// the way.
+    fn text_held(&mut self, id: u64) -> bool {
+        let Some(i) = self.canvas.index_of(id) else { return false };
+        let why = if self.canvas.locked(i, crate::canvas::lock::PIXELS) {
+            crate::canvas::LOCKED_PIXELS
+        } else if self.canvas.any_moved(&[i]) {
+            crate::posed::MOVED
+        } else {
+            return false;
+        };
+        self.say(why);
+        true
+    }
+
     /// Changes the text being written, or the whole text of the active layer. `f` gets the
     /// part that is meant.
     fn text_change(&mut self, f: impl FnOnce(&mut Text, Range<usize>)) {
         if self.text.edit.is_none() {
             let Some(Source::Text(t)) = self.canvas.active_source() else { return };
             let (t, id) = (t.clone(), self.canvas.layers[self.canvas.active].id);
+            if self.text_held(id) {
+                return;
+            }
             self.text_edit(Some(id), t, true);
         }
         let Some(e) = &mut self.text.edit else { return };
@@ -477,6 +495,10 @@ impl App {
                 return;
             }
         } else if let Some((id, t)) = self.text_under(raw) {
+            if self.text_held(id) {
+                self.drag_src = None;
+                return;
+            }
             self.text_edit(Some(id), t, false);
             if let Some(e) = &mut self.text.edit {
                 let (at, early) = e.laid.nearest(e.t.to_text(raw));
