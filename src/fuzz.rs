@@ -148,8 +148,9 @@ fn numbers(b: &[u8], k: usize) -> Option<(Vec<u8>, String)> {
     Some(([&s[..r.start], new, &s[r.end..]].concat().into_bytes(), format!("{new} at {}", r.start)))
 }
 
-/// Most memory a small damaged file may take while it is read.
-const LIMIT: i64 = 80 << 20;
+/// Most memory a small damaged file may take while it is read. A header that says 16384 rows
+/// is believed: the nine pixel layers of `doc` take 90 MB then in 32 bit.
+const LIMIT: i64 = 100 << 20;
 
 /// Runs `read` over damaged versions of every file in `files`, on a thread with the small
 /// stack the program's main thread has: `reach` for `fields`, `each` random ones per file.
