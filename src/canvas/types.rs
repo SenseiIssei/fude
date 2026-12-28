@@ -89,7 +89,7 @@ pub struct Layer {
     pub origin: [i32; 2],
     /// `rev` when the layer was last looked at for shrinking.
     pub(crate) seen_rev: u64,
-    /// An adjustment layer: no pixels, `tex` is its 256 x 1 table.
+    /// An adjustment layer: no pixels, `tex` is its 256 x 1 table or its settings (rich.rs).
     pub adjust: Option<Box<Adjust>>,
     /// A fill layer: no pixels, `tex` is what its settings need (fill.rs).
     pub fill: Option<Box<Fill>>,
@@ -285,21 +285,19 @@ pub enum Filter {
     BrightContrast { bright: f32, contrast: f32 },
     Invert,
     Desaturate,
-    Blur { radius: i32 },
+    /// One of the filters in fx.rs.
+    Fx(crate::fx::Fx),
     FlipH,
     FlipV,
     Posterize { levels: f32 },
-    Sharpen { amount: f32 },
     /// Per channel table set with `set_lut` (levels, curves); `keep` puts the brightness
     /// back afterwards (colour balance, photo filter).
     Lut { keep: bool },
-    /// Degrees and length in pixels.
-    MotionBlur { angle: f32, distance: f32 },
-    Noise { amount: f32, mono: bool, seed: f32 },
-    Unsharp { radius: i32, amount: f32, threshold: f32 },
-    Pixelate { size: f32 },
-    /// Brightness looked up in the table set with `set_lut`.
-    GradientMap,
+    /// Brightness looked up in the table set with `set_adjust_lut`, whose steps may stay
+    /// sharp.
+    GradientMap { steps: bool },
+    /// The settings set with `set_adjust_lut`, by `Adjust::shade`.
+    Rich { shade: i32 },
     /// Warped through the grid set with `set_liquify` (`cell` px between points).
     Liquify { cell: f32 },
 }

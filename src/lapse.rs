@@ -1051,7 +1051,7 @@ impl Replay {
             };
             if let (Some(now), Some(a)) = (&mut l.adjust, t.adjust) {
                 **now = a;
-                gpu.write_rgba(&l.tex.texture, 0, 0, 256, 1, &Depth::U8.pack(&now.table(Depth::U8)), 4);
+                l.tex = now.upload(gpu, Depth::U8, None);
             }
             (l.opacity, l.blend) = (t.opacity.clamp(0.0, 1.0), t.blend.min(crate::io::LAST_BLEND));
             (l.visible, l.lock_alpha, l.clip, l.mask_on) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 32 != 0);

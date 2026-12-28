@@ -26,85 +26,67 @@ impl Canvas {
             ],
         });
         let mut pass = gpu::load_pass(enc, dst, "filter");
-        pass.set_pipeline(&gpu.pipes(self.depth).filter);
+        pass.set_pipeline(if u.mode == 16 { gpu.rich_filter(self.depth) } else { &gpu.pipes(self.depth).filter });
         pass.set_bind_group(0, &bind, &[off]);
         pass.draw(0..3, 0..1);
     }
 
     /// Renders the filtered active layer into scratch and shows it in place of the layer.
     pub fn preview_filter(&mut self, gpu: &mut Gpu, f: Filter) {
+        if let Filter::Fx(f) = f {
+            self.start_fx(gpu, f, 0);
+            self.finish_fx(gpu);
+            return;
+        }
+        self.fx_job = None;
         self.ensure_active_full(gpu);
         let Some(layer) = self.paint_index().map(|i| &self.layers[i]) else { return };
         let id = layer.id;
         let has_sel = if self.sel.is_some() { 1 } else { 0 };
         let mut enc = gpu.encoder("filter");
         let base = FilterUniform { params: [0.0; 4], mode: 0, flags: has_sel, radius: 0, dir: 0 };
-        if matches!(f, Filter::Blur { .. } | Filter::Unsharp { .. }) && self.tmp.is_none() {
-            self.tmp = Some(Tex::layer(&gpu.device, "blur tmp", self.w, self.h, self.depth));
-        }
         if self.scratch.is_none() {
             self.scratch = Some(Tex::layer(&gpu.device, "filter preview", self.w, self.h, self.depth));
         }
         let scratch = &self.scratch.as_ref().unwrap().view;
         let lv = &self.layers[self.active].tex.view;
-        match f {
-            Filter::Blur { radius } => {
-                let tmp = self.tmp.as_ref().unwrap();
-                let h = FilterUniform { mode: 4, radius, dir: 0, flags: 0, ..base };
-                let v = FilterUniform { mode: 4, radius, dir: 1, ..base };
-                self.filter_pass(gpu, &mut enc, h, lv, lv, &tmp.view);
-                self.filter_pass(gpu, &mut enc, v, &tmp.view, lv, scratch);
-            }
-            Filter::Unsharp { radius, amount, threshold } => {
-                // Blur into scratch, then sharpen against it into tmp and copy back.
-                let tmp = self.tmp.as_ref().unwrap();
-                let plain = FilterUniform { flags: 0, ..base };
-                self.filter_pass(gpu, &mut enc, FilterUniform { mode: 4, radius, dir: 0, ..plain }, lv, lv, &tmp.view);
-                self.filter_pass(gpu, &mut enc, FilterUniform { mode: 4, radius, dir: 1, ..plain }, &tmp.view, lv, scratch);
-                let u = FilterUniform { mode: 12, params: [0.0, amount, threshold, 0.0], ..base };
-                self.filter_pass(gpu, &mut enc, u, scratch, lv, &tmp.view);
-                let s = self.scratch.as_ref().unwrap();
-                gpu::copy_region(&mut enc, &tmp.texture, (0, 0), &s.texture, (0, 0), self.w, self.h);
-            }
-            other => {
-                let u = match other {
-                    Filter::HueSat { hue, sat, light } => FilterUniform { mode: 0, params: [hue, sat, light, 0.0], ..base },
-                    Filter::BrightContrast { bright, contrast } => FilterUniform { mode: 1, params: [bright, contrast, 0.0, 0.0], ..base },
-                    Filter::Invert => FilterUniform { mode: 2, ..base },
-                    Filter::Desaturate => FilterUniform { mode: 3, ..base },
-                    Filter::FlipH => FilterUniform { mode: 5, ..base },
-                    Filter::FlipV => FilterUniform { mode: 6, ..base },
-                    Filter::Posterize { levels } => FilterUniform { mode: 7, params: [levels, 0.0, 0.0, 0.0], ..base },
-                    Filter::Sharpen { amount } => FilterUniform { mode: 8, params: [amount, 0.0, 0.0, 0.0], ..base },
-                    Filter::Lut { keep } => FilterUniform { mode: 9, params: [keep as u8 as f32, 0.0, 0.0, 0.0], ..base },
-                    Filter::MotionBlur { angle, distance } => {
-                        let (s, c) = angle.to_radians().sin_cos();
-                        FilterUniform { mode: 10, params: [c, s, distance, 0.0], ..base }
-                    }
-                    Filter::Noise { amount, mono, seed } => FilterUniform { mode: 11, params: [amount, mono as u32 as f32, seed, 0.0], ..base },
-                    Filter::Pixelate { size } => FilterUniform { mode: 13, params: [size, 0.0, 0.0, 0.0], ..base },
-                    Filter::GradientMap => FilterUniform { mode: 14, ..base },
-                    Filter::Liquify { cell } => FilterUniform { mode: 15, params: [cell, 0.0, 0.0, 0.0], ..base },
-                    Filter::Blur { .. } | Filter::Unsharp { .. } => unreachable!(),
-                };
-                self.filter_pass(gpu, &mut enc, u, lv, lv, scratch);
-            }
-        }
+        let u = match f {
+            Filter::HueSat { hue, sat, light } => FilterUniform { mode: 0, params: [hue, sat, light, 0.0], ..base },
+            Filter::BrightContrast { bright, contrast } => FilterUniform { mode: 1, params: [bright, contrast, 0.0, 0.0], ..base },
+            Filter::Invert => FilterUniform { mode: 2, ..base },
+            Filter::Desaturate => FilterUniform { mode: 3, ..base },
+            Filter::FlipH => FilterUniform { mode: 5, ..base },
+            Filter::FlipV => FilterUniform { mode: 6, ..base },
+            Filter::Posterize { levels } => FilterUniform { mode: 7, params: [levels, 0.0, 0.0, 0.0], ..base },
+            Filter::Lut { keep } => FilterUniform { mode: 9, params: [keep as u8 as f32, 0.0, 0.0, 0.0], ..base },
+            Filter::GradientMap { steps } => FilterUniform { mode: 14, params: [steps as u8 as f32, 0.0, 0.0, 0.0], ..base },
+            Filter::Rich { shade } => FilterUniform { mode: 16, params: [shade as f32, 0.0, 0.0, 0.0], ..base },
+            Filter::Fx(_) => return,
+            Filter::Liquify { cell } => FilterUniform { mode: 15, params: [cell, 0.0, 0.0, 0.0], ..base },
+        };
+        self.filter_pass(gpu, &mut enc, u, lv, lv, scratch);
         gpu.submit(enc);
         self.preview = Some(id);
         self.full_dirty = true;
     }
 
     pub fn apply_preview(&mut self, gpu: &mut Gpu, label: &'static str) {
+        self.finish_fx(gpu);
         let Some(id) = self.preview.take() else { return };
-        self.tmp = None;
+        self.before = None;
         self.lut = None;
         let Some(scratch) = self.scratch.take() else { return };
         let Some(i) = self.index_of(id) else { return };
-        let full = self.full();
+        // Only what the selection lets change is kept for undo.
+        let r = self.sel_clip(self.full());
+        self.full_dirty = true;
+        if r.is_empty() {
+            return;
+        }
         let mut enc = gpu.encoder("apply filter");
-        let snap = self.snapshot(gpu, &mut enc, i, full);
-        gpu::copy_region(&mut enc, &scratch.texture, (0, 0), &self.layers[i].tex.texture, (0, 0), self.w, self.h);
+        let snap = self.snapshot(gpu, &mut enc, i, r);
+        let at = (r.x0 as u32, r.y0 as u32);
+        gpu::copy_region(&mut enc, &scratch.texture, at, &self.layers[i].tex.texture, at, r.w(), r.h());
         gpu.submit(enc);
         drop(scratch);
         self.layers[i].rev += 1;
@@ -114,8 +96,11 @@ impl Canvas {
 
     pub fn cancel_preview(&mut self) {
         self.lut = None;
+        self.fx_job = None;
+        if self.before.take().is_some() {
+            self.full_dirty = true;
+        }
         if self.preview.take().is_some() {
-            self.tmp = None;
             self.scratch = None;
             self.full_dirty = true;
         }
@@ -140,6 +125,11 @@ impl Canvas {
         if let Some(t) = &self.lut {
             gpu.write_raw(&t.texture, 0, 0, 256, 1, &self.depth.pack(rgba));
         }
+    }
+
+    /// Puts an adjustment's table or settings where the filters read them.
+    pub fn set_adjust_lut(&mut self, gpu: &Gpu, a: &crate::adjust::Adjust) {
+        self.lut = Some(a.upload(gpu, self.depth, self.lut.take()));
     }
 
     pub fn apply_filter(&mut self, gpu: &mut Gpu, f: Filter, label: &'static str) {

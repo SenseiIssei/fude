@@ -247,7 +247,7 @@ pub(crate) fn encode_fude(doc: &DocData, ext: &[u8]) -> Result<Vec<u8>, String> 
         out.push(l.group as u8 | (l.open as u8) << 1 | (l.adjust.is_some() as u8) << 2);
         let parent = l.parent.map(|p| p as u32).unwrap_or(NO_PARENT);
         out.extend_from_slice(&parent.to_le_bytes());
-        let mut extra = l.extra.encode();
+        let mut extra = l.extra.encode_with(l.adjust.as_ref());
         if l.blend as usize >= PSD_KEYS.len() {
             extra.extend_from_slice(crate::extras::BLEND);
             extra.extend_from_slice(&[1, 0, 0, 0, l.blend as u8]);
@@ -267,7 +267,7 @@ pub(crate) fn encode_fude(doc: &DocData, ext: &[u8]) -> Result<Vec<u8>, String> 
             continue;
         }
         if let Some(a) = &l.adjust {
-            let b = a.encode();
+            let b = a.older().as_ref().unwrap_or(a).encode();
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
             out.extend_from_slice(&b);
         } else if l.rgba.is_empty() {
@@ -421,6 +421,9 @@ pub(crate) fn parse_fude(bytes: &[u8]) -> Result<(DocData, Vec<u8>), String> {
                 mask = Some(guard::png(png, w, h)?.into_luma8().into_raw());
             }
             c.set_position(end as u64);
+            if let Some(a) = extra.adjust.take().filter(|_| adjust.is_some()) {
+                adjust = Some(a);
+            }
         }
         layers.push(LayerData {
             extra,
@@ -610,6 +613,10 @@ fn psd_records(layers: &[LayerData]) -> Vec<Rec<'_>> {
     let mut recs = Vec::with_capacity(layers.len() + 4);
     let mut open: Vec<usize> = Vec::new();
     for (i, l) in layers.iter().enumerate() {
+        // PSD files have no filter layers; the merged picture keeps their look.
+        if l.adjust.as_ref().is_some_and(|a| a.fx().is_some()) {
+            continue;
+        }
         let mut anc = Vec::new();
         let mut p = l.parent;
         while let Some(j) = p.filter(|&j| j > i && j < layers.len() && anc.len() < 64) {

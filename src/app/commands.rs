@@ -277,6 +277,9 @@ impl App {
             && matches!(
                 a,
                 Action::Filter(_)
+                    | Action::LastFilter
+                    | Action::AutoLevels(_)
+                    | Action::Fade
                     | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
@@ -305,6 +308,8 @@ impl App {
                     | Action::FillFg
                     | Action::FillBg
                     | Action::Filter(_)
+                    | Action::LastFilter
+                    | Action::AutoLevels(_)
                     | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
@@ -333,6 +338,8 @@ impl App {
                     | Action::FillFg
                     | Action::FillBg
                     | Action::Filter(_)
+                    | Action::LastFilter
+                    | Action::AutoLevels(_)
                     | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
@@ -356,6 +363,8 @@ impl App {
                     | Action::FillFg
                     | Action::FillBg
                     | Action::Filter(_)
+                    | Action::LastFilter
+                    | Action::AutoLevels(_)
                     | Action::Liquify
                     | Action::Invert
                     | Action::Desaturate
@@ -370,7 +379,7 @@ impl App {
         }
         // Filters and colour changes work on pixels, not on a mask being painted.
         if self.canvas.painting_mask()
-            && matches!(a, Action::Filter(_) | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
+            && matches!(a, Action::Filter(_) | Action::LastFilter | Action::AutoLevels(_) | Action::Fade | Action::Liquify | Action::Invert | Action::Desaturate | Action::LevelsDialog | Action::CurvesDialog | Action::Tint(_) | Action::FillFg | Action::FillBg)
         {
             self.say("Switch from the mask to the layer pixels first (click the layer thumbnail)");
             return false;
@@ -623,6 +632,9 @@ impl App {
             Action::SymCenter => self.sym_pick = !self.sym_pick,
             Action::InvertSel => self.invert_selection(),
             Action::Filter(kind) => self.filter_open(kind),
+            Action::LastFilter => self.last_filter(),
+            Action::Fade => self.fade_open(),
+            Action::AutoLevels(how) => self.auto_levels(how),
             Action::Invert => self.canvas.apply_filter(&mut self.gpu, Filter::Invert, "Invert"),
             Action::Desaturate => self.canvas.apply_filter(&mut self.gpu, Filter::Desaturate, "Desaturate"),
             Action::FlipLayerH | Action::FlipLayerV if self.canvas.active_source().is_some() => self.canvas.flip_source(&mut self.gpu, matches!(a, Action::FlipLayerH)),

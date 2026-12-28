@@ -57,11 +57,13 @@ Painting:
 - [x] Polygonal lasso, quick mask, colour range selection
 - [x] Content aware fill with classic patch matching
 - [x] Second view of the same document
+- [x] More than 30 filters with live preview, last filter again, fade, automatic levels
 - [x] Shortcut profile like Krita (every command bindable, Photoshop and Krita sets)
 
 Layers:
 
 - [x] Adjustment layers: levels, curves, hue / saturation, gradient map, with masks
+- [x] The rest of the usual adjustments, colour lookup from .cube files, filter layers (blur, unsharp mask, high pass)
 - [x] Hue, saturation, colour and luminosity blend modes, then the rest of Photoshop's list
 - [x] Layer styles: stroke, drop shadow, glow, inner shadow, colour overlay
 - [x] Fill layers: colour, gradient, pattern

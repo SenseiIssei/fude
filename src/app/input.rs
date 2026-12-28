@@ -89,6 +89,13 @@ impl App {
             }
             return;
         }
+        // A filter window with a centre takes it from the picture.
+        if matches!(self.dialog, Dialog::Filter { .. }) && matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space {
+            let d = self.view.screen_to_doc(p.pos, self.doc_size());
+            if self.fx_press(d) {
+                return;
+            }
+        }
         // The fill window moves the place to copy from.
         if matches!(self.dialog, Dialog::ContentFill(_)) {
             let plain = matches!(p.src, Src::Pen | Src::Mouse(MouseButton::Left)) && !p.barrel && !self.space;

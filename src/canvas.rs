@@ -50,11 +50,16 @@ pub struct Canvas {
     /// Ping-pong pairs for groups drawn on their own, one pair per nesting level that
     /// needs it. Empty while no group needs one.
     pub(crate) group_comp: Vec<[Tex; 2]>,
-    final_idx: usize,
+    pub(crate) final_idx: usize,
     comp_n: usize,
     /// Full size scratch, only alive while a filter preview is shown.
-    scratch: Option<Tex>,
-    tmp: Option<Tex>,
+    pub(crate) scratch: Option<Tex>,
+    /// A filter still working on the preview (fx.rs).
+    pub(crate) fx_job: Option<Box<crate::fx::Job>>,
+    /// Helper textures of filter layers (fxlayer.rs), let go when nothing happens.
+    pub(crate) fx_tmp: std::cell::RefCell<Option<crate::fxlayer::LayerTmp>>,
+    /// The layer whose preview or adjustment is taken away for a look.
+    before: Option<u64>,
     pub lut: Option<Tex>,
     pub(crate) mask: Tex,
     pub sel: Option<Selection>,
@@ -123,7 +128,9 @@ impl Canvas {
             final_idx: 0,
             comp_n: usize::MAX,
             scratch: None,
-            tmp: None,
+            fx_job: None,
+            fx_tmp: Default::default(),
+            before: None,
             lut: None,
             mask: Tex::new(
                 d,
@@ -210,6 +217,14 @@ impl Canvas {
             Some(d) => d.union(&r),
             None => r,
         });
+    }
+
+    /// Shows this layer without the change being previewed, or an adjustment layer not at all.
+    pub fn set_before(&mut self, id: Option<u64>) {
+        if self.before != id {
+            self.before = id;
+            self.full_dirty = true;
+        }
     }
 
     pub fn mark_all_dirty(&mut self) {

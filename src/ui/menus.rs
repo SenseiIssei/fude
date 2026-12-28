@@ -210,26 +210,44 @@ impl App {
                 }
             });
             ui.separator();
+            self.item(ui, "Auto tone", "", Action::AutoLevels(0));
+            self.item(ui, "Auto contrast", "", Action::AutoLevels(1));
+            self.item(ui, "Auto colour", "", Action::AutoLevels(2));
             ui.menu_button("Adjustments", |ui| {
                 self.item(ui, "Levels...", "Ctrl+L", Action::LevelsDialog);
                 self.item(ui, "Curves...", "Ctrl+M", Action::CurvesDialog);
-                self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
-                self.item(ui, "Photo filter...", "", Action::Tint(9));
-                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Filter(FilterKind::HueSat));
                 self.item(ui, "Brightness / Contrast...", "", Action::Filter(FilterKind::BrightContrast));
+                self.item(ui, "Exposure...", "", Action::Tint(11));
+                ui.separator();
+                self.item(ui, "Vibrance...", "", Action::Tint(12));
+                self.item(ui, "Hue / Saturation...", "Ctrl+U", Action::Tint(2));
+                self.item(ui, "Colour balance...", "Ctrl+B", Action::Tint(8));
+                self.item(ui, "Black and white...", "", Action::Tint(7));
+                self.item(ui, "Photo filter...", "", Action::Tint(9));
+                self.item(ui, "Channel mixer...", "", Action::Tint(13));
+                self.item(ui, "Selective colour...", "", Action::Tint(14));
+                self.item(ui, "Colour lookup...", "", Action::Tint(15));
+                ui.separator();
                 self.item(ui, "Posterize...", "", Action::Filter(FilterKind::Posterize));
+                self.item(ui, "Threshold...", "", Action::Tint(10));
                 self.item(ui, "Gradient map...", "", Action::Filter(FilterKind::GradientMap));
+                self.item(ui, "Shadows / Highlights...", "", Action::Filter(FilterKind::Fx(crate::fx::Kind::Tones)));
                 ui.separator();
                 self.item(ui, "Invert", "Ctrl+I", Action::Invert);
                 self.item(ui, "Desaturate", "", Action::Desaturate);
             });
             ui.menu_button("Filters", |ui| {
-                self.item(ui, "Gaussian blur...", "", Action::Filter(FilterKind::Blur));
-                self.item(ui, "Motion blur...", "", Action::Filter(FilterKind::MotionBlur));
-                self.item(ui, "Sharpen...", "", Action::Filter(FilterKind::Sharpen));
-                self.item(ui, "Unsharp mask...", "", Action::Filter(FilterKind::Unsharp));
-                self.item(ui, "Add noise...", "", Action::Filter(FilterKind::Noise));
-                self.item(ui, "Pixelate...", "", Action::Filter(FilterKind::Pixelate));
+                let last = self.fx.last.map_or("Last filter".into(), |f| format!("Last filter: {}", f.kind.def().name));
+                ui.add_enabled_ui(self.fx.last.is_some(), |ui| self.item(ui, &last, "", Action::LastFilter));
+                ui.add_enabled_ui(self.can_fade(), |ui| self.item(ui, "Fade...", "", Action::Fade));
+                ui.separator();
+                for g in crate::fx::GROUPS {
+                    ui.menu_button(g, |ui| {
+                        for d in crate::fx::DEFS.iter().filter(|d| d.group == g) {
+                            self.item(ui, &format!("{}...", d.name), "", Action::Filter(FilterKind::Fx(d.kind)));
+                        }
+                    });
+                }
             });
             self.item(ui, "Liquify...", "Ctrl+Shift+X", Action::Liquify);
             ui.separator();

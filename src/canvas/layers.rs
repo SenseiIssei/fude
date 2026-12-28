@@ -26,12 +26,11 @@ impl Canvas {
         Layer { id, name: name.to_string(), tex, opacity: 1.0, blend: 0, visible: true, lock_alpha: false, clip: false, rev: 1, group: true, parent: 0, open: true, mask: None, mask_on: true, origin: [0, 0], seen_rev: 0, adjust: None, fill: None, style: None, source: None, track: None, tags: Tags::default() }
     }
 
-    /// An adjustment layer: no pixels, only its 256 entry table.
+    /// An adjustment layer: no pixels, only its table or settings.
     pub fn create_adjust(&mut self, gpu: &Gpu, name: &str, adj: Adjust) -> Layer {
         let mut l = self.create_group(gpu, name);
         l.group = false;
-        l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1, self.depth);
-        gpu.write_raw(&l.tex.texture, 0, 0, 256, 1, &self.depth.pack(&adj.table(self.depth)));
+        l.tex = adj.upload(gpu, self.depth, None);
         l.adjust = Some(Box::new(adj));
         l
     }
@@ -40,10 +39,12 @@ impl Canvas {
     pub(crate) fn write_adjust(&mut self, gpu: &Gpu, i: usize) {
         let l = &mut self.layers[i];
         if let Some(a) = &l.adjust {
-            if l.tex.format != self.depth.format() {
-                l.tex = Tex::layer(&gpu.device, "adjustment", 256, 1, self.depth);
+            let (w, h, format, px) = a.data(self.depth);
+            if (l.tex.w, l.tex.h, l.tex.format) != (w, h, format) {
+                l.tex = a.upload(gpu, self.depth, None);
+            } else {
+                gpu.write_exact(&l.tex.texture, w, h, &px);
             }
-            gpu.write_raw(&l.tex.texture, 0, 0, 256, 1, &self.depth.pack(&a.table(self.depth)));
             l.rev += 1;
             self.full_dirty = true;
         }
@@ -487,7 +488,8 @@ impl Canvas {
         }
         self.ensure_full(gpu, i);
         self.ensure_full(gpu, i - 1);
-        if self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
+        let filter = self.layers[i].adjust.as_ref().is_some_and(|a| a.fx().is_some());
+        if filter || self.layers[i].style.is_some() || self.layers[i - 1].style.is_some() {
             self.merge_styled(gpu, i);
             self.drop_source(i - 1);
             return Ok(());
@@ -524,7 +526,7 @@ impl Canvas {
         let tmp = Tex::layer(&gpu.device, "merge tmp", self.w, self.h, self.depth);
         {
             let mut pass = gpu::load_pass(&mut enc, &tmp.view, "merge");
-            pass.set_pipeline(&gpu.pipes(self.depth).comp);
+            pass.set_pipeline(gpu.comp_for(self.depth, up.adjust.as_deref()));
             pass.set_bind_group(0, &gpu.comp_ubind, &[off]);
             pass.set_bind_group(1, &bind, &[]);
             pass.draw(0..3, 0..1);

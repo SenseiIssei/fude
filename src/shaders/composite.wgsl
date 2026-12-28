@@ -13,8 +13,9 @@ struct U {
     // Document position of the clipping base's texture.
     clip_off: vec2<i32>,
     // x: how an adjustment layer (ADJUST) uses its table: 0 per channel, 1 by
-    // brightness, 2 hue / saturation / lightness from color.yzw. y: 1 when the table
-    // has steps that must not be smoothed (posterize).
+    // brightness, 2 hue / saturation / lightness from color.yzw, 3 per channel with the
+    // brightness from before, 4 and up adjust.wgsl. y: 1 when the table has steps that
+    // must not be smoothed (posterize).
     pad: vec2<i32>,
 };
 
@@ -47,6 +48,8 @@ const FILL: u32 = 65536u;
 const CUT: u32 = 131072u;
 // The picture of a group: its mask starts at u.clip_off.
 const GROUP: u32 = 262144u;
+// A filter layer: `layer_tex` is what is below, filtered, its corner at `pad`.
+const FILTERED: u32 = 524288u;
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var below_tex: texture_2d<f32>;
@@ -413,6 +416,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             ca = textureLoad(clip_tex, cp, 0).a;
         }
     }
+    if ((u.flags & FILTERED) != 0u) {
+        var k = clamp(mv * ca * u.layer_opacity, 0.0, 1.0);
+        if (u.mode == 26u) { k = dissolve(p, k); }
+        if (k <= 0.0) {
+            return below;
+        }
+        return filtered(below, textureLoad(layer_tex, p - u.pad, 0), k);
+    }
     let atop = (u.flags & ATOP) != 0u;
     if (adjust || atop) {
         // Changes the colour below and keeps its coverage.
@@ -425,7 +436,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         var cs = u.color.rgb;
         // A gradient or pattern laid into the layer brings its own colour.
         if ((u.flags & FILL) != 0u) { cs = unpremul(l); }
-        if (adjust) { cs = adjusted(unit(cb)); }
+        if (adjust) {
+            // The kinds from 4 on need more than a table (adjust.wgsl).
+            if (u.pad.x >= 4) { cs = rich(u.pad.x, cb, layer_tex); } else { cs = adjusted(unit(cb)); }
+        }
         if (u.mode != 0u && u.mode != 26u) {
             cs = blend_rgb(u.mode, unit(cb), unit(cs));
         }

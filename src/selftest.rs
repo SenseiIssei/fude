@@ -17,6 +17,8 @@ mod color;
 mod depth;
 mod files;
 mod fills;
+mod filters;
+mod fx;
 mod lapse;
 mod lapsefuzz;
 mod layers;
@@ -44,7 +46,7 @@ fn set_frame_size(w: u32, h: u32) {
 // Which part runs: 0 all of them, 1 the app as a whole, 2 the parity features on
 // documents of their own, 3 the brush and selection tools, 4 layer styles, fill, file and
 // shape layers, 5 colour profiles, 6 animation, 7 the time lapse, 8 all of them together,
-// 11 several layers, groups and the layers panel. The parts need nothing
+// 10 adjustments and filters, 11 several layers, groups and the layers panel. The parts need nothing
 // from each other, so several processes can share the work.
 static PART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -303,6 +305,9 @@ impl App {
         }
         if part(8) {
             self.seams(dir, &mut r, &mut check);
+        }
+        if part(10) {
+            self.filter_checks(dir, &mut r, &mut check);
         }
         if part(11) {
             self.layer_checks(dir, &mut r, &mut check);
@@ -1274,7 +1279,7 @@ impl App {
         let run = |app: &mut App, kind: crate::app::FilterKind, a: f32, b: f32, c: f32| {
             app.actions.push(Action::Filter(kind));
             app.test_frame();
-            if let crate::app::Dialog::Filter { a: x, b: y, c: z, .. } = &mut app.dialog {
+            if let crate::app::Dialog::Filter { v: [x, y, z, ..], .. } = &mut app.dialog {
                 *x = a;
                 *y = b;
                 *z = c;
@@ -1291,20 +1296,21 @@ impl App {
         };
         let base = self.layer_px(1050, 1200);
         use crate::app::FilterKind as K;
+        use crate::fx::Kind as X;
         let t0 = Instant::now();
-        run(self, K::MotionBlur, 0.0, 30.0, 0.0);
+        run(self, K::Fx(X::Motion), 0.0, 30.0, 0.0);
         let mb = (self.layer_px(1210, 1200)[3], self.layer_px(1150, 1305)[3]);
         undo(self);
         check(r, mb.0 > 0 && mb.0 < 255 && mb.1 == 0, &format!("motion blur smears sideways only (alpha {} beside, {} below, {:.0} ms)", mb.0, mb.1, t0.elapsed().as_secs_f32() * 1000.0));
-        run(self, K::Noise, 40.0, 1.0, 7.0);
+        run(self, K::Fx(X::Noise), 40.0, 1.0, 7.0);
         let nz = [self.layer_px(1050, 1200), self.layer_px(1051, 1200), self.layer_px(1052, 1200)];
         undo(self);
         check(r, nz[0] != nz[1] || nz[1] != nz[2], &format!("noise varies neighbouring pixels ({:?})", nz.map(|p| p[0])));
-        run(self, K::Unsharp, 4.0, 200.0, 0.0);
+        run(self, K::Fx(X::Unsharp), 4.0, 200.0, 0.0);
         let us = (self.layer_px(1099, 1200)[0], self.layer_px(1101, 1200)[0]);
         undo(self);
         check(r, us.0 > base[0] + 8 && us.1 + 8 < 77, &format!("unsharp mask lifts the edge contrast ({} | {})", us.0, us.1));
-        run(self, K::Pixelate, 24.0, 0.0, 0.0);
+        run(self, K::Fx(X::Pixelate), 24.0, 0.0, 0.0);
         let px = self.layer_px(1100, 1200);
         undo(self);
         check(r, px[0] > 80 && px[0] < 125, &format!("pixelate averages each cell ({})", px[0]));
@@ -1451,7 +1457,7 @@ impl App {
         self.test_events.push(enter);
         self.test_frame();
         self.test_frame();
-        let found = self.ui.cmd.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
+        let found = self.ui.cmd.is_none() && self.adj_old.is_none() && matches!(self.dialog, crate::app::Dialog::Filter { kind: crate::app::FilterKind::Blur, .. });
         check(r, found, "the command palette finds a filter by name and Enter opens it");
         settle(self);
         let _ = self.shot(&dir.join("filter.png"));
@@ -1586,7 +1592,7 @@ impl App {
                 ("feather", Some(A::SelModifyDialog(2))),
                 ("levels", Some(A::LevelsDialog)),
                 ("curves", Some(A::CurvesDialog)),
-                ("hue-sat", Some(A::Filter(FilterKind::HueSat))),
+                ("hue-sat", Some(A::Tint(2))),
                 ("blur", Some(A::Filter(FilterKind::Blur))),
                 ("assign-profile", Some(A::Color(crate::color::Cmd::Assign))),
                 ("convert-profile", Some(A::Color(crate::color::Cmd::Convert))),

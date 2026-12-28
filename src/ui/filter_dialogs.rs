@@ -146,6 +146,7 @@ impl App {
             if self.canvas.sel.is_some() && self.adj_old.is_none() {
                 theme::hint(ui, "Applies inside the selection");
             }
+            self.before_row(ui);
             theme::footer(ui, "Apply", Some("Cancel"), &["Auto"])
         });
         let b = if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) };
@@ -172,11 +173,15 @@ impl App {
         keep
     }
 
-    /// Colour balance or photo filter.
+    /// Colour balance, photo filter and the kinds of rich.rs.
     pub(super) fn tint_dialog(&mut self, ctx: &egui::Context, a: &mut crate::adjust::Adjust, preview: &mut bool) -> bool {
         let mut keep = true;
         let hint = if self.canvas.sel.is_some() && self.adj_old.is_none() { "Applies inside the selection" } else { "" };
-        let (b, changed) = crate::tint::window(ctx, a, self.color, hint);
+        let was = self.fx.before;
+        let (b, changed) = crate::tint::window(ctx, a, self.color, hint, &mut self.fx.before);
+        if self.fx.before != was {
+            self.before_now();
+        }
         if b == Btn::Primary || b == Btn::Cancel {
             self.filter_done((b == Btn::Primary).then_some(a.name()));
             keep = false;
@@ -202,6 +207,7 @@ impl App {
             ui.add_space(4.0);
             changed |= curves_editor(ui, &mut pts[*ch], *ch, drag, hist);
             theme::hint(ui, "Click to add a point, drag it off the side to remove it");
+            self.before_row(ui);
             theme::footer(ui, "Apply", Some("Cancel"), &["Reset"])
         });
         let b = if closed { Btn::Cancel } else { b.unwrap_or(Btn::None) };
@@ -221,75 +227,50 @@ impl App {
         keep
     }
 
-    /// The filters with up to three sliders.
-    pub(super) fn filter_dialog(&mut self, ctx: &egui::Context, kind: &mut FilterKind, [a, b, c]: [&mut f32; 3], preview: &mut bool) -> bool {
+    /// The filters and the adjustments that need no more than a few sliders.
+    pub(super) fn filter_dialog(&mut self, ctx: &egui::Context, kind: &mut FilterKind, v: &mut [f32; crate::fx::VALUES], preview: &mut bool) -> bool {
         let mut keep = true;
         let title = match kind {
-            FilterKind::HueSat => "Hue / Saturation",
             FilterKind::BrightContrast => "Brightness / Contrast",
-            FilterKind::Blur => "Gaussian blur",
             FilterKind::Posterize => "Posterize",
-            FilterKind::Sharpen => "Sharpen",
-            FilterKind::MotionBlur => "Motion blur",
-            FilterKind::Noise => "Add noise",
-            FilterKind::Unsharp => "Unsharp mask",
-            FilterKind::Pixelate => "Pixelate",
             FilterKind::GradientMap => "Gradient map",
+            FilterKind::Fx(k) => k.def().name,
         };
         let mut changed = false;
+        // Layers whose pixels can say where others go.
+        let layers: Vec<(u64, String)> = match kind {
+            FilterKind::Fx(crate::fx::Kind::Displace) => {
+                let me = self.canvas.active_layer().map(|l| l.id);
+                self.canvas.layers.iter().rev().filter(|l| l.pixels() && Some(l.id) != me).map(|l| (l.id, l.name.clone())).collect()
+            }
+            _ => Vec::new(),
+        };
+        let extras: &[&str] = if matches!(kind, FilterKind::Fx(_)) { &["Reset"] } else { &[] };
         let (closed, btn) = tool_dialog(ctx, "filter", title, 340.0, Align2::CENTER_TOP, vec2(0.0, 70.0), true, |ui| {
-            ui.spacing_mut().slider_width = 200.0;
+            ui.spacing_mut().slider_width = 180.0;
             let mut s = |ui: &mut Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, t: &str| {
                 changed |= ui.add(egui::Slider::new(v, r).text(t).max_decimals(1)).changed();
             };
             match kind {
-                FilterKind::HueSat => {
-                    s(ui, a, -180.0..=180.0, "Hue");
-                    s(ui, b, -100.0..=100.0, "Saturation");
-                    s(ui, c, -100.0..=100.0, "Lightness");
-                }
+                FilterKind::Fx(k) => changed |= crate::fxui::rows(ui, *k, v, &layers),
                 FilterKind::BrightContrast => {
-                    s(ui, a, -100.0..=100.0, "Brightness");
-                    s(ui, b, -100.0..=100.0, "Contrast");
+                    s(ui, &mut v[0], -100.0..=100.0, "Brightness");
+                    s(ui, &mut v[1], -100.0..=100.0, "Contrast");
                 }
-                FilterKind::Blur => s(ui, a, 1.0..=100.0, "Radius px"),
-                FilterKind::Posterize => s(ui, a, 2.0..=32.0, "Levels"),
-                FilterKind::Sharpen => s(ui, a, 0.0..=3.0, "Amount"),
-                FilterKind::MotionBlur => {
-                    s(ui, a, -180.0..=180.0, "Angle °");
-                    s(ui, b, 1.0..=200.0, "Distance px");
-                }
-                FilterKind::Noise => {
-                    s(ui, a, 0.0..=100.0, "Amount %");
-                    let mut mono = *b > 0.5;
-                    if ui.checkbox(&mut mono, "Grey noise").changed() {
-                        *b = mono as u8 as f32;
-                        changed = true;
-                    }
-                    if ui.button("New pattern").clicked() {
-                        *c = (*c * 7.31 + 13.0) % 997.0 + 1.0;
-                        changed = true;
-                    }
-                }
-                FilterKind::Unsharp => {
-                    s(ui, a, 1.0..=100.0, "Radius px");
-                    s(ui, b, 0.0..=500.0, "Amount %");
-                    s(ui, c, 0.0..=255.0, "Threshold");
-                }
-                FilterKind::Pixelate => s(ui, a, 2.0..=200.0, "Cell size px"),
+                FilterKind::Posterize => s(ui, &mut v[0], 2.0..=32.0, "Levels"),
                 FilterKind::GradientMap => {
-                    let k = (a.round().max(0.0) as usize).min(crate::app::GRADIENT_MAPS.len() - 1);
+                    let k = (v[0].round().max(0.0) as usize).min(crate::app::GRADIENT_MAPS.len() - 1);
                     egui::ComboBox::from_id_salt("gradient map").selected_text(crate::app::GRADIENT_MAPS[k].0).width(220.0).show_ui(ui, |ui| {
                         for (i, (n, _)) in crate::app::GRADIENT_MAPS.iter().enumerate() {
                             if ui.selectable_label(i == k, *n).clicked() {
-                                *a = i as f32;
+                                v[0] = i as f32;
                                 changed = true;
                             }
                         }
                     });
-                    let mut rev = *b > 0.5;
+                    let mut rev = v[1] > 0.5;
                     if ui.checkbox(&mut rev, "Reverse").changed() {
-                        *b = rev as u8 as f32;
+                        v[1] = rev as u8 as f32;
                         changed = true;
                     }
                     theme::hint(ui, "Dark parts take the left colour, light parts the right");
@@ -298,15 +279,23 @@ impl App {
             if self.canvas.sel.is_some() && self.adj_old.is_none() {
                 theme::hint(ui, "Applies inside the selection");
             }
-            theme::footer(ui, "Apply", Some("Cancel"), &[])
+            self.before_row(ui);
+            theme::footer(ui, "Apply", Some("Cancel"), extras)
         });
         let btn = if closed { Btn::Cancel } else { btn.unwrap_or(Btn::None) };
         if btn == Btn::Primary {
+            if let (FilterKind::Fx(k), None) = (*kind, &self.adj_old) {
+                let f = self.fx_of(k, *v);
+                self.fx.remember(f);
+            }
             self.filter_done(Some(title));
             keep = false;
         } else if btn == Btn::Cancel {
             self.filter_done(None);
             keep = false;
+        } else if let (Btn::Extra(0), FilterKind::Fx(k)) = (btn, *kind) {
+            *v = k.start();
+            *preview = true;
         } else if changed {
             *preview = true;
         }

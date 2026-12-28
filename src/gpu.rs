@@ -6,6 +6,13 @@ use winit::window::Window;
 
 use crate::depth::Depth;
 
+/// Stands in for shaders/adjust.wgsl in the passes that do not need it.
+macro_rules! no_rich {
+    () => {
+        "fn rich(kind: i32, c: vec3<f32>, t: texture_2d<f32>) -> vec3<f32> { return c; }"
+    };
+}
+
 /// What layers hold in an 8 bit document; `Depth::format` has the others.
 pub const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
@@ -139,7 +146,7 @@ impl LayerPipes {
         };
         Self {
             comp: layer_pipeline(device, "composite", comp, &[Some(&l.comp_u), Some(&l.comp_t)], depth, true),
-            filter: make("filter", include_str!("shaders/filter.wgsl"), &l.filter, true),
+            filter: make("filter", concat!(include_str!("shaders/filter.wgsl"), no_rich!()), &l.filter, true),
             xform: make("transform", include_str!("shaders/xform.wgsl"), &l.pair, false),
             smudge: make("smudge", include_str!("shaders/smudge.wgsl"), &l.pair, false),
             gradient: make("gradient", include_str!("shaders/gradient.wgsl"), &l.pair, true),
@@ -150,7 +157,7 @@ impl LayerPipes {
 fn comp_module(device: &wgpu::Device) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("composite"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/composite.wgsl"), no_rich!(), "fn filtered(below: vec4<f32>, to: vec4<f32>, k: f32) -> vec4<f32> { return below; }").into()),
     })
 }
 
@@ -188,6 +195,11 @@ pub struct Gpu {
     pub layouts: LayerLayouts,
     /// By bit depth; those above 8 bit are made with the first such document.
     layer_pipes: [OnceCell<LayerPipes>; 3],
+    /// The composite and filter passes with the formulas of rich.rs, made with the first
+    /// such adjustment.
+    rich_pipes: [[OnceCell<wgpu::RenderPipeline>; 2]; 3],
+    /// The filters' pipelines (fx.rs), each made when it is used.
+    pub fx: crate::fx::FxGpu,
     /// Bit depths this graphics card can work with.
     offered: [bool; 3],
     /// The composite pass writing one channel: bakes strokes into a layer mask.
@@ -381,6 +393,8 @@ pub mod cflag {
     pub const CUT: u32 = 131072;
     /// The picture of a group, whose mask starts at `clip_off`.
     pub const GROUP: u32 = 262144;
+    /// A filter layer: `layer_tex` is what is below, filtered, its corner at `pad`.
+    pub const FILTERED: u32 = 524288;
 }
 
 #[repr(C)]
@@ -816,6 +830,8 @@ impl Gpu {
             paper_tex,
             layouts,
             layer_pipes,
+            rich_pipes: Default::default(),
+            fx: Default::default(),
             offered,
             comp_pipeline_r8,
             xform_r8: OnceCell::new(),
@@ -850,6 +866,27 @@ impl Gpu {
         })
     }
 
+    /// The composite pass for a layer's adjustment (None: any other layer).
+    pub fn comp_for(&self, d: Depth, a: Option<&crate::adjust::Adjust>) -> &wgpu::RenderPipeline {
+        if a.is_none_or(|a| a.shade() < crate::rich::SHADE && a.fx().is_none()) {
+            return &self.pipes(d).comp;
+        }
+        self.rich_pipes[d as usize][0].get_or_init(|| {
+            let source = concat!(include_str!("shaders/composite.wgsl"), include_str!("shaders/adjust.wgsl"), include_str!("shaders/filtered.wgsl"));
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("composite rich"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+            layer_pipeline(&self.device, "composite rich", &module, &[Some(&self.layouts.comp_u), Some(&self.layouts.comp_t)], d, true)
+        })
+    }
+
+    /// The filter pass with the formulas of rich.rs.
+    pub fn rich_filter(&self, d: Depth) -> &wgpu::RenderPipeline {
+        self.rich_pipes[d as usize][1].get_or_init(|| {
+            let source = concat!(include_str!("shaders/filter.wgsl"), include_str!("shaders/adjust.wgsl"));
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("filter rich"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+            layer_pipeline(&self.device, "filter rich", &module, &[Some(&self.layouts.filter)], d, true)
+        })
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) {
         if w == 0 || h == 0 {
             return;
@@ -867,6 +904,11 @@ impl Gpu {
     pub fn submit(&mut self, encoder: wgpu::CommandEncoder) {
         self.arena.flush(&self.queue);
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Waits until the graphics card is done with everything.
+    pub fn wait(&self) {
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
     }
 
     pub fn view_bind(&self, tex: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -980,6 +1022,11 @@ impl Gpu {
             }
             _ => self.write_bytes(tex, x, y, w, h, data, bpp),
         }
+    }
+
+    /// Fills a whole texture with bytes in its own format.
+    pub fn write_exact(&self, tex: &wgpu::Texture, w: u32, h: u32, data: &[u8]) {
+        self.write_bytes(tex, 0, 0, w, h, data, tex.format().block_copy_size(None).unwrap_or(4));
     }
 
     #[allow(clippy::too_many_arguments)]

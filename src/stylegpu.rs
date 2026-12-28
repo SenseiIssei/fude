@@ -804,7 +804,7 @@ impl crate::canvas::Canvas {
 
     /// Something of the styles can be made smaller or let go.
     pub fn style_idle_due(&self) -> bool {
-        self.style_tmp.is_some() || self.flat_need > 0 || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
+        self.style_tmp.is_some() || self.flat_need > 0 || self.fx_tmp.borrow().is_some() || self.layers.iter().any(|l| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose))
     }
 
     /// Run when nothing has happened for a moment: lets the working textures go and cuts
@@ -816,7 +816,7 @@ impl crate::canvas::Canvas {
         self.flat_need = 0;
         self.layers.iter_mut().filter_map(|l| l.style.as_mut()).for_each(|s| s.tables = Vec::new());
         let loose = |l: &Layer| l.style.as_ref().and_then(|s| s.baked.as_ref()).is_some_and(|b| b.loose);
-        let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() };
+        let Some(i) = self.layers.iter().position(loose) else { return self.style_tmp.take().is_some() | self.fx_tmp.take().is_some() };
         let r = self.ink_of(gpu, i);
         let l = &mut self.layers[i];
         let Some(st) = &mut l.style else { return true };

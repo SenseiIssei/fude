@@ -38,7 +38,7 @@ impl App {
         let entries = self.palette_entries();
         let q = st.query.to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
-        let hits: Vec<usize> = entries
+        let mut hits: Vec<usize> = entries
             .iter()
             .enumerate()
             .filter(|(_, e)| {
@@ -47,6 +47,10 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        // Names that begin with what was typed come first: a filter before the layer of its kind.
+        if !q.is_empty() {
+            hits.sort_by_key(|&i| !entries[i].1.to_lowercase().starts_with(q.trim()));
+        }
         let (up, down, enter, esc) = ctx.input(|i| {
             (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
         });

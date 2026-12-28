@@ -247,6 +247,10 @@ impl App {
             self.liquify_to(d);
             self.window.request_redraw();
         }
+        // A filter on a big picture goes on with its next part.
+        if self.canvas.step_fx(&mut self.gpu) {
+            self.window.request_redraw();
+        }
         let mut enc = self.gpu.encoder("frame");
         if !self.home {
             if self.display.prepare(&self.gpu, &self.window, &self.canvas.profile) {

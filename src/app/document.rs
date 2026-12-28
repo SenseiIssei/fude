@@ -481,7 +481,12 @@ impl App {
             if linked { Some(t.map_or(what.to_string(), |t| format!("{t}, {what}"))) } else { t }
         };
         self.export_job(path, move |path| match (ext.as_str(), doc) {
-            ("psd", Some(doc)) => io::export_psd(path, &doc, merged).map(|_| left(io::psd_swaps(&doc))),
+            ("psd", Some(doc)) => {
+                let filters = doc.layers.iter().any(|l| l.adjust.as_ref().is_some_and(|a| a.fx().is_some()));
+                let filters = filters.then_some("filter layers (PSD has none; the merged picture keeps their look)");
+                let lost = [io::psd_swaps(&doc), filters.map(String::from)].into_iter().flatten().reduce(|a, b| format!("{a}, {b}"));
+                io::export_psd(path, &doc, merged).map(|_| left(lost))
+            }
             ("ora", Some(doc)) => crate::ora::export_ora(path, &doc, merged).map(|n| left(n.text())),
             ("jpg", _) => io::export_jpeg(path, merged, w, h, &profile).map(|_| None),
             ("tif", _) => crate::tiff::export(path, &merged, w, h, &profile).map(|_| None),
@@ -593,6 +598,7 @@ impl App {
         s.set("snap", self.snap as u8);
         s.set("string_len", self.string_len);
         self.tone.store(s);
+        self.fx.store(s);
         s.set("rulers", self.show_rulers as u8);
         s.set("navigator", self.show_navigator as u8);
         self.ui.dock.store(s);
