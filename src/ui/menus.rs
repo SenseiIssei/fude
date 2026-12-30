@@ -4,7 +4,7 @@ use egui::{Stroke, Ui, vec2};
 
 use crate::app::{Action, App, FilterKind};
 use crate::theme::{self, th};
-use super::{AREA_MENU, ISSUES_URL, key_event, KOFI_URL, open_url, Pane, TITLE_H};
+use super::{AREA_MENU, ISSUES_URL, key_event, KOFI_URL, open_url, Pane, PAYPAL_URL, TITLE_H};
 
 /// A menu taller than the window scrolls instead of being cut off at the bottom.
 fn tall_menu<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
@@ -444,6 +444,10 @@ impl App {
         ui.separator();
         if ui.button("Report a problem...").clicked() {
             open_url(ISSUES_URL);
+            ui.close();
+        }
+        if ui.button("Support Fude with PayPal...").clicked() {
+            open_url(PAYPAL_URL);
             ui.close();
         }
         if ui.button("Support Fude on Ko-fi...").clicked() {

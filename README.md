@@ -133,7 +133,7 @@ Known limits:
 
 ## Support
 
-fude is free and stays free. If it is useful to you, a coffee on [Ko-fi](https://ko-fi.com/senseiissei) keeps the evenings going.
+fude is free and stays free. If it is useful to you, a coffee via [PayPal](https://paypal.me/DevMercySF) or on [Ko-fi](https://ko-fi.com/senseiissei) keeps the evenings going.
 
 ## License
 

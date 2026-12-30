@@ -2,6 +2,7 @@
 
 pub(super) const REPO_URL: &str = "https://github.com/SenseiIssei/fude";
 pub(super) const ISSUES_URL: &str = "https://github.com/SenseiIssei/fude/issues";
+pub(super) const PAYPAL_URL: &str = "https://paypal.me/DevMercySF";
 pub(super) const KOFI_URL: &str = "https://ko-fi.com/senseiissei";
 
 /// Opens a link in the default browser. The shell call can take a moment, so it runs on a

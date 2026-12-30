@@ -5,7 +5,7 @@ use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
 use crate::app::{Action, After, App, Dialog};
 use crate::depth::Depth;
 use crate::theme::{self, Btn, th, Tip};
-use super::{draw_logo, ISSUES_URL, KOFI_URL, modal, open_url, REPO_URL, tool_dialog};
+use super::{draw_logo, ISSUES_URL, KOFI_URL, modal, open_url, PAYPAL_URL, REPO_URL, tool_dialog};
 
 /// Where the old picture's top left corner lands on a resized canvas with the given anchor
 /// (0..9, row major: 0 top left, 4 centre, 8 bottom right).
@@ -451,7 +451,10 @@ impl App {
                 if ui.link("Report a problem").clicked() {
                     open_url(ISSUES_URL);
                 }
-                if ui.link("Support on Ko-fi").clicked() {
+                if ui.link("Support with PayPal").clicked() {
+                    open_url(PAYPAL_URL);
+                }
+                if ui.link("Ko-fi").clicked() {
                     open_url(KOFI_URL);
                 }
             });
