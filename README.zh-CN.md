@@ -135,7 +135,7 @@ fude 接下来的方向写在 [ROADMAP.md](ROADMAP.md)，[docs/FEATURES.md](docs
 
 ## 支持
 
-fude 是免费的，以后也一直免费。如果它对你有用，可以在 [PayPal](https://paypal.me/DevMercySF) 或 [Ko-fi](https://ko-fi.com/senseiissei) 请我喝杯咖啡，让我晚上能继续做下去。
+fude 是免费的，以后也一直免费。如果它对你有用，可以在 [GitHub Sponsors](https://github.com/sponsors/SenseiIssei)、[PayPal](https://paypal.me/DevMercySF) 或 [Ko-fi](https://ko-fi.com/senseiissei) 请我喝杯咖啡，让我晚上能继续做下去。
 
 ## 许可证
 
